@@ -182,12 +182,8 @@ func (builder Builder) Evaluate(ctx context.Context, name string, prepared Prepa
 	if err != nil {
 		return Evaluation{}, err
 	}
-	if len(observation.Evaluations) != 1 {
-		return Evaluation{}, fmt.Errorf("evaluation of %s returned %d results, not one", name, len(observation.Evaluations))
+	if err := validateEvaluationObservation(observation); err != nil {
+		return Evaluation{}, fmt.Errorf("evaluation of %s %w", name, err)
 	}
-	loss, ok := observation.Evaluations[0].Metrics["heldout_loss"]
-	if !ok {
-		return Evaluation{}, fmt.Errorf("evaluation of %s returned no held-out loss", name)
-	}
-	return Evaluation{Loss: loss, Set: partition.Evaluation, WeightsSHA256: initialization.Artifact.SHA256, CorpusBOMSHA256: bomHash}, nil
+	return Evaluation{Loss: observation.Evaluations[0].Metrics["heldout_loss"], Set: partition.Evaluation, WeightsSHA256: initialization.Artifact.SHA256, CorpusBOMSHA256: bomHash}, nil
 }
