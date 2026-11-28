@@ -175,3 +175,36 @@ func TestMergeRejectsIncompatibleSources(t *testing.T) {
 		t.Fatal("a single source merged")
 	}
 }
+
+func TestMergeRejectsPayloadsThatDoNotTile(t *testing.T) {
+	good := writeFixture(t, map[string]fixtureTensor{"a.weight": {"F32", []uint64{1}, []float32{1}}, "b.weight": {"F32", []uint64{1}, []float32{2}}})
+	write := func(a, b []uint64, payload int) string {
+		encoded, err := json.Marshal(map[string]Descriptor{"a.weight": {"F32", []uint64{1}, a}, "b.weight": {"F32", []uint64{1}, b}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var length [8]byte
+		binary.LittleEndian.PutUint64(length[:], uint64(len(encoded)))
+		path := filepath.Join(t.TempDir(), "model.safetensors")
+		if err := os.WriteFile(path, append(append(length[:], encoded...), make([]byte, payload)...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for name, test := range map[string]struct {
+		bad  string
+		want string
+	}{
+		"overlap":  {write([]uint64{0, 4}, []uint64{0, 4}, 4), "overlapping"},
+		"gap":      {write([]uint64{0, 4}, []uint64{8, 12}, 12), "gap"},
+		"trailing": {write([]uint64{0, 4}, []uint64{4, 8}, 12), "unclaimed"},
+	} {
+		destination := filepath.Join(t.TempDir(), "merged.safetensors")
+		if _, err := Merge([]string{test.bad, good}, nil, destination); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Fatalf("%s: error = %v", name, err)
+		}
+		if _, err := Merge([]string{good, test.bad}, nil, destination); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Fatalf("%s second: error = %v", name, err)
+		}
+	}
+}
