@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,5 +136,40 @@ func TestCheckEvaluationComparesATrainedTokenizersArchitecture(t *testing.T) {
 		if err := builder.CheckEvaluation(context.Background(), "pulled", compose); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Fatalf("layers %d: CheckEvaluation error = %v, want %q", test.architecture.Layers, err, test.want)
 		}
+	}
+}
+
+func TestEvaluateRefusesAMalformedBackendObservation(t *testing.T) {
+	builder, _ := trainedWeightsFixture(t, t.TempDir(), "scored")
+	score := func(loss float64) []training.Evaluation {
+		return []training.Evaluation{{Metrics: map[string]float64{"heldout_loss": loss}}}
+	}
+	for name, test := range map[string]struct {
+		observation training.Observation
+		want        string
+	}{
+		"nan":         {training.Observation{Evaluations: score(math.NaN())}, "invalid metric"},
+		"inf":         {training.Observation{Evaluations: score(math.Inf(1))}, "invalid metric"},
+		"negative":    {training.Observation{Evaluations: score(-1)}, "invalid metric"},
+		"simulated":   {training.Observation{Simulated: true, Evaluations: score(1)}, "simulated"},
+		"steps":       {training.Observation{Steps: 1, Evaluations: score(1)}, "training steps"},
+		"tokens":      {training.Observation{ConsumedTokens: 64, Evaluations: score(1)}, "training steps"},
+		"artifacts":   {training.Observation{Evaluations: score(1), Artifacts: []training.Artifact{{Path: "artifacts/model.safetensors"}}}, "artifacts"},
+		"checkpoints": {training.Observation{Evaluations: score(1), Checkpoints: []training.Checkpoint{{Step: 1}}}, "checkpoints"},
+		"consumption": {training.Observation{Evaluations: score(1), Consumption: []training.CorpusConsumption{{Corpus: "c", TokenTargets: 1}}}, "consumption"},
+		"step":        {training.Observation{Evaluations: []training.Evaluation{{Step: 1, Metrics: map[string]float64{"heldout_loss": 1}}}}, "not step 0"},
+		"two":         {training.Observation{Evaluations: append(score(1), score(1)...)}, "not one"},
+		"no loss":     {training.Observation{Evaluations: []training.Evaluation{{Metrics: map[string]float64{"heldout_perplexity": 1}}}}, "no held-out loss"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			builder.Resolver = training.ResolverFunc(func(context.Context, training.ResolveRequest) (training.Selection, error) {
+				return testSelection(backendFunc(func(context.Context, training.Request) (training.Observation, error) {
+					return test.observation, nil
+				})), nil
+			})
+			if _, err := builder.Evaluate(context.Background(), "scored", preparedFixture(t, testStage("pretrain"))); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Evaluate error = %v, want %q", err, test.want)
+			}
+		})
 	}
 }

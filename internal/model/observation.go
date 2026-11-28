@@ -112,6 +112,35 @@ func validateBackendObservation(runDirectory string, planned PlannedStage, obser
 	return nil
 }
 
+// validateEvaluationObservation requires one real step-0 score and nothing a training run would produce.
+func validateEvaluationObservation(observation training.Observation) error {
+	if observation.Simulated {
+		return fmt.Errorf("was simulated")
+	}
+	if observation.Steps != 0 || observation.ConsumedTokens != 0 {
+		return fmt.Errorf("reported %d training steps and %d tokens, not none", observation.Steps, observation.ConsumedTokens)
+	}
+	if len(observation.Artifacts) != 0 || len(observation.Checkpoints) != 0 || observation.SelectedCheckpoint != nil || len(observation.Consumption) != 0 {
+		return fmt.Errorf("reported training artifacts, checkpoints, a selection, or corpus consumption")
+	}
+	if len(observation.Evaluations) != 1 {
+		return fmt.Errorf("returned %d results, not one", len(observation.Evaluations))
+	}
+	evaluation := observation.Evaluations[0]
+	if evaluation.Step != 0 || evaluation.Tokens != 0 {
+		return fmt.Errorf("scored at step %d after %d tokens, not step 0", evaluation.Step, evaluation.Tokens)
+	}
+	if _, ok := evaluation.Metrics["heldout_loss"]; !ok {
+		return fmt.Errorf("returned no held-out loss")
+	}
+	for name, value := range evaluation.Metrics {
+		if name == "" || value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+			return fmt.Errorf("returned invalid metric %q", name)
+		}
+	}
+	return nil
+}
+
 func VerifyArtifactFile(path string, artifact training.Artifact) error {
 	if err := CheckArtifactFile(path, artifact); err != nil {
 		return err
