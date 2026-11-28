@@ -652,6 +652,8 @@ class Trainer:
                 fully_shard(self.model, mesh=fsdp_mesh)
         self.compiled_model = torch.compile(self.model, dynamic=False) if self.parameters.get("compile", False) else self.model
         optimizer_parameters = self.parameters["optimizer"]
+        if optimizer_parameters.get("bias_correction") is False:
+            raise ValueError("bias_correction: false is MLX-only; the PyTorch optimizers always correct")
         if optimizer_parameters["name"] == "muon-adamw":
             if self.distributed and self.parallelism_strategy != "data-parallel":
                 raise ValueError("muon-adamw currently requires data-parallel placement; sharded Muon is not yet implemented")
