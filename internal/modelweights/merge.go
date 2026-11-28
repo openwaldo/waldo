@@ -186,6 +186,7 @@ func openMergeSource(path string) (mergeSource, error) {
 	}
 	dataBytes := uint64(info.Size() - dataStart)
 	tensors := make(map[string]Descriptor, len(header))
+	var ranges [][2]uint64
 	for name, raw := range header {
 		if name == "__metadata__" {
 			continue
@@ -200,7 +201,12 @@ func openMergeSource(path string) (mergeSource, error) {
 			_ = file.Close()
 			return mergeSource{}, fmt.Errorf("%s tensor %s has an invalid payload", path, name)
 		}
+		ranges = append(ranges, [2]uint64{descriptor.DataOffsets[0], descriptor.DataOffsets[1]})
 		tensors[name] = descriptor
+	}
+	if err := checkPayloadRanges(path, ranges, dataBytes); err != nil {
+		_ = file.Close()
+		return mergeSource{}, err
 	}
 	return mergeSource{file, tensors, dataStart}, nil
 }
