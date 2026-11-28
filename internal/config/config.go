@@ -10,6 +10,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"os/user"
@@ -138,6 +139,9 @@ func Load() (Config, error) {
 	if err := validateSigning(config.Signing); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
+	if err := validateLiveSettings(config); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
 	return config, nil
 }
 
@@ -163,6 +167,9 @@ func Save(config Config) error {
 		return err
 	}
 	if err := validateSigning(config.Signing); err != nil {
+		return err
+	}
+	if err := validateLiveSettings(config); err != nil {
 		return err
 	}
 	path, err := Path()
@@ -364,6 +371,22 @@ func validateSigning(signing Signing) error {
 	}
 	if signing.Method == "sigstore-keyless" && signing.Key != "" {
 		return fmt.Errorf("signing.key cannot be used with sigstore-keyless")
+	}
+	return nil
+}
+
+// ValidCheckpointMinutes accepts a positive, finite number of minutes.
+func ValidCheckpointMinutes(value float64) bool { return value > 0 && !math.IsInf(value, 1) }
+
+// ValidThrottle accepts 0, which pauses, or a GPU share from 0.01 to 1.
+func ValidThrottle(value float64) bool { return value == 0 || value >= 0.01 && value <= 1 }
+
+func validateLiveSettings(config Config) error {
+	if minutes := config.Training.CheckpointMinutes; minutes != nil && !ValidCheckpointMinutes(*minutes) {
+		return fmt.Errorf("training.checkpoint_minutes must be a positive number of minutes")
+	}
+	if throttle := config.GPU.Throttle; throttle != nil && !ValidThrottle(*throttle) {
+		return fmt.Errorf("gpu.throttle must be a decimal from 0.01 to 1, or 0 to pause")
 	}
 	return nil
 }

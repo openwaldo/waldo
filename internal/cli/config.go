@@ -8,7 +8,6 @@ package cli
 import (
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -353,7 +352,7 @@ func runConfigSet(context Context, args []string, stdout, _ io.Writer) error {
 			return oneConfigValue(key)
 		}
 		value, parseErr := strconv.ParseFloat(strings.TrimSpace(values[0]), 64)
-		if parseErr != nil || !(value > 0) || math.IsInf(value, 1) {
+		if parseErr != nil || !config.ValidCheckpointMinutes(value) {
 			return fmt.Errorf("training.checkpoint-minutes must be a positive number of minutes")
 		}
 		configuration.Training.CheckpointMinutes = &value
@@ -362,7 +361,7 @@ func runConfigSet(context Context, args []string, stdout, _ io.Writer) error {
 			return oneConfigValue(key)
 		}
 		value, parseErr := strconv.ParseFloat(strings.TrimSpace(values[0]), 64)
-		if parseErr != nil || !(value == 0 || value >= 0.01 && value <= 1) {
+		if parseErr != nil || !config.ValidThrottle(value) {
 			return fmt.Errorf("gpu.throttle must be a decimal from 0.01 to 1, or 0 to pause")
 		}
 		configuration.GPU.Throttle = &value
