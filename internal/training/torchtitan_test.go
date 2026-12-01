@@ -307,6 +307,8 @@ func TestTorchTitanSelectsRendezvousRouteAndDisablesUnconfiguredRDMA(t *testing.
 	t.Setenv("NCCL_IB_HCA", "inherited_hca")
 	t.Setenv("NCCL_DMABUF_ENABLE", "1")
 	t.Setenv("NCCL_NET_GDR_LEVEL", "SYS")
+	t.Setenv("NCCL_MIN_NCHANNELS", "16")
+	t.Setenv("NCCL_MAX_NCHANNELS", "16")
 	previous := selectRendezvousInterface
 	selectRendezvousInterface = func(address string) (string, error) {
 		if address != "primary:29500" {
@@ -330,7 +332,7 @@ func TestTorchTitanSelectsRendezvousRouteAndDisablesUnconfiguredRDMA(t *testing.
 	if value := environmentSetting(environment, "NCCL_IB_DISABLE"); value != "1" {
 		t.Fatalf("NCCL_IB_DISABLE = %q, want 1", value)
 	}
-	for _, name := range []string{"NCCL_IB_HCA", "NCCL_DMABUF_ENABLE", "NCCL_NET_GDR_LEVEL"} {
+	for _, name := range []string{"NCCL_IB_HCA", "NCCL_DMABUF_ENABLE", "NCCL_NET_GDR_LEVEL", "NCCL_MIN_NCHANNELS", "NCCL_MAX_NCHANNELS"} {
 		if got := environmentSetting(environment, name); got != "" {
 			t.Fatalf("unconfigured %s leaked inherited value %q", name, got)
 		}
@@ -361,6 +363,7 @@ func TestTorchTitanHonorsExplicitNCCLTransport(t *testing.T) {
 		"NCCL_IB_DISABLE":    "0",
 		"NCCL_DMABUF_ENABLE": "1",
 		"NCCL_NET_GDR_LEVEL": "SYS",
+		"NCCL_MIN_NCHANNELS": "8",
 	} {
 		if got := environmentSetting(environment, name); got != want {
 			t.Fatalf("%s = %q, want %q", name, got, want)
@@ -369,12 +372,22 @@ func TestTorchTitanHonorsExplicitNCCLTransport(t *testing.T) {
 }
 
 func TestTorchTitanGPUDirectOverrideAndGuards(t *testing.T) {
+	single, err := (TorchTitan{Nodes: 1, Interface: "eth9", HCA: "mlx5_4"}).environment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := environmentSetting(single, "NCCL_MIN_NCHANNELS"); got != "" {
+		t.Fatalf("single-node minimum channels = %q, want empty", got)
+	}
 	automatic, err := (TorchTitan{Nodes: 2, Interface: "eth9", HCA: "mlx5_4", GDRLevel: "auto"}).environment()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := environmentSetting(automatic, "NCCL_NET_GDR_LEVEL"); got != "" {
 		t.Fatalf("automatic GDR level = %q, want NCCL-controlled empty value", got)
+	}
+	if got := environmentSetting(automatic, "NCCL_MIN_NCHANNELS"); got != "8" {
+		t.Fatalf("multi-node minimum channels = %q, want 8", got)
 	}
 	phb, err := (TorchTitan{Nodes: 2, Interface: "eth9", HCA: "mlx5_4", GDRLevel: "phb"}).environment()
 	if err != nil {

@@ -485,6 +485,7 @@ class Trainer:
         self.world_size = torch.distributed.get_world_size() if self.distributed else 1
         self.parallelism = begin.get("parallelism", {})
         self.parallelism_strategy = self.parallelism.get("strategy", "fully-sharded-data-parallel")
+        self.ddp_bucket_cap_mb = 128 if int(self.parallelism.get("nodes", 1)) > 1 else 25
         if self.distributed:
             local_rank = int(os.environ["LOCAL_RANK"])
             self.device = torch.device(f"cuda:{local_rank}")
@@ -620,12 +621,28 @@ class Trainer:
                     output_device=local_rank,
                     broadcast_buffers=False,
                     gradient_as_bucket_view=True,
+                    # The PyTorch 25 MiB default fragments a 1B FP32 gradient
+                    # into roughly 160 reductions. On multi-node GDR this
+                    # makes reducer launch/ordering dominate the backward
+                    # pass even when raw NCCL bandwidth is healthy.
+                    bucket_cap_mb=self.ddp_bucket_cap_mb,
                     # PyTorch's static-graph reducer cannot begin its first
                     # iteration inside no_sync(). Gradient accumulation does
                     # exactly that, so only enable static_graph when every
                     # backward pass synchronizes gradients.
                     static_graph=self.gradient_accumulation_steps == 1,
                 )
+                if self.rank == 0:
+                    emit(
+                        "event",
+                        event={
+                            "kind": "log",
+                            "message": (
+                                f"DDP gradient synchronization uses {self.ddp_bucket_cap_mb} MiB buckets; "
+                                "FP32 gradients, master weights, and optimizer state are preserved"
+                            ),
+                        },
+                    )
             else:
                 from torch.distributed._composable.fsdp import fully_shard
 

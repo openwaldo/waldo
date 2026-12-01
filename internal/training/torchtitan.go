@@ -127,7 +127,12 @@ func (backend TorchTitan) Run(ctx context.Context, request Request) (Observation
 			if level == "" {
 				level = "NCCL automatic topology selection"
 			}
-			transport += fmt.Sprintf(" with RDMA HCA %s; requesting DMA-BUF GPUDirect RDMA (%s); the worker will report the transport NCCL actually selects", backend.HCA, level)
+			channels := environmentSetting(environment, "NCCL_MIN_NCHANNELS")
+			channelPolicy := "NCCL-selected channel count"
+			if channels != "" {
+				channelPolicy = fmt.Sprintf("at least %s NCCL channels", channels)
+			}
+			transport += fmt.Sprintf(" with RDMA HCA %s; requesting DMA-BUF GPUDirect RDMA (%s) and %s; the worker will report the transport NCCL actually selects", backend.HCA, level, channelPolicy)
 		}
 		request.Report(Event{Kind: "log", Message: transport})
 	}
@@ -183,13 +188,19 @@ func (backend TorchTitan) environment() ([]string, error) {
 	if interfaceName != "" {
 		environment = withEnvironmentSettings(environment, "NCCL_SOCKET_IFNAME="+interfaceName)
 	}
-	environment = withoutEnvironmentSettings(environment, "NCCL_IB_HCA", "NCCL_IB_DISABLE", "NCCL_DMABUF_ENABLE", "NCCL_NET_GDR_LEVEL")
+	environment = withoutEnvironmentSettings(environment, "NCCL_IB_HCA", "NCCL_IB_DISABLE", "NCCL_DMABUF_ENABLE", "NCCL_NET_GDR_LEVEL", "NCCL_MIN_NCHANNELS", "NCCL_MAX_NCHANNELS")
 	if backend.HCA != "" {
 		level := gdrLevel
 		if level == "" {
 			level = "sys"
 		}
 		environment = withEnvironmentSettings(environment, "NCCL_IB_HCA="+backend.HCA, "NCCL_IB_DISABLE=0", "NCCL_DMABUF_ENABLE=1")
+		if backend.Nodes > 1 {
+			// Four channels left the reducer launch-bound on the reference
+			// two-node H200 GDR topology. Eight retains overlap while allowing
+			// large gradient buckets to use the available fabric bandwidth.
+			environment = withEnvironmentSettings(environment, "NCCL_MIN_NCHANNELS=8")
+		}
 		if level != "auto" {
 			environment = withEnvironmentSettings(environment, "NCCL_NET_GDR_LEVEL="+strings.ToUpper(level))
 		}

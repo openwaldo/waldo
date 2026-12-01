@@ -7,3 +7,9 @@
 5. Correct throughput windows after exact checkpoint seeks.
 6. Run focused tests and the complete repository suite.
 7. Open a PR and stop for human acceptance.
+8. After rejected acceptance, reproduce one-node versus two-node scaling with identical fixed inputs.
+9. Isolate gradient communication, test bounded transport and representation hypotheses, and retain
+   only a correctness-qualified fix.
+10. Re-run conformance and update PR 51 for a second human checkpoint.
+11. Selected remediation: 128 MiB multi-node DDP buckets and at least eight NCCL channels; reject
+    BF16 reduction and sixteen channels based on bounded measurements.
