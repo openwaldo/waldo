@@ -74,22 +74,30 @@ func Inspect(path string) (map[string]Descriptor, map[string]string, error) {
 		ranges = append(ranges, [2]uint64{descriptor.DataOffsets[0], descriptor.DataOffsets[1]})
 		tensors[name] = descriptor
 	}
+	if err := checkPayloadRanges(path, ranges, dataBytes); err != nil {
+		return nil, nil, err
+	}
+	return tensors, metadata, nil
+}
+
+// checkPayloadRanges requires tensor payloads to tile the data section exactly.
+func checkPayloadRanges(path string, ranges [][2]uint64, dataBytes uint64) error {
 	sort.Slice(ranges, func(i, j int) bool { return ranges[i][0] < ranges[j][0] })
 	if len(ranges) > 0 && ranges[0][0] != 0 {
-		return nil, nil, fmt.Errorf("%s Safetensors payload starts at byte %d, want 0", path, ranges[0][0])
+		return fmt.Errorf("%s Safetensors payload starts at byte %d, want 0", path, ranges[0][0])
 	}
 	for index := 1; index < len(ranges); index++ {
 		if ranges[index][0] < ranges[index-1][1] {
-			return nil, nil, fmt.Errorf("%s contains overlapping tensor payloads", path)
+			return fmt.Errorf("%s contains overlapping tensor payloads", path)
 		}
 		if ranges[index][0] != ranges[index-1][1] {
-			return nil, nil, fmt.Errorf("%s contains a gap between tensor payloads", path)
+			return fmt.Errorf("%s contains a gap between tensor payloads", path)
 		}
 	}
 	if len(ranges) > 0 && ranges[len(ranges)-1][1] != dataBytes {
-		return nil, nil, fmt.Errorf("%s contains %d unclaimed payload bytes", path, dataBytes-ranges[len(ranges)-1][1])
+		return fmt.Errorf("%s contains %d unclaimed payload bytes", path, dataBytes-ranges[len(ranges)-1][1])
 	}
-	return tensors, metadata, nil
+	return nil
 }
 
 func NormalizeHuggingFace(sources []string, destination string) (map[string]Descriptor, error) {

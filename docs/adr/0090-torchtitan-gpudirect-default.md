@@ -1,4 +1,4 @@
-# ADR 0084: Default explicit TorchTitan RDMA to verified GPUDirect
+# ADR 0090: Default explicit TorchTitan RDMA to verified GPUDirect
 
 Status: accepted
 - Date: 2026-12-01

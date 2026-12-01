@@ -7,4 +7,3 @@
 5. Correct throughput windows after exact checkpoint seeks.
 6. Run focused tests and the complete repository suite.
 7. Open a PR and stop for human acceptance.
-

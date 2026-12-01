@@ -9,4 +9,3 @@ accounting.
 - The worker reports the transport NCCL actually selected, not merely the requested transport.
 - The immutable compose continues to own global batch size and gradient accumulation.
 - Existing checkpoints, model BOMs, corpus order, and numerical training semantics are not rewritten.
-

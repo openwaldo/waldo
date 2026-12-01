@@ -101,8 +101,41 @@ func validateBackendObservation(runDirectory string, planned PlannedStage, obser
 		if !checkpointFound || !evaluationFound {
 			return fmt.Errorf("selected checkpoint does not match a persisted checkpoint and evaluation")
 		}
-		if selected.Value != best {
+		if planned.Parameters.ArtifactSelection == "final" {
+			if selected.Step != observation.Steps {
+				return fmt.Errorf("selected checkpoint step %d is not the final step %d that artifact_selection final requires", selected.Step, observation.Steps)
+			}
+		} else if selected.Value != best {
 			return fmt.Errorf("selected checkpoint heldout_loss %.6f is not the best eligible persisted value %.6f", selected.Value, best)
+		}
+	}
+	return nil
+}
+
+// validateEvaluationObservation requires one real step-0 score and nothing a training run would produce.
+func validateEvaluationObservation(observation training.Observation) error {
+	if observation.Simulated {
+		return fmt.Errorf("was simulated")
+	}
+	if observation.Steps != 0 || observation.ConsumedTokens != 0 {
+		return fmt.Errorf("reported %d training steps and %d tokens, not none", observation.Steps, observation.ConsumedTokens)
+	}
+	if len(observation.Artifacts) != 0 || len(observation.Checkpoints) != 0 || observation.SelectedCheckpoint != nil || len(observation.Consumption) != 0 {
+		return fmt.Errorf("reported training artifacts, checkpoints, a selection, or corpus consumption")
+	}
+	if len(observation.Evaluations) != 1 {
+		return fmt.Errorf("returned %d results, not one", len(observation.Evaluations))
+	}
+	evaluation := observation.Evaluations[0]
+	if evaluation.Step != 0 || evaluation.Tokens != 0 {
+		return fmt.Errorf("scored at step %d after %d tokens, not step 0", evaluation.Step, evaluation.Tokens)
+	}
+	if _, ok := evaluation.Metrics["heldout_loss"]; !ok {
+		return fmt.Errorf("returned no held-out loss")
+	}
+	for name, value := range evaluation.Metrics {
+		if name == "" || value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+			return fmt.Errorf("returned invalid metric %q", name)
 		}
 	}
 	return nil
