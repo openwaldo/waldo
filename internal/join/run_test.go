@@ -131,6 +131,43 @@ func TestLoadRunRefusesWhatJoinCannotRun(t *testing.T) {
 	}
 }
 
+func TestLoadRunValidatesFiniteJoinControls(t *testing.T) {
+	base := strings.Replace(runJoin, "  replica_floor: 0.01\n", "", 1)
+	invalid := map[string]string{
+		"claim NaN":          "  claim_minutes: .nan\n",
+		"claim infinity":     "  claim_minutes: .inf\n",
+		"claim negative":     "  claim_minutes: -1\n",
+		"tolerance NaN":      "  replica_tolerance: .nan\n",
+		"tolerance infinity": "  replica_tolerance: .inf\n",
+		"tolerance negative": "  replica_tolerance: -1\n",
+		"floor NaN":          "  replica_floor: .nan\n",
+		"floor infinity":     "  replica_floor: .inf\n",
+		"floor negative":     "  replica_floor: -1\n",
+		"loss NaN":           "  gates:\n    - {after: pretrain, heldout_loss_at_most: .nan}\n",
+		"loss infinity":      "  gates:\n    - {after: pretrain, heldout_loss_at_most: .inf}\n",
+		"loss negative":      "  gates:\n    - {after: pretrain, heldout_loss_at_most: -1}\n",
+	}
+	for name, control := range invalid {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadRun(writeRun(t, runCompose+base+control)); err == nil {
+				t.Fatal("run accepted")
+			}
+		})
+	}
+
+	plan, err := LoadRun(writeRun(t, runCompose+base+
+		"  claim_minutes: 0\n"+
+		"  replica_tolerance: 0\n"+
+		"  replica_floor: 0\n"+
+		"  gates:\n    - {after: pretrain, heldout_loss_at_most: 0}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.ClaimMinutes != 60 || plan.Tolerance() != 0 || plan.Floor() != 0 || plan.Gates[0].HeldoutLossAtMost == nil || *plan.Gates[0].HeldoutLossAtMost != 0 {
+		t.Fatalf("plan = %+v", plan)
+	}
+}
+
 // unitStage decodes the one stage of a unit's compose.
 func unitStage(t *testing.T, plan Plan, stage, unit, base string) (model.Compose, model.Stage) {
 	t.Helper()

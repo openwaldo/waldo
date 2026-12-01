@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -141,8 +142,15 @@ func (plan *Plan) check() error {
 	if plan.ClaimMinutes == 0 {
 		plan.ClaimMinutes = 60
 	}
-	if plan.Name == "" || len(plan.Units) == 0 || plan.Replicas < 1 || plan.Closers < 1 || plan.ClaimMinutes < 0 {
+	if plan.Name == "" || len(plan.Units) == 0 || plan.Replicas < 1 || plan.Closers < 1 {
 		return fmt.Errorf("join needs a name, units, and replicas")
+	}
+	if !finiteNonNegative(plan.ClaimMinutes) || plan.ClaimMinutes == 0 {
+		return fmt.Errorf("join claim_minutes must be finite and positive")
+	}
+	if (plan.ReplicaTolerance != nil && !finiteNonNegative(*plan.ReplicaTolerance)) ||
+		(plan.ReplicaFloor != nil && !finiteNonNegative(*plan.ReplicaFloor)) {
+		return fmt.Errorf("join replica tolerance and floor must be finite and non-negative")
 	}
 	if !strings.HasPrefix(plan.Store, "file://") {
 		return fmt.Errorf("join store %q: expected file:///path", plan.Store)
@@ -193,6 +201,7 @@ func (plan *Plan) check() error {
 	for _, gate := range plan.Gates {
 		loss, evaluation := gate.HeldoutLossAtMost != nil, gate.Evaluation != "" || len(gate.Evaluator) > 0
 		if (gate.After != "pretrain" && gate.After != "posttrain") || seen[gate.After] || gate.ExtraRounds < 0 || loss == evaluation ||
+			(loss && !finiteNonNegative(*gate.HeldoutLossAtMost)) ||
 			(evaluation && (gate.Evaluation == "" || len(gate.Evaluator) == 0 || filepath.IsAbs(gate.Evaluation) || strings.Contains(gate.Evaluation, ".."))) {
 			return fmt.Errorf("each gate names after (pretrain or posttrain, once each), and either heldout_loss_at_most or an evaluation BOM in the run directory with its evaluator")
 		}
@@ -210,6 +219,10 @@ func (plan *Plan) check() error {
 		}
 	}
 	return nil
+}
+
+func finiteNonNegative(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0
 }
 
 type Slot struct {
