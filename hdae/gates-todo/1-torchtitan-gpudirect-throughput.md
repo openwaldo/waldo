@@ -61,6 +61,8 @@ Passing automated evidence does not close this gate. Open the PR and stop for hu
 
 Status: technically passed, pending human acceptance.
 
+Delivery: https://github.com/openwaldo/waldo/pull/51
+
 - `go test ./internal/config ./internal/training`
 - focused `internal/cli` NCCL configuration and hostfile propagation tests
 - `python3 -m py_compile` for the worker and throughput/conformance scripts
