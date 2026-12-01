@@ -235,6 +235,29 @@ waldo config set model.nccl.interface ib0
 waldo config set model.nccl.hca mlx5_0
 ```
 
+For TorchTitan, an explicitly configured HCA also enables DMA-BUF and defaults
+the NCCL GPUDirect distance to `SYS`. This permits direct GPU-memory transfers
+even when the GPU and HCA are under different PCIe host bridges. Override the
+machine-local policy only when the topology requires it:
+
+```console
+# Let NCCL choose the distance threshold itself.
+waldo config set model.nccl.gdr-level auto
+
+# Or set an explicit NCCL topology threshold.
+waldo config set model.nccl.gdr-level phb
+```
+
+Supported explicit thresholds are `loc`, `pix`, `pxb`, `phb`, and `sys`.
+Unset uses WALDO's `sys` TorchTitan default; `auto` leaves the distance
+threshold unset for NCCL to choose. A GDR level without `model.nccl.hca` is
+rejected because there is no RDMA device to use.
+
+At startup WALDO first reports the requested transport. After NCCL initializes,
+the worker reports what NCCL actually selected. A healthy direct path says
+`GPUDirect RDMA`; a `GDR 0` warning means RDMA is active but GPU traffic is
+staged through host memory. Do not infer this from GPU utilization alone.
+
 The HCA setting is only appropriate for InfiniBand or RoCE. Before enabling it,
 give every user on every training host an unlimited locked-memory allowance:
 

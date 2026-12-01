@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -23,7 +24,7 @@ import (
 )
 
 const (
-	TorchTitanRevision           = "builtin-torchtitan-worker-schema-1-r29"
+	TorchTitanRevision           = "builtin-torchtitan-worker-schema-1-r30"
 	recommendedTorchVersion      = "2.15.0.dev20260905+cu130"
 	recommendedTorchTitanVersion = "0.3.0"
 	recommendedTorchIndex        = "https://download.pytorch.org/whl/nightly/cu130"
@@ -40,6 +41,7 @@ type TorchTitan struct {
 	Rendezvous string
 	Interface  string
 	HCA        string
+	GDRLevel   string
 	Secondary  bool
 }
 
@@ -106,12 +108,26 @@ func (backend TorchTitan) Run(ctx context.Context, request Request) (Observation
 	if err != nil {
 		return Observation{}, err
 	}
+	if backend.Nodes > 1 && backend.HCA != "" {
+		diagnosticPattern := filepath.Join(request.ArtifactDirectory, ".waldo-nccl-%h-%p.log")
+		environment = withEnvironmentSettings(environment,
+			"NCCL_DEBUG=INFO",
+			"NCCL_DEBUG_SUBSYS=INIT,NET",
+			"NCCL_DEBUG_FILE="+diagnosticPattern,
+			"WALDO_NCCL_DIAGNOSTICS_FILE="+diagnosticPattern,
+		)
+		defer removeNCCLDiagnostics(request.ArtifactDirectory)
+	}
 	if backend.Nodes > 1 && request.Report != nil {
-		transport := fmt.Sprintf("NCCL socket transport via %s", environmentSetting(environment, "NCCL_SOCKET_IFNAME"))
+		transport := fmt.Sprintf("NCCL bootstrap via %s", environmentSetting(environment, "NCCL_SOCKET_IFNAME"))
 		if backend.HCA == "" {
 			transport += " (RDMA disabled; configure model.nccl.hca to enable it)"
 		} else {
-			transport += fmt.Sprintf(" with RDMA HCA %s", backend.HCA)
+			level := strings.ToUpper(environmentSetting(environment, "NCCL_NET_GDR_LEVEL"))
+			if level == "" {
+				level = "NCCL automatic topology selection"
+			}
+			transport += fmt.Sprintf(" with RDMA HCA %s; requesting DMA-BUF GPUDirect RDMA (%s); the worker will report the transport NCCL actually selects", backend.HCA, level)
 		}
 		request.Report(Event{Kind: "log", Message: transport})
 	}
@@ -150,6 +166,12 @@ func (backend TorchTitan) launchArguments(workerPath string, request Request) []
 
 func (backend TorchTitan) environment() ([]string, error) {
 	environment := append(os.Environ(), "PYTHONUNBUFFERED=1")
+	gdrLevel := strings.ToLower(strings.TrimSpace(backend.GDRLevel))
+	switch gdrLevel {
+	case "", "auto", "loc", "pix", "pxb", "phb", "sys":
+	default:
+		return nil, fmt.Errorf("NCCL GPUDirect topology level must be auto, loc, pix, pxb, phb, or sys")
+	}
 	interfaceName := backend.Interface
 	if interfaceName == "" && backend.Nodes > 1 {
 		var err error
@@ -159,16 +181,58 @@ func (backend TorchTitan) environment() ([]string, error) {
 		}
 	}
 	if interfaceName != "" {
-		environment = append(environment, "NCCL_SOCKET_IFNAME="+interfaceName)
+		environment = withEnvironmentSettings(environment, "NCCL_SOCKET_IFNAME="+interfaceName)
 	}
+	environment = withoutEnvironmentSettings(environment, "NCCL_IB_HCA", "NCCL_IB_DISABLE", "NCCL_DMABUF_ENABLE", "NCCL_NET_GDR_LEVEL")
 	if backend.HCA != "" {
-		environment = append(environment, "NCCL_IB_HCA="+backend.HCA, "NCCL_IB_DISABLE=0")
+		level := gdrLevel
+		if level == "" {
+			level = "sys"
+		}
+		environment = withEnvironmentSettings(environment, "NCCL_IB_HCA="+backend.HCA, "NCCL_IB_DISABLE=0", "NCCL_DMABUF_ENABLE=1")
+		if level != "auto" {
+			environment = withEnvironmentSettings(environment, "NCCL_NET_GDR_LEVEL="+strings.ToUpper(level))
+		}
 	} else {
+		if strings.TrimSpace(backend.GDRLevel) != "" {
+			return nil, fmt.Errorf("model.nccl.gdr-level requires model.nccl.hca; GPUDirect RDMA cannot be requested without an RDMA device")
+		}
 		// RDMA must be explicitly selected. NCCL can otherwise prefer an HCA
 		// that is present but not routable between the training hosts.
-		environment = append(environment, "NCCL_IB_DISABLE=1")
+		environment = withEnvironmentSettings(environment, "NCCL_IB_DISABLE=1")
 	}
 	return environment, nil
+}
+
+func withoutEnvironmentSettings(environment []string, names ...string) []string {
+	blocked := make(map[string]bool, len(names))
+	for _, name := range names {
+		blocked[name] = true
+	}
+	result := environment[:0]
+	for _, item := range environment {
+		name, _, _ := strings.Cut(item, "=")
+		if !blocked[name] {
+			result = append(result, item)
+		}
+	}
+	return result
+}
+
+func withEnvironmentSettings(environment []string, settings ...string) []string {
+	names := make([]string, 0, len(settings))
+	for _, setting := range settings {
+		name, _, _ := strings.Cut(setting, "=")
+		names = append(names, name)
+	}
+	return append(withoutEnvironmentSettings(environment, names...), settings...)
+}
+
+func removeNCCLDiagnostics(directory string) {
+	paths, _ := filepath.Glob(filepath.Join(directory, ".waldo-nccl-*.log"))
+	for _, path := range paths {
+		_ = os.Remove(path)
+	}
 }
 
 func rendezvousInterface(address string) (string, error) {
@@ -271,7 +335,7 @@ func backendForCluster(python string, facts torchTitanProbe, cluster Cluster, se
 	return TorchTitan{
 		Python: python, Version: facts.TorchTitanVersion, LocalProcs: len(facts.Devices),
 		Nodes: nodes, NodeRank: cluster.NodeRank, Rendezvous: cluster.Rendezvous,
-		Interface: cluster.Interface, HCA: cluster.HCA, Secondary: secondary,
+		Interface: cluster.Interface, HCA: cluster.HCA, GDRLevel: cluster.GDRLevel, Secondary: secondary,
 	}
 }
 

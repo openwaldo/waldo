@@ -162,6 +162,23 @@ func TestPyTorchWorkerAccumulatesTokenNormalizedGradients(t *testing.T) {
 	}
 }
 
+func TestTorchTitanWorkerReportsActualTransportAndResetsExactResumeRate(t *testing.T) {
+	source := string(pyTorchWorker)
+	for _, expected := range []string{
+		`def report_nccl_network_transport(local_rank):`,
+		`torch.distributed.barrier(device_ids=[local_rank])`,
+		`"GDR 1" in text or "/GDRDMA" in text`,
+		`RDMA is staging GPU traffic through host memory (GDR 0)`,
+		`report_nccl_network_transport(local_rank)`,
+		`self.replay_micro_batches = 0
+            self.rate_window.restart()`,
+	} {
+		if !strings.Contains(source, expected) {
+			t.Fatalf("TorchTitan worker omits transport/resume behavior %q", expected)
+		}
+	}
+}
+
 func TestTorchTitanWorkerConsolidatesAccumulationMetrics(t *testing.T) {
 	source := string(pyTorchWorker)
 	for _, expected := range []string{

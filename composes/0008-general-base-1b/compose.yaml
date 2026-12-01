@@ -48,7 +48,9 @@ stages:
       # Exactly five tokens per 968,976,384 non-embedding core parameters.
       tokens: 4844881920
       batch_size: 8
-      gradient_accumulation_steps: 2
+      # Four-GPU qualification showed that one global microbatch of eight
+      # sequences is faster while preserving the same optimizer batch.
+      gradient_accumulation_steps: 1
       compute_precision: bfloat16
       activation_checkpointing: false
       compile: false

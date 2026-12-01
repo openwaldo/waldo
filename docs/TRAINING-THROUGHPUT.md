@@ -44,3 +44,22 @@ must be recorded from the intended GPU topology; GPU utilization alone is not
 evidence of an improvement. `torch.compile` remains opt-in and must not be
 enabled for a compose until its loss, gradients, updates, checkpoint reload,
 and deterministic generation satisfy the repository conformance gates.
+
+## Four-H200 qualification
+
+The Gate 1 qualification used fixed synthetic batches at sequence length 2048,
+global batch 8, and the 1.034B-parameter architecture on four H200 NVL GPUs
+across two hosts. The hosts used a 400 Gb/s InfiniBand link.
+
+| Change | Tokens/sec |
+| --- | ---: |
+| Legacy synchronization, accumulation 2 | 16.200K |
+| Foreach/no-sync path, accumulation 2, NCCL `GDR 0` | 28.093K |
+| Accumulation 1, NCCL `GDR 0` | 29.453K |
+| Foreach/no-sync path, accumulation 2, NCCL `GDR 1` | 41.568K |
+| Accumulation 1, NCCL `GDR 1` | 44.553K |
+
+The accumulation-1 update stayed within the calibrated BF16 comparison
+tolerance. The compiled candidate did not, so compilation remains disabled in
+the reference compose. These are qualification measurements for that topology,
+not general performance promises.

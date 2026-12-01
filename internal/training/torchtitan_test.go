@@ -304,6 +304,9 @@ printf '%s\n' '{"kind":"complete","schema":1,"observation":{"simulated":false,"s
 }
 
 func TestTorchTitanSelectsRendezvousRouteAndDisablesUnconfiguredRDMA(t *testing.T) {
+	t.Setenv("NCCL_IB_HCA", "inherited_hca")
+	t.Setenv("NCCL_DMABUF_ENABLE", "1")
+	t.Setenv("NCCL_NET_GDR_LEVEL", "SYS")
 	previous := selectRendezvousInterface
 	selectRendezvousInterface = func(address string) (string, error) {
 		if address != "primary:29500" {
@@ -326,6 +329,11 @@ func TestTorchTitanSelectsRendezvousRouteAndDisablesUnconfiguredRDMA(t *testing.
 	}
 	if value := environmentSetting(environment, "NCCL_IB_DISABLE"); value != "1" {
 		t.Fatalf("NCCL_IB_DISABLE = %q, want 1", value)
+	}
+	for _, name := range []string{"NCCL_IB_HCA", "NCCL_DMABUF_ENABLE", "NCCL_NET_GDR_LEVEL"} {
+		if got := environmentSetting(environment, name); got != "" {
+			t.Fatalf("unconfigured %s leaked inherited value %q", name, got)
+		}
 	}
 }
 
@@ -351,10 +359,35 @@ func TestTorchTitanHonorsExplicitNCCLTransport(t *testing.T) {
 		"NCCL_SOCKET_IFNAME": "eth9",
 		"NCCL_IB_HCA":        "mlx5_4",
 		"NCCL_IB_DISABLE":    "0",
+		"NCCL_DMABUF_ENABLE": "1",
+		"NCCL_NET_GDR_LEVEL": "SYS",
 	} {
 		if got := environmentSetting(environment, name); got != want {
 			t.Fatalf("%s = %q, want %q", name, got, want)
 		}
+	}
+}
+
+func TestTorchTitanGPUDirectOverrideAndGuards(t *testing.T) {
+	automatic, err := (TorchTitan{Nodes: 2, Interface: "eth9", HCA: "mlx5_4", GDRLevel: "auto"}).environment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := environmentSetting(automatic, "NCCL_NET_GDR_LEVEL"); got != "" {
+		t.Fatalf("automatic GDR level = %q, want NCCL-controlled empty value", got)
+	}
+	phb, err := (TorchTitan{Nodes: 2, Interface: "eth9", HCA: "mlx5_4", GDRLevel: "phb"}).environment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := environmentSetting(phb, "NCCL_NET_GDR_LEVEL"); got != "PHB" {
+		t.Fatalf("explicit GDR level = %q, want PHB", got)
+	}
+	if _, err := (TorchTitan{Nodes: 2, Interface: "eth9", GDRLevel: "sys"}).environment(); err == nil || !strings.Contains(err.Error(), "requires model.nccl.hca") {
+		t.Fatalf("GDR without HCA error = %v", err)
+	}
+	if _, err := (TorchTitan{Nodes: 2, Interface: "eth9", HCA: "mlx5_4", GDRLevel: "invalid"}).environment(); err == nil {
+		t.Fatal("invalid GDR level accepted")
 	}
 }
 

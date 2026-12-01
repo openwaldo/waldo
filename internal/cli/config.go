@@ -33,6 +33,7 @@ var configKeys = []string{
 	"model.backend",
 	"model.nccl.interface",
 	"model.nccl.hca",
+	"model.nccl.gdr-level",
 	"ai.provider",
 	"ai.model",
 	"ai.api-key",
@@ -297,6 +298,15 @@ func runConfigSet(context Context, args []string, stdout, _ io.Writer) error {
 			return oneConfigValue(key)
 		}
 		configuration.Model.NCCLHCA = values[0]
+	case "model.nccl.gdr-level":
+		if len(values) != 1 {
+			return oneConfigValue(key)
+		}
+		value := strings.ToLower(strings.TrimSpace(values[0]))
+		if err := config.ValidateNCCLGDRLevel(value); err != nil {
+			return err
+		}
+		configuration.Model.NCCLGDRLevel = value
 	case "disclosure.provider":
 		if len(values) != 1 {
 			return oneConfigValue(key)
@@ -389,6 +399,8 @@ func runConfigUnset(context Context, args []string, stdout, _ io.Writer) error {
 		configuration.Model.NCCLInterface = ""
 	case "model.nccl.hca":
 		configuration.Model.NCCLHCA = ""
+	case "model.nccl.gdr-level":
+		configuration.Model.NCCLGDRLevel = ""
 	case "disclosure.provider":
 		configuration.Disclosure.Provider = ""
 	case "signing.method":
@@ -501,6 +513,11 @@ func configValue(configuration config.Config, key string) (any, bool, error) {
 			return nil, false, nil
 		}
 		return configuration.Model.NCCLHCA, true, nil
+	case "model.nccl.gdr-level":
+		if configuration.Model.NCCLGDRLevel == "" {
+			return nil, false, nil
+		}
+		return configuration.Model.NCCLGDRLevel, true, nil
 	case "disclosure.provider":
 		if configuration.Disclosure.Provider == "" {
 			return nil, false, nil

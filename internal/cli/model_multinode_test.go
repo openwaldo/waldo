@@ -76,15 +76,24 @@ func TestConfigNCCLKeysRoundTrip(t *testing.T) {
 	if _, stderr, code := run("config", "set", "model.nccl.hca", "mlx5_0"); code != 0 {
 		t.Fatalf("set hca: %s", stderr)
 	}
+	if _, stderr, code := run("config", "set", "model.nccl.gdr-level", "phb"); code != 0 {
+		t.Fatalf("set gdr level: %s", stderr)
+	}
 	loaded, err := config.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Model.NCCLInterface != "roce0" || loaded.Model.NCCLHCA != "mlx5_0" {
+	if loaded.Model.NCCLInterface != "roce0" || loaded.Model.NCCLHCA != "mlx5_0" || loaded.Model.NCCLGDRLevel != "phb" {
 		t.Fatalf("config = %+v", loaded.Model)
 	}
 	if out, _, code := run("config", "get", "model.nccl.interface"); code != 0 || !strings.Contains(out, "roce0") {
 		t.Fatalf("get iface out = %q code = %d", out, code)
+	}
+	if out, _, code := run("config", "get", "model.nccl.gdr-level"); code != 0 || !strings.Contains(out, "phb") {
+		t.Fatalf("get gdr level out = %q code = %d", out, code)
+	}
+	if _, stderr, code := run("config", "set", "model.nccl.gdr-level", "far-away"); code == 0 || !strings.Contains(stderr, "must be auto") {
+		t.Fatalf("invalid gdr level accepted: %q", stderr)
 	}
 	if _, stderr, code := run("config", "unset", "model.nccl.interface"); code != 0 {
 		t.Fatalf("unset iface: %s", stderr)

@@ -111,6 +111,18 @@ func TestModelBackendDefaultsToRealAutoAndRejectsUnknown(t *testing.T) {
 	}
 }
 
+func TestNCCLGDRLevelValidation(t *testing.T) {
+	t.Setenv("WALDO_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+	for _, level := range []string{"", "auto", "loc", "pix", "pxb", "phb", "sys"} {
+		if err := Save(Config{Model: Model{NCCLGDRLevel: level}}); err != nil {
+			t.Fatalf("GDR level %q rejected: %v", level, err)
+		}
+	}
+	if err := Save(Config{Model: Model{NCCLGDRLevel: "remote"}}); err == nil {
+		t.Fatal("invalid GDR level accepted")
+	}
+}
+
 func TestSigningConfigurationValidation(t *testing.T) {
 	t.Setenv("WALDO_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	for _, signing := range []Signing{{Method: "sigstore-keyless"}, {Method: "sigstore-key", Key: "/tmp/test.key"}} {

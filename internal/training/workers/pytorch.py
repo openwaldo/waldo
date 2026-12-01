@@ -26,7 +26,7 @@ from torch.utils.checkpoint import checkpoint
 
 PROTOCOL_SCHEMA = 1
 WORKER_REVISION = "builtin-pytorch-worker-schema-1-r18"
-TORCHTITAN_REVISION = "builtin-torchtitan-worker-schema-1-r29"
+TORCHTITAN_REVISION = "builtin-torchtitan-worker-schema-1-r30"
 IS_PRIMARY = True
 
 
@@ -44,6 +44,44 @@ def emit(kind, **payload):
     frame = {"kind": kind, "schema": PROTOCOL_SCHEMA}
     frame.update(payload)
     print(json.dumps(frame, separators=(",", ":")), flush=True)
+
+
+def report_nccl_network_transport(local_rank):
+    """Report the network path NCCL actually selected on every rank."""
+    pattern = os.environ.get("WALDO_NCCL_DIAGNOSTICS_FILE", "")
+    if not pattern:
+        return
+    # Process-group construction is lazy. Force the communicator to initialize
+    # before reading the NCCL initialization diagnostics.
+    torch.distributed.barrier(device_ids=[local_rank])
+    path = pattern.replace("%h", socket.gethostname()).replace("%p", str(os.getpid()))
+    text = ""
+    for _ in range(20):
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as stream:
+                text = stream.read()
+        except OSError:
+            text = ""
+        if "GDR 1" in text or "/GDRDMA" in text or "GDR 0" in text or "NET/IB" in text:
+            break
+        time.sleep(0.05)
+    if "GDR 1" in text or "/GDRDMA" in text:
+        local = "gpudirect"
+    elif "GDR 0" in text or "NET/IB" in text:
+        local = "host-staged"
+    else:
+        local = "unknown"
+    selected = [None] * torch.distributed.get_world_size()
+    torch.distributed.all_gather_object(selected, local)
+    if not IS_PRIMARY:
+        return
+    if all(value == "gpudirect" for value in selected):
+        message = "NCCL network transport confirmed: InfiniBand/RoCE with GPUDirect RDMA; GPU buffers transfer directly through the HCA"
+    elif any(value == "host-staged" for value in selected):
+        message = "NCCL network transport warning: RDMA is staging GPU traffic through host memory (GDR 0) on at least one rank"
+    else:
+        message = "NCCL network transport warning: WALDO could not confirm GPUDirect RDMA from NCCL diagnostics"
+    emit("event", event={"kind": "log", "message": message})
 
 
 # WALDO_PROGRESS_HEARTBEAT_SECONDS is how long a run may go without a progress line before the
@@ -1216,6 +1254,7 @@ class Trainer:
             # WALDO's prepared stream starts at the exact checkpoint boundary,
             # so Python must not consume the already-trained prefix again.
             self.replay_micro_batches = 0
+            self.rate_window.restart()
         self.replay_total_micro_batches = self.replay_micro_batches
         report_steps = max(256, ((self.resume["step"] + 19) // 20 + 255) // 256 * 256)
         self.replay_report_micro_batches = report_steps * self.gradient_accumulation_steps
@@ -1651,6 +1690,7 @@ def run():
         local_rank = int(os.environ.get("LOCAL_RANK", 0))
         torch.cuda.set_device(local_rank)
         IS_PRIMARY = torch.distributed.get_rank() == 0
+        report_nccl_network_transport(local_rank)
         emit("event", event={"kind": "log", "message": f"rank {torch.distributed.get_rank()}/{torch.distributed.get_world_size()} process group ready on cuda:{local_rank}"})
     os.makedirs(artifact_directory, exist_ok=True)
     trainer = None

@@ -868,19 +868,27 @@ func trainingClusterFromFlags(commandContext Context, nodeRank int) (training.Cl
 	}
 	interfaceOverride := commandContext.Command != nil && commandContext.Command.Flags().Lookup("nccl-interface") != nil && commandContext.Command.Flags().Changed("nccl-interface")
 	hcaOverride := commandContext.Command != nil && commandContext.Command.Flags().Lookup("nccl-hca") != nil && commandContext.Command.Flags().Changed("nccl-hca")
-	if !interfaceOverride || !hcaOverride {
+	gdrOverride := commandContext.Command != nil && commandContext.Command.Flags().Lookup("nccl-gdr-level") != nil && commandContext.Command.Flags().Changed("nccl-gdr-level")
+	if !interfaceOverride || !hcaOverride || !gdrOverride {
 		configuration, err := config.Load()
 		if err != nil {
 			return training.Cluster{}, err
 		}
 		cluster.Interface = configuration.Model.NCCLInterface
 		cluster.HCA = configuration.Model.NCCLHCA
+		cluster.GDRLevel = configuration.Model.NCCLGDRLevel
 	}
 	if interfaceOverride {
 		cluster.Interface = strings.TrimSpace(stringOption(commandContext, "nccl-interface"))
 	}
 	if hcaOverride {
 		cluster.HCA = strings.TrimSpace(stringOption(commandContext, "nccl-hca"))
+	}
+	if gdrOverride {
+		cluster.GDRLevel = strings.ToLower(strings.TrimSpace(stringOption(commandContext, "nccl-gdr-level")))
+	}
+	if err := config.ValidateNCCLGDRLevel(cluster.GDRLevel); err != nil {
+		return training.Cluster{}, err
 	}
 	return cluster, nil
 }
