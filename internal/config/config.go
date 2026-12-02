@@ -60,6 +60,7 @@ type Model struct {
 	Backend       string `json:"backend,omitempty"`
 	NCCLInterface string `json:"nccl_interface,omitempty"`
 	NCCLHCA       string `json:"nccl_hca,omitempty"`
+	NCCLGDRLevel  string `json:"nccl_gdr_level,omitempty"`
 }
 
 type AI struct {
@@ -128,6 +129,9 @@ func Load() (Config, error) {
 	if err := validateModelBackend(config.Model.Backend); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
+	if err := ValidateNCCLGDRLevel(config.Model.NCCLGDRLevel); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
 	if err := validateAI(config.AI); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
@@ -150,6 +154,9 @@ func Save(config Config) error {
 		return fmt.Errorf("lookaside cache maximum must not be negative")
 	}
 	if err := validateModelBackend(config.Model.Backend); err != nil {
+		return err
+	}
+	if err := ValidateNCCLGDRLevel(config.Model.NCCLGDRLevel); err != nil {
 		return err
 	}
 	if err := validateAI(config.AI); err != nil {
@@ -337,6 +344,18 @@ func validateModelBackend(backend string) error {
 		return fmt.Errorf("model backend must be auto, mlx, torchtitan, pytorch, or fake")
 	}
 	return nil
+}
+
+// ValidateNCCLGDRLevel validates the machine-local NCCL topology override.
+// Empty means WALDO's TorchTitan default; auto delegates the distance decision
+// to NCCL. The remaining values are NCCL's documented topology levels.
+func ValidateNCCLGDRLevel(level string) error {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "", "auto", "loc", "pix", "pxb", "phb", "sys":
+		return nil
+	default:
+		return fmt.Errorf("model.nccl.gdr-level must be auto, loc, pix, pxb, phb, or sys")
+	}
 }
 
 func validateSigning(signing Signing) error {

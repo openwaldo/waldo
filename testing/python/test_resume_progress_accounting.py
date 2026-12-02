@@ -132,6 +132,31 @@ class ResumeProgressAccountingTest(unittest.TestCase):
                 ]
                 one(restart_guards, "replay completion rate-window restart", path)
 
+    def test_exact_prepared_cache_seek_restarts_the_window(self):
+        path = WORKERS["pytorch"]
+        tree = parse(path)
+        restore = trainer_method(tree, "restore_checkpoint", path)
+        guards = [
+            node
+            for node in ast.walk(restore)
+            if isinstance(node, ast.If)
+            and ast.unparse(node.test) == "self.parallelism.get('data_plane') == 'node-local-cache'"
+            and any(
+                isinstance(child, ast.Assign)
+                and any(ast.unparse(target) == "self.replay_micro_batches" for target in child.targets)
+                and ast.unparse(child.value) == "0"
+                for statement in node.body
+                for child in ast.walk(statement)
+            )
+            and any(
+                isinstance(child, ast.Call)
+                and ast.unparse(child.func) == "self.rate_window.restart"
+                for statement in node.body
+                for child in ast.walk(statement)
+            )
+        ]
+        one(guards, "exact prepared-cache seek rate-window restart", path)
+
     def test_fresh_trainer_window_starts_at_launch(self):
         for name, path, tree in self.workers():
             with self.subTest(worker=name):

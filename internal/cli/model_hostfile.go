@@ -85,6 +85,7 @@ func runModelTrainHostfile(commandContext Context, args []string, path string, s
 		Rendezvous:   net.JoinHostPort(rendezvousHost, fmt.Sprintf("%d", port)),
 		RendezvousID: fmt.Sprintf("hostfile-%d-%d", time.Now().UTC().Unix(), os.Getpid()),
 		Interface:    configuration.Model.NCCLInterface, HCA: configuration.Model.NCCLHCA,
+		GDRLevel: configuration.Model.NCCLGDRLevel,
 	}
 	if hostfile.Source == "fuzzball" {
 		fmt.Fprintf(stderr, "multi-host topology  discovered %d Fuzzball nodes; remote launch uses %s\n", len(hostfile.Hosts), hostfile.Wrapper)
@@ -629,6 +630,7 @@ func (session *hostfileSession) workerArguments(rank int, check bool) []string {
 		"--rendezvous-id", session.cluster.RendezvousID,
 		"--nccl-interface", session.cluster.Interface,
 		"--nccl-hca", session.cluster.HCA,
+		"--nccl-gdr-level", session.cluster.GDRLevel,
 	}
 	if check {
 		return append(arguments, "--check")

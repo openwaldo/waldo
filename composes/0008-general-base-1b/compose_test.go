@@ -51,7 +51,7 @@ func TestPromotedReference(t *testing.T) {
 		t.Fatalf("Cosmopedia filter changed: %+v", filter)
 	}
 	parameters := stage.Parameters
-	if parameters.Profile != "causal-pretrain-weighted" || parameters.Tokens != 4844881920 || parameters.BatchSize != 8 || parameters.GradientAccumulation != 2 || parameters.SequenceLength != 2048 || parameters.LearningRate != 0.0004 || parameters.Optimizer != "adamw" || parameters.Schedule != "cosine" || parameters.Seed != 42 || parameters.CheckpointEvery == nil || *parameters.CheckpointEvery != 147855 || parameters.EvaluateEvery == nil || *parameters.EvaluateEvery != 147855 || parameters.EvaluationSelection != "stratified-lowest-sha256-v1" {
+	if parameters.Profile != "causal-pretrain-weighted" || parameters.Tokens != 4844881920 || parameters.BatchSize != 8 || parameters.GradientAccumulation != 1 || parameters.SequenceLength != 2048 || parameters.LearningRate != 0.0004 || parameters.Optimizer != "adamw" || parameters.Schedule != "cosine" || parameters.Seed != 42 || parameters.CheckpointEvery == nil || *parameters.CheckpointEvery != 147855 || parameters.EvaluateEvery == nil || *parameters.EvaluateEvery != 147855 || parameters.EvaluationSelection != "stratified-lowest-sha256-v1" {
 		t.Fatalf("training controls changed: %+v", parameters)
 	}
 }

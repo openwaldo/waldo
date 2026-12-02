@@ -150,6 +150,9 @@ func TestPyTorchWorkerAccumulatesTokenNormalizedGradients(t *testing.T) {
 		`self.optimizer.zero_grad(set_to_none=True)`,
 		`self.model.no_sync() if not synchronize_gradients else contextlib.nullcontext()`,
 		`static_graph=self.gradient_accumulation_steps == 1`,
+		`self.ddp_bucket_cap_mb = 128 if int(self.parallelism.get("nodes", 1)) > 1 else 25`,
+		`bucket_cap_mb=self.ddp_bucket_cap_mb`,
+		`DDP gradient synchronization uses {self.ddp_bucket_cap_mb} MiB buckets`,
 		`if not final_accumulation:`,
 		`torch._foreach_div_(gradients, denominator)`,
 		`torch.nn.utils.clip_grad_norm_(parameters, math.inf, foreach=True)`,
@@ -159,6 +162,23 @@ func TestPyTorchWorkerAccumulatesTokenNormalizedGradients(t *testing.T) {
 	} {
 		if !strings.Contains(source, expected) {
 			t.Fatalf("PyTorch worker omits gradient accumulation behavior %q", expected)
+		}
+	}
+}
+
+func TestTorchTitanWorkerReportsActualTransportAndResetsExactResumeRate(t *testing.T) {
+	source := string(pyTorchWorker)
+	for _, expected := range []string{
+		`def report_nccl_network_transport(local_rank):`,
+		`torch.distributed.barrier(device_ids=[local_rank])`,
+		`"GDR 1" in text or "/GDRDMA" in text`,
+		`RDMA is staging GPU traffic through host memory (GDR 0)`,
+		`report_nccl_network_transport(local_rank)`,
+		`self.replay_micro_batches = 0
+            self.rate_window.restart()`,
+	} {
+		if !strings.Contains(source, expected) {
+			t.Fatalf("TorchTitan worker omits transport/resume behavior %q", expected)
 		}
 	}
 }

@@ -114,10 +114,10 @@ def assert_state_close(name, left, right):
     return error
 
 
-def make_model_and_optimizer(initial):
+def make_model_and_optimizer(initial, bucket_cap_mb=25):
     model = TinyLM()
     model.load_state_dict(initial)
-    ddp = DistributedDataParallel(model)
+    ddp = DistributedDataParallel(model, bucket_cap_mb=bucket_cap_mb)
     optimizer = torch.optim.AdamW(ddp.parameters(), lr=0.002, betas=(0.9, 0.95), weight_decay=0.1, foreach=True)
     return ddp, optimizer
 
@@ -146,6 +146,10 @@ def main():
     one_microbatch, one_microbatch_optimizer = make_model_and_optimizer(initial)
     update(one_microbatch, one_microbatch_optimizer, 0, 1, True, True)
     accumulation_error = assert_state_close("accumulation 2 versus 1", legacy_state, state(one_microbatch))
+
+    large_bucket, large_bucket_optimizer = make_model_and_optimizer(initial, bucket_cap_mb=128)
+    update(large_bucket, large_bucket_optimizer, 0, 2, True, True)
+    bucket_error = assert_state_close("25 MiB versus 128 MiB DDP buckets", legacy_state, state(large_bucket))
 
     # The global batch must contain every sequence exactly once. Recover the
     # deterministic first token and compare across ranks with the source batch.
@@ -197,6 +201,7 @@ def main():
                 "single_rank_vs_distributed": reference_error,
                 "accumulation_sync_vs_no_sync": no_sync_error,
                 "accumulation_2_vs_1": accumulation_error,
+                "ddp_bucket_25mib_vs_128mib": bucket_error,
                 "checkpoint_resume": resume_error,
             },
             "sequence_coverage": "exact",

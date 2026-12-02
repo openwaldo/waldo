@@ -41,6 +41,7 @@ type Cluster struct {
 	RendezvousID string
 	Interface    string
 	HCA          string
+	GDRLevel     string
 }
 
 // EnvironmentResolver keeps host policy separate from framework adapters.

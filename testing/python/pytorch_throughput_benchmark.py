@@ -94,8 +94,8 @@ def measured(call):
     return value, time.perf_counter() - started
 
 
-def fixed_local_microbatches(step, accumulation, rank, world_size, sequence_length, vocabulary_size, device):
-    global_microbatch = 8 // accumulation
+def fixed_local_microbatches(step, global_batch, accumulation, rank, world_size, sequence_length, vocabulary_size, device):
+    global_microbatch = global_batch // accumulation
     local_size = global_microbatch // world_size
     result = []
     for microbatch in range(accumulation):
@@ -184,7 +184,20 @@ def maximum_state_error(left, right):
     return max(float((left[name].double() - right[name].double()).abs().max()) for name in left)
 
 
-def run_variant(module, architecture_value, sequence_length, warmup, steps, variant, baseline, control_error):
+def run_variant(
+    module,
+    architecture_value,
+    sequence_length,
+    warmup,
+    steps,
+    variant,
+    baseline,
+    control_error,
+    bucket_cap_mb,
+    gradient_reduce_dtype,
+    capture_state,
+    global_batch,
+):
     name, accumulation, use_no_sync, boundary_scalars, gradient_mode, compile_model = variant
     rank = distributed.get_rank()
     world_size = distributed.get_world_size()
@@ -200,10 +213,15 @@ def run_variant(module, architecture_value, sequence_length, warmup, steps, vari
         output_device=local_rank,
         broadcast_buffers=False,
         gradient_as_bucket_view=True,
+        bucket_cap_mb=bucket_cap_mb,
         # Match the worker: no_sync() on the first accumulation microbatch is
         # incompatible with DDP static_graph on current PyTorch releases.
         static_graph=not use_no_sync,
     )
+    if gradient_reduce_dtype == "bfloat16":
+        from torch.distributed.algorithms.ddp_comm_hooks.default_hooks import bf16_compress_hook
+
+        model.register_comm_hook(distributed.group.WORLD, bf16_compress_hook)
     execution_model = torch.compile(model, dynamic=False) if compile_model else model
     optimizer = optimizer_for(model, gradient_mode)
     parameter_count = sum(parameter.numel() for parameter in model.parameters())
@@ -212,7 +230,14 @@ def run_variant(module, architecture_value, sequence_length, warmup, steps, vari
     losses = []
     for step in range(warmup + steps):
         batches = fixed_local_microbatches(
-            step, accumulation, rank, world_size, sequence_length, architecture_value["vocabulary_size"], torch.device(f"cuda:{local_rank}")
+            step,
+            global_batch,
+            accumulation,
+            rank,
+            world_size,
+            sequence_length,
+            architecture_value["vocabulary_size"],
+            torch.device(f"cuda:{local_rank}"),
         )
         synchronize()
         started = time.perf_counter()
@@ -226,9 +251,9 @@ def run_variant(module, architecture_value, sequence_length, warmup, steps, vari
             losses.append(loss)
             for key in totals:
                 totals[key] += phases[key]
-    state = model_state(model) if rank == 0 else None
+    state = model_state(model) if rank == 0 and capture_state else None
     seconds_per_step = measured_seconds / steps
-    tokens_per_step = 8 * sequence_length
+    tokens_per_step = global_batch * sequence_length
     result = {
         "variant": name,
         "world_size": world_size,
@@ -236,9 +261,11 @@ def run_variant(module, architecture_value, sequence_length, warmup, steps, vari
         "gpu": torch.cuda.get_device_name(local_rank),
         "parameters": parameter_count,
         "sequence_length": sequence_length,
-        "global_batch": 8,
+        "global_batch": global_batch,
         "gradient_accumulation_steps": accumulation,
-        "local_sequences_per_microbatch": (8 // accumulation) // world_size,
+        "gradient_reduce_dtype": gradient_reduce_dtype,
+        "ddp_bucket_cap_mb": bucket_cap_mb,
+        "local_sequences_per_microbatch": (global_batch // accumulation) // world_size,
         "optimizer_step_seconds": seconds_per_step,
         "tokens_per_second": tokens_per_step / seconds_per_step,
         "achieved_tflops": 6 * parameter_count * tokens_per_step / seconds_per_step / 1e12,
@@ -285,6 +312,10 @@ def main():
     parser.add_argument("--warmup-steps", type=int, default=2)
     parser.add_argument("--steps", type=int, default=3)
     parser.add_argument("--tiny", action="store_true")
+    parser.add_argument("--bucket-cap-mb", type=int, default=25)
+    parser.add_argument("--gradient-reduce-dtype", choices=("float32", "bfloat16"), default="float32")
+    parser.add_argument("--throughput-only", action="store_true")
+    parser.add_argument("--global-batch", type=int, default=8)
     parser.add_argument("--variants", default=",".join(item[0] for item in VARIANTS))
     arguments = parser.parse_args()
     if not torch.cuda.is_available():
@@ -293,14 +324,22 @@ def main():
     rank = distributed.get_rank()
     torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", rank)))
     world_size = distributed.get_world_size()
-    if 8 % world_size != 0:
-        raise RuntimeError(f"global batch 8 must be divisible by world size {world_size}")
+    if arguments.global_batch % world_size != 0:
+        raise RuntimeError(f"global batch {arguments.global_batch} must be divisible by world size {world_size}")
     selected = set(arguments.variants.split(","))
     variants = [item for item in VARIANTS if item[0] in selected]
-    if not variants or variants[0][0] != "legacy-accum2":
+    if not variants:
+        raise RuntimeError("no benchmark variants were selected")
+    if not arguments.throughput_only and variants[0][0] != "legacy-accum2":
         raise RuntimeError("the selected variants must include legacy-accum2 as the numerical baseline")
-    if len(variants) > 1 and variants[1][0] != "legacy-repeat":
+    if not arguments.throughput_only and len(variants) > 1 and variants[1][0] != "legacy-repeat":
         raise RuntimeError("optimized comparisons must include legacy-repeat immediately after legacy-accum2")
+    for name, accumulation, *_ in variants:
+        if arguments.global_batch % accumulation != 0 or (arguments.global_batch // accumulation) % world_size != 0:
+            raise RuntimeError(
+                f"variant {name} global batch {arguments.global_batch} cannot be partitioned across "
+                f"{accumulation} accumulation microbatches and {world_size} ranks"
+            )
     module = load_model(arguments.model_source)
     architecture_value = architecture(arguments.tiny)
     baseline = None
@@ -315,10 +354,14 @@ def main():
             variant,
             baseline,
             control_error,
+            arguments.bucket_cap_mb,
+            arguments.gradient_reduce_dtype,
+            not arguments.throughput_only,
+            arguments.global_batch,
         )
-        if baseline is None:
+        if not arguments.throughput_only and baseline is None:
             baseline = state
-        elif variant[0] == "legacy-repeat":
+        elif not arguments.throughput_only and variant[0] == "legacy-repeat":
             if rank == 0:
                 control_error = result["numerical_comparison"]["maximum_weight_error"]
         if rank == 0:
