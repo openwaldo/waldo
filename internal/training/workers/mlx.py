@@ -414,6 +414,8 @@ class Trainer:
             betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
             eps=optimizer_parameters["epsilon"],
             weight_decay=optimizer_parameters["weight_decay"],
+            # MLX leaves it off by default; a plan turns it on, matching the PyTorch backends.
+            bias_correction=optimizer_parameters.get("bias_correction") is True,
         )
         self.resume = begin.get("resume")
         if self.resume is not None:
