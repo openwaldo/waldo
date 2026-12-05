@@ -681,6 +681,41 @@ func TestSyncRecoversFromAnUnpushedClaimThatLostItsSlot(t *testing.T) {
 	}
 }
 
+func TestPushReplaysARecordWithoutAGitIdentityOfTheMachines(t *testing.T) {
+	work := t.TempDir()
+	global := filepath.Join(work, "gitconfig")
+	if err := os.WriteFile(global, []byte("[user]\n\tuseConfigOnly = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	run := func(directory string, args ...string) {
+		t.Helper()
+		command := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		command.Dir = directory
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	run(work, "init", "-q", "--bare", "-b", "main", "runs.git")
+	run(work, "clone", "-q", "runs.git", "seed")
+	run(filepath.Join(work, "seed"), "commit", "-q", "--allow-empty", "-m", "seed")
+	run(filepath.Join(work, "seed"), "push", "-q", "origin", "main")
+	for _, identity := range []string{"bob", "carol"} {
+		run(work, "clone", "-q", "runs.git", identity)
+		if err := os.WriteFile(filepath.Join(work, identity, identity+".yaml"), []byte(identity+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(filepath.Join(work, identity), "add", ".")
+		run(filepath.Join(work, identity), "commit", "-q", "-m", "record by "+identity)
+	}
+	run(filepath.Join(work, "carol"), "push", "-q")
+	joiner := &Joiner{clone: filepath.Join(work, "bob"), run: "runs/r", Identity: "bob", Email: "bob@example.com"}
+	if won, err := joiner.push(t.Context()); !won || err != nil {
+		t.Fatalf("push = %v, %v; bob's record must land on top of carol's", won, err)
+	}
+}
+
 // After an edit to the run file, closers whose merges were signed under the old one can close again.
 func TestEditedRunLetsEarlierClosersCloseAgain(t *testing.T) {
 	keys, identities := map[string]string{}, map[string]Identity{}
