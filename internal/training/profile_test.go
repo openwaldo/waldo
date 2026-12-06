@@ -1410,6 +1410,29 @@ func TestResolveParametersPinsOptimizerAndWarmdownSchedule(t *testing.T) {
 	}
 }
 
+func TestResolveParametersRecordsBiasCorrectionOnlyWhenSet(t *testing.T) {
+	parameters := Parameters{Steps: 10, BatchSize: 1, SequenceLength: 8, LearningRate: 0.001}
+	resolved, err := ResolveParameters(parameters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(resolved.Optimizer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "bias_correction") {
+		t.Fatalf("unset bias_correction changed the record: %s", encoded)
+	}
+	on := true
+	parameters.BiasCorrection = &on
+	if resolved, err = ResolveParameters(parameters); err != nil {
+		t.Fatal(err)
+	}
+	if resolved.Optimizer.BiasCorrection == nil || !*resolved.Optimizer.BiasCorrection {
+		t.Fatalf("resolved optimizer = %+v", resolved.Optimizer)
+	}
+}
+
 func testInt64Pointer(value int64) *int64 { return &value }
 
 func TestValidateBatchTopologyUsesPhysicalMicroBatch(t *testing.T) {

@@ -260,7 +260,7 @@ func (joiner *Joiner) push(ctx context.Context) (bool, error) {
 // rebase replays unpushed records; lost is true when another identity's claim won a slot.
 func (joiner *Joiner) rebase(ctx context.Context) (bool, error) {
 	for attempt := 0; ; attempt++ {
-		_, err := joiner.git(ctx, joiner.clone, "pull", "-q", "--rebase")
+		_, err := joiner.git(ctx, joiner.clone, "-c", "user.name="+joiner.Identity, "-c", "user.email="+joiner.Email, "pull", "-q", "--rebase")
 		if err == nil {
 			// A record that landed meanwhile may have filled a slot an unpushed claim retakes.
 			if displaced, err := joiner.displaced(ctx); displaced || err != nil {

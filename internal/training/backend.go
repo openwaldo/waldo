@@ -261,6 +261,7 @@ type Parameters struct {
 	Schedule                string            `json:"schedule,omitempty" yaml:"schedule,omitempty"`
 	Seed                    uint64            `json:"seed" yaml:"seed"`
 	WeightDecay             *float64          `json:"weight_decay,omitempty" yaml:"weight_decay,omitempty"`
+	BiasCorrection          *bool             `json:"bias_correction,omitempty" yaml:"bias_correction,omitempty"`
 	WarmupSteps             *int64            `json:"warmup_steps,omitempty" yaml:"warmup_steps,omitempty"`
 	WarmdownSteps           *int64            `json:"warmdown_steps,omitempty" yaml:"warmdown_steps,omitempty"`
 	MinimumRateRatio        *float64          `json:"minimum_learning_rate_ratio,omitempty" yaml:"minimum_learning_rate_ratio,omitempty"`
@@ -309,6 +310,8 @@ type Optimizer struct {
 	Beta1       float64 `json:"beta1"`
 	Beta2       float64 `json:"beta2"`
 	Epsilon     float64 `json:"epsilon"`
+	// BiasCorrection is set only when a plan asks; unset keeps earlier runs' records, and their MLX behavior, unchanged.
+	BiasCorrection *bool `json:"bias_correction,omitempty"`
 }
 
 type Schedule struct {

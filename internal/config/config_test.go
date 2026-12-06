@@ -6,6 +6,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -196,3 +197,45 @@ func within(parent, child string) bool {
 	relative, err := filepath.Rel(parent, child)
 	return err == nil && relative != "." && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
+
+func TestLoadAndSaveRejectInvalidLiveSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("WALDO_CONFIG", path)
+	for _, test := range []struct {
+		json   string
+		config Config
+		want   string
+	}{
+		{`"training":{"checkpoint_minutes":-5}`, Config{Training: Training{CheckpointMinutes: ptr(-5)}}, "checkpoint_minutes"},
+		{`"training":{"checkpoint_minutes":0}`, Config{Training: Training{CheckpointMinutes: ptr(0)}}, "checkpoint_minutes"},
+		{`"gpu":{"throttle":2}`, Config{GPU: GPU{Throttle: ptr(2)}}, "gpu.throttle"},
+		{`"gpu":{"throttle":0.005}`, Config{GPU: GPU{Throttle: ptr(0.005)}}, "gpu.throttle"},
+		{`"gpu":{"throttle":-1}`, Config{GPU: GPU{Throttle: ptr(-1)}}, "gpu.throttle"},
+	} {
+		if err := os.WriteFile(path, []byte(`{"schema":1,`+test.json+`}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Fatalf("Load %s: error = %v", test.json, err)
+		}
+		if err := Save(test.config); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Fatalf("Save %s: error = %v", test.json, err)
+		}
+	}
+	for _, value := range []float64{math.NaN(), math.Inf(1)} {
+		if err := Save(Config{Training: Training{CheckpointMinutes: ptr(value)}}); err == nil {
+			t.Fatalf("Save checkpoint_minutes %v succeeded", value)
+		}
+		if err := Save(Config{GPU: GPU{Throttle: ptr(value)}}); err == nil {
+			t.Fatalf("Save throttle %v succeeded", value)
+		}
+	}
+	if err := Save(Config{Training: Training{CheckpointMinutes: ptr(0.5)}, GPU: GPU{Throttle: ptr(0)}}); err != nil {
+		t.Fatal(err)
+	}
+	if loaded, err := Load(); err != nil || *loaded.Training.CheckpointMinutes != 0.5 || *loaded.GPU.Throttle != 0 {
+		t.Fatalf("Load = %+v, %v", loaded, err)
+	}
+}
+
+func ptr(value float64) *float64 { return &value }
