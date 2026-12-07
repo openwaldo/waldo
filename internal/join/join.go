@@ -139,6 +139,7 @@ func (joiner *Joiner) Step(ctx context.Context) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		joiner.prune(state)
 		action := state.Next(joiner.Identity, joiner.Now())
 		if joiner.stops(action) {
 			fmt.Fprintf(joiner.Log, "round %d is merged; %s stops after its %d round(s), as asked\n", action.Round-1, joiner.Identity, joiner.Rounds)

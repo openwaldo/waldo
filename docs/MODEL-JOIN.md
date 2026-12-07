@@ -62,6 +62,11 @@ merge. An identity claims a slot, then trains a unit or closes the round; a
 claim not followed by its record within `claim_minutes` can be retaken, and a
 retaken closing slot votes with its new holder's merge.
 
+Once a round's merge is agreed, nothing reads an earlier round again, so each
+identity deletes what earlier rounds left: their models, exports, fetched
+copies and its own store copies. Once round 0 is agreed, the run that `base`
+came from goes too, all but its final merge in the store, the base itself.
+
 Every record pins a hash of the run file, its gate files and its tokenizer
 artifact, so editing the run starts it afresh. A trained tokenizer's
 `artifact_path` names a file in the run directory. Each unit holds out the same records every round, so its
