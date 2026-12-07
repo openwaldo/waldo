@@ -760,19 +760,25 @@ const GateReportFile = "GATE-REPORT.json"
 // checkGate measures the merge against the round's gate: a held-out loss, or an evaluation through waldo model gate.
 func (joiner *Joiner) checkGate(ctx context.Context, gate Gate, action Action, name, target string) (*GateResult, error) {
 	result := &GateResult{After: gate.After}
-	if gate.HeldoutLossAtMost != nil {
-		units := joiner.plan.RoundUnits(action.Stage)
-		total := 0.0
-		for _, unit := range units {
+	if limit := gate.HeldoutLossAtMost; limit != nil {
+		result.Units = map[string]float64{}
+		for _, unit := range joiner.plan.RoundUnits(action.Stage) {
 			measured, err := joiner.score(ctx, action.Stage, unit, name, pieceSeed(joiner.plan.Name, action.Round, unit))
 			if err != nil {
 				return nil, err
 			}
-			total += measured.Loss
+			result.Units[unit] = measured.Loss
 		}
-		mean := total / float64(len(units))
-		result.Value, result.Passed = &mean, mean <= *gate.HeldoutLossAtMost
-		fmt.Fprintf(joiner.Log, "   gate after %s: held-out loss %.4f, at most %.4f: passed %t\n", gate.After, mean, *gate.HeldoutLossAtMost, result.Passed)
+		mean, passed := limit.passed(result.Units)
+		result.Value, result.Passed = &mean, passed
+		if limit.Mean != nil {
+			fmt.Fprintf(joiner.Log, "   gate after %s: held-out loss %.4f, at most %.4f: passed %t\n", gate.After, mean, *limit.Mean, passed)
+		} else {
+			for _, unit := range slices.Sorted(maps.Keys(limit.Units)) {
+				fmt.Fprintf(joiner.Log, "   gate after %s: %s held-out loss %.4f, at most %.4f\n", gate.After, unit, result.Units[unit], limit.Units[unit])
+			}
+			fmt.Fprintf(joiner.Log, "   gate after %s: passed %t\n", gate.After, passed)
+		}
 		return result, nil
 	}
 	scratch, err := os.MkdirTemp("", "waldo-join-gate-*")

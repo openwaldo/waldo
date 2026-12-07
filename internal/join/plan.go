@@ -48,11 +48,57 @@ type Plan struct {
 
 // Gate is what a stage's last merge must meet, or the stage gets up to ExtraRounds more rounds.
 type Gate struct {
-	After             string   `yaml:"after"` // pretrain or posttrain
-	HeldoutLossAtMost *float64 `yaml:"heldout_loss_at_most"`
-	Evaluation        string   `yaml:"evaluation"` // evaluation BOM in the run directory
-	Evaluator         []string `yaml:"evaluator"`  // run in the run directory as: <command...> <model> <evaluation BOM> <results.json>
-	ExtraRounds       int      `yaml:"extra_rounds"`
+	After             string     `yaml:"after"` // pretrain or posttrain
+	HeldoutLossAtMost *LossLimit `yaml:"heldout_loss_at_most"`
+	Evaluation        string     `yaml:"evaluation"` // evaluation BOM in the run directory
+	Evaluator         []string   `yaml:"evaluator"`  // run in the run directory as: <command...> <model> <evaluation BOM> <results.json>
+	ExtraRounds       int        `yaml:"extra_rounds"`
+}
+
+// LossLimit is a gate's held-out loss: one number the units' mean must reach, or a number per unit.
+type LossLimit struct {
+	Mean  *float64
+	Units map[string]float64
+}
+
+func (limit *LossLimit) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.ScalarNode:
+		return node.Decode(&limit.Mean)
+	case yaml.MappingNode:
+		return node.Decode(&limit.Units)
+	}
+	return fmt.Errorf("heldout_loss_at_most must be a number, or a number per unit")
+}
+
+// passed measures a merge's held-out losses by unit against the limit, and gives their mean too.
+func (limit LossLimit) passed(losses map[string]float64) (float64, bool) {
+	total := 0.0
+	for _, loss := range losses {
+		total += loss
+	}
+	mean := total / float64(len(losses))
+	if limit.Mean != nil {
+		return mean, mean <= *limit.Mean
+	}
+	for unit, most := range limit.Units {
+		if loss, scored := losses[unit]; !scored || loss > most {
+			return mean, false
+		}
+	}
+	return mean, true
+}
+
+func (limit LossLimit) valid(units []string) bool {
+	if limit.Mean != nil {
+		return finiteNonNegative(*limit.Mean)
+	}
+	for unit, most := range limit.Units {
+		if !slices.Contains(units, unit) || !finiteNonNegative(most) {
+			return false
+		}
+	}
+	return len(limit.Units) > 0
 }
 
 type RoundsPlan struct {
@@ -205,9 +251,9 @@ func (plan *Plan) check() error {
 	for _, gate := range plan.Gates {
 		loss, evaluation := gate.HeldoutLossAtMost != nil, gate.Evaluation != "" || len(gate.Evaluator) > 0
 		if (gate.After != "pretrain" && gate.After != "posttrain") || seen[gate.After] || gate.ExtraRounds < 0 || loss == evaluation ||
-			(loss && !finiteNonNegative(*gate.HeldoutLossAtMost)) ||
+			(loss && !gate.HeldoutLossAtMost.valid(plan.Units)) ||
 			(evaluation && (gate.Evaluation == "" || len(gate.Evaluator) == 0 || filepath.IsAbs(gate.Evaluation) || strings.Contains(gate.Evaluation, ".."))) {
-			return fmt.Errorf("each gate names after (pretrain or posttrain, once each), and either heldout_loss_at_most or an evaluation BOM in the run directory with its evaluator")
+			return fmt.Errorf("each gate names after (pretrain or posttrain, once each), and either heldout_loss_at_most (a number, or a number per unit) or an evaluation BOM in the run directory with its evaluator")
 		}
 		seen[gate.After] = true
 	}

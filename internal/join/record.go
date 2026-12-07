@@ -95,10 +95,11 @@ type MergeRecord struct {
 
 // GateResult is a closer's gate check; whether it passed is part of the decision.
 type GateResult struct {
-	After  string   `json:"after"`
-	Passed bool     `json:"passed"`
-	Value  *float64 `json:"heldout_loss,omitempty"`
-	Report string   `json:"report,omitempty"` // the waldo model gate report, published with the merge
+	After  string             `json:"after"`
+	Passed bool               `json:"passed"`
+	Value  *float64           `json:"heldout_loss,omitempty"`   // the units' mean
+	Units  map[string]float64 `json:"heldout_losses,omitempty"` // the merge's held-out loss on each unit's records
+	Report string             `json:"report,omitempty"`         // the waldo model gate report, published with the merge
 }
 
 type AcceptedUnit struct {

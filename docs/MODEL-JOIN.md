@@ -62,8 +62,9 @@ merge. An identity claims a slot, then trains a unit or closes the round; a
 claim not followed by its record within `claim_minutes` can be retaken, and a
 retaken closing slot votes with its new holder's merge.
 
-Every record pins a hash of the run file and its gate files, so editing the run
-starts it afresh. Each unit holds out the same records every round, so its
+Every record pins a hash of the run file, its gate files and its tokenizer
+artifact, so editing the run starts it afresh. A trained tokenizer's
+`artifact_path` names a file in the run directory. Each unit holds out the same records every round, so its
 losses compare across rounds.
 
 ## Judging and closing
@@ -89,7 +90,9 @@ closures ([ADR 0089](adr/0089-publish-training-provenance-across-lineage.md)), a
 ```
 
 A stage's last round checks its gate; a failed gate adds rounds up to
-`extra_rounds`, and one that never passes stops the run. Evaluators that run
+`extra_rounds`, and one that never passes stops the run. `heldout_loss_at_most`
+holds the units' mean held-out loss to one number, or each unit to its own
+(`{python: 1.2, go: 1.0}`); the merge records each unit's loss either way. Evaluators that run
 model-written code should only be used on models you would run anyway.
 
 ## Testing

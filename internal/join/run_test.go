@@ -149,6 +149,11 @@ func TestLoadRunValidatesFiniteJoinControls(t *testing.T) {
 		"loss NaN":           "  gates:\n    - {after: pretrain, heldout_loss_at_most: .nan}\n",
 		"loss infinity":      "  gates:\n    - {after: pretrain, heldout_loss_at_most: .inf}\n",
 		"loss negative":      "  gates:\n    - {after: pretrain, heldout_loss_at_most: -1}\n",
+		"unit loss negative": "  gates:\n    - {after: pretrain, heldout_loss_at_most: {u0: 1, u1: -1}}\n",
+		"unit loss NaN":      "  gates:\n    - {after: pretrain, heldout_loss_at_most: {u0: .nan}}\n",
+		"unknown unit":       "  gates:\n    - {after: pretrain, heldout_loss_at_most: {u0: 1, u9: 1}}\n",
+		"no units":           "  gates:\n    - {after: pretrain, heldout_loss_at_most: {}}\n",
+		"loss list":          "  gates:\n    - {after: pretrain, heldout_loss_at_most: [1, 2]}\n",
 	}
 	for name, control := range invalid {
 		t.Run(name, func(t *testing.T) {
@@ -166,8 +171,37 @@ func TestLoadRunValidatesFiniteJoinControls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.ClaimMinutes != 60 || plan.Tolerance() != 0 || plan.Floor() != 0 || plan.Gates[0].HeldoutLossAtMost == nil || *plan.Gates[0].HeldoutLossAtMost != 0 {
+	if plan.ClaimMinutes != 60 || plan.Tolerance() != 0 || plan.Floor() != 0 || plan.Gates[0].HeldoutLossAtMost == nil || plan.Gates[0].HeldoutLossAtMost.Mean == nil || *plan.Gates[0].HeldoutLossAtMost.Mean != 0 {
 		t.Fatalf("plan = %+v", plan)
+	}
+}
+
+func TestAGateCanHoldEachUnitToItsOwnLoss(t *testing.T) {
+	plan, err := LoadRun(writeRun(t, runCompose+runJoin+"  gates:\n    - after: pretrain\n      heldout_loss_at_most:\n        u0: 1.5\n        u1: 2\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := plan.Gates[0].HeldoutLossAtMost
+	for name, test := range map[string]struct {
+		losses map[string]float64
+		passed bool
+	}{
+		"each under its own": {map[string]float64{"u0": 1.4, "u1": 1.9}, true},
+		"at the limit":       {map[string]float64{"u0": 1.5, "u1": 2}, true},
+		"one over":           {map[string]float64{"u0": 1.6, "u1": 0.1}, false}, // its mean, 0.85, would pass
+		"other one over":     {map[string]float64{"u0": 0.1, "u1": 2.1}, false},
+	} {
+		if mean, passed := limit.passed(test.losses); passed != test.passed || mean != (test.losses["u0"]+test.losses["u1"])/2 {
+			t.Fatalf("%s: mean %v passed %t, want passed %t", name, mean, passed, test.passed)
+		}
+	}
+	// A single number still holds the units' mean to it.
+	plan, err = LoadRun(writeRun(t, runCompose+runJoin+"  gates:\n    - {after: pretrain, heldout_loss_at_most: 1}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mean, passed := plan.Gates[0].HeldoutLossAtMost.passed(map[string]float64{"u0": 1.6, "u1": 0.2}); mean != 0.9 || !passed {
+		t.Fatalf("mean gate: mean %v passed %t", mean, passed)
 	}
 }
 
