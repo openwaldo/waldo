@@ -7,6 +7,7 @@ package join
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strconv"
 
@@ -34,6 +35,9 @@ func (plan Plan) unitCompose(stage, unit, base string, seed int, budget Budget) 
 		// A unit inherits its base's architecture; a pulled base records no initialization or dropout to compare.
 		mapSet(compose, "base", mapping("model", scalar(base)))
 		mapDelete(compose, "architecture")
+	} else if file := plan.tokenizerFile(); file != "" {
+		// The unit's compose is written under the work directory, so the tokenizer beside the run file is named in full.
+		mapSet(mapGet(mapGet(compose, "architecture"), "tokenizer"), "artifact_path", scalar(filepath.Join(plan.Dir, file)))
 	}
 	selected := stageNode(compose, stageKind(stage))
 	if selected == nil {

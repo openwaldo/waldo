@@ -43,6 +43,7 @@ type Plan struct {
 
 	Units   []string   `yaml:"-"` // unit names in order; a fine-tuning unit takes the slice at its position
 	Compose *yaml.Node `yaml:"-"` // the run file's compose mapping
+	Dir     string     `yaml:"-"` // the run directory, which holds the files the run file names
 }
 
 // Gate is what a stage's last merge must meet, or the stage gets up to ExtraRounds more rounds.
@@ -122,6 +123,9 @@ func LoadRun(path string) (Plan, error) {
 		return Plan{}, fmt.Errorf("%s: join: %w", path, err)
 	}
 	plan.Compose = compose
+	if plan.Dir, err = filepath.Abs(filepath.Dir(path)); err != nil {
+		return Plan{}, err
+	}
 	for unit := range plan.UnitData {
 		plan.Units = append(plan.Units, unit)
 	}
@@ -207,6 +211,9 @@ func (plan *Plan) check() error {
 		}
 		seen[gate.After] = true
 	}
+	if file := plan.tokenizerFile(); filepath.IsAbs(file) || strings.Contains(file, "..") {
+		return fmt.Errorf("the tokenizer's artifact_path must name a file in the run directory, which pins it")
+	}
 	if (plan.Base == nil || rounds.Pretrain > 0) && stageNode(plan.Compose, "pre-training") == nil {
 		return fmt.Errorf("a bootstrap or pretraining rounds need a pre-training stage")
 	}
@@ -219,6 +226,14 @@ func (plan *Plan) check() error {
 		}
 	}
 	return nil
+}
+
+// tokenizerFile is the run file's tokenizer artifact_path, if it names one.
+func (plan Plan) tokenizerFile() string {
+	if path := mapGet(mapGet(mapGet(plan.Compose, "architecture"), "tokenizer"), "artifact_path"); path != nil {
+		return path.Value
+	}
+	return ""
 }
 
 func finiteNonNegative(value float64) bool {
@@ -324,6 +339,9 @@ func (plan Plan) Closing() int {
 // Pin is the SHA-256 of a manifest of the run file and every file its gates use.
 func Pin(runDir string, plan Plan) (string, error) {
 	files := []string{RunFile}
+	if file := plan.tokenizerFile(); file != "" {
+		files = append(files, file)
+	}
 	for _, gate := range plan.Gates {
 		if gate.Evaluation != "" {
 			files = append(files, gate.Evaluation)

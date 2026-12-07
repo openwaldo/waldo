@@ -6,12 +6,15 @@
 package join
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/openwaldo/waldo/internal/model"
+	waldotokenizer "github.com/openwaldo/waldo/internal/tokenizer"
 	"gopkg.in/yaml.v3"
 )
 
@@ -286,6 +289,72 @@ func TestUnitsInheritATrainedTokenizerFromTheirBase(t *testing.T) {
 	}
 	if compose, _ := unitStage(t, plan, "pretrain", "u1", "round-base"); compose.Architecture != (model.Architecture{}) {
 		t.Fatalf("byte architecture = %+v", compose.Architecture)
+	}
+}
+
+func TestATokenizerFileBesideTheRunFileTravelsWithIt(t *testing.T) {
+	artifact, err := waldotokenizer.TrainByteBPE([]waldotokenizer.Sample{{ID: "one", Text: "small deterministic tokenizer sample"}}, 300, 1024, strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := strings.Replace(runCompose, "  tokenizer: {name: byte, revision: builtin-byte-schema-1}\n", "  tokenizer: {artifact_path: tokenizer.json}\n", 1)
+	pinned = strings.Replace(pinned, "vocabulary_size: 259", fmt.Sprintf("vocabulary_size: %d", artifact.VocabularySize), 1)
+	directory := t.TempDir()
+	path := filepath.Join(directory, RunFile)
+	for file, data := range map[string][]byte{RunFile: []byte(pinned + runJoin), "tokenizer.json": encoded} {
+		if err := os.WriteFile(filepath.Join(directory, file), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := LoadRun(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The bootstrap's compose is written under the joiner's work directory, not beside the run file, and still finds it.
+	budget, err := plan.budget("bootstrap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := plan.unitCompose("bootstrap", "all", "", 7, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := filepath.Join(t.TempDir(), "composes", "bootstrap.yaml")
+	if err := os.MkdirAll(filepath.Dir(elsewhere), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(elsewhere, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	compose, _, err := model.LoadCompose(elsewhere)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	if compose.Architecture.Tokenizer.Artifact == nil || compose.Architecture.Tokenizer.Revision != artifact.Revision {
+		t.Fatalf("bootstrap tokenizer = %+v", compose.Architecture.Tokenizer)
+	}
+	// The run's pin covers it: another tokenizer is another run.
+	before, err := Pin(directory, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "tokenizer.json"), append(encoded, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := Pin(directory, plan); err != nil || after == before {
+		t.Fatalf("an edited tokenizer kept the pin: %s, %v", after, err)
+	}
+	// A tokenizer outside the run directory couldn't be pinned, so a run file can't name one.
+	outside := filepath.Join(t.TempDir(), "tokenizer.json")
+	if err := os.WriteFile(outside, encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRun(writeRun(t, strings.Replace(pinned, "artifact_path: tokenizer.json", "artifact_path: "+outside, 1)+runJoin)); err == nil {
+		t.Fatal("a tokenizer outside the run directory was accepted")
 	}
 }
 
