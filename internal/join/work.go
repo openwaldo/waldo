@@ -396,6 +396,12 @@ func (joiner *Joiner) contribute(ctx context.Context, state State, action Action
 	}
 	path := filepath.Join(roundDir(joiner.runDir, action.Round), "submissions", action.Unit+"-"+joiner.Identity+".yaml")
 	won, err := joiner.commit(ctx, path, record, fmt.Sprintf("%s round %d: %s by %s", joiner.plan.Name, action.Round, action.Unit, joiner.Identity))
+	if err == nil && won {
+		// The trained model, its checkpoints with it, is GBs where its export is MBs, and only the export is read again.
+		if err := joiner.waldo(ctx, "model", "rm", name); err != nil {
+			fmt.Fprintf(joiner.Log, "prune: %v\n", err)
+		}
+	}
 	if err != nil || won {
 		return err
 	}

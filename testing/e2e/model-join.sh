@@ -228,7 +228,7 @@ if round_number == 1:
 assert sorted(unit["unit"] for unit in merge["evidence"]) == honest, merge.get("evidence")
 for unit in merge["evidence"]:
     assert len(unit["replicas"]) == 2 and len(unit["evaluation_set_sha256"]) == 64 and len(unit["corpus_bom_sha256"]) == 64, unit
-    assert isinstance(unit.get("merged_loss"), float) and unit["merged_loss"] > 0, unit  # the merge's own, on the same records
+    assert isinstance(unit.get("merged_loss"), float) and unit["merged_loss"] > 0, unit  # the merge itself, on the same records
     print(f"round {round_number}", unit["unit"], "start", round(unit["start_loss"], 4), "replicas", [(r["identity"], round(r["heldout_loss"], 4)) for r in unit["replicas"]],
           "merged", round(unit["merged_loss"], 4))
 if round_number == 1:
@@ -255,6 +255,11 @@ for entry in link["accepted"]:
     record = subprocess.run(["git", "--git-dir=" + sys.argv[2], "show", "main:" + entry["record"]], capture_output=True, check=True).stdout
     assert hashlib.sha256(record).hexdigest() == entry["record_sha256"], entry
 print(f"round {round_number} merge publishes {len(provenance)} run BOMs and a complete history of {len(closure['"'"'corpora'"'"'])} corpora")' "$round" "$work/runs.git"
+done
+# A trained unit, its checkpoints with it, goes once its submission is in: its export is what others fetch.
+for identity in e2e-alice e2e-bob e2e-carol; do
+  trained=$(ls "$HOME/.waldo/join/$identity/models" | grep -E -- "-r[0-9]{4}-u[0-9]+-$identity\$" || true)
+  [ -z "$trained" ] || { echo "model-join: $identity still holds its trained units: $trained" >&2; exit 1; }
 done
 git --git-dir="$work/runs.git" log --format='%an %s' main
 echo "model-join: ok"
