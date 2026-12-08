@@ -78,7 +78,9 @@ A closer sets aside replicas that started from other weights, trained other
 tokens, parameters, or corpora, or whose provenance doesn't check; scores the
 rest with `--evaluate-only`;
 and accepts the replica most others agree with. Accepted units merge by
-token-weighted mean ([ADR 0085](adr/0085-merge-models-with-a-common-ancestor.md)).
+token-weighted mean ([ADR 0085](adr/0085-merge-models-with-a-common-ancestor.md)), and
+scores the merge on each unit's same held-out records, so the merge record holds
+the round's start, replica and merged losses.
 
 The round is decided by the first merge a majority of closing slots sign: the
 same weights, configuration, tokenizer, and provenance.

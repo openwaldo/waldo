@@ -228,7 +228,9 @@ if round_number == 1:
 assert sorted(unit["unit"] for unit in merge["evidence"]) == honest, merge.get("evidence")
 for unit in merge["evidence"]:
     assert len(unit["replicas"]) == 2 and len(unit["evaluation_set_sha256"]) == 64 and len(unit["corpus_bom_sha256"]) == 64, unit
-    print(f"round {round_number}", unit["unit"], "start", round(unit["start_loss"], 4), "replicas", [(r["identity"], round(r["heldout_loss"], 4)) for r in unit["replicas"]])
+    assert isinstance(unit.get("merged_loss"), float) and unit["merged_loss"] > 0, unit  # the merge's own, on the same records
+    print(f"round {round_number}", unit["unit"], "start", round(unit["start_loss"], 4), "replicas", [(r["identity"], round(r["heldout_loss"], 4)) for r in unit["replicas"]],
+          "merged", round(unit["merged_loss"], 4))
 if round_number == 1:
     # The free-rider republished the starting package of the round, which records no training run of its
     # own, so the closers refuse it on provenance before measuring it, and u2 has too few replicas left.

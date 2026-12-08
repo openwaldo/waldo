@@ -717,6 +717,15 @@ func (joiner *Joiner) close(ctx context.Context, state State, action Action) err
 		return err
 	}
 	fmt.Fprintf(joiner.Log, "-- Merge round %d: %d units accepted, %d dropped\n", action.Round, len(accepted), len(dropped))
+	// The merge on each unit's held-out records, as its replicas were: the round's own loss curve.
+	for index := range evidence {
+		measured, err := joiner.score(ctx, action.Stage, evidence[index].Unit, name, pieceSeed(joiner.plan.Name, action.Round, evidence[index].Unit))
+		if err != nil {
+			return err
+		}
+		evidence[index].MergedLoss = &measured.Loss
+		fmt.Fprintf(joiner.Log, "   merged held-out loss %.4f on %s's data\n", measured.Loss, evidence[index].Unit)
+	}
 	if err := joiner.writeRound(target, action, base, method, accepted); err != nil {
 		return err
 	}
