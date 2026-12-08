@@ -83,14 +83,18 @@ func (joiner *Joiner) prune(state State) {
 	none := func(string) bool { return false }
 	sweep(joiner.models(), none)
 	sweep(filepath.Join(joiner.workDir(), "exports"), none)
-	fetched, _ := os.ReadDir(filepath.Join(joiner.workDir(), "fetched"))
-	for _, publisher := range fetched {
-		sweep(filepath.Join(joiner.workDir(), "fetched", publisher.Name()), none)
+	// Each publisher's: its fetched copies here, and in the store, this identity's own and the others' copies waldo-join fetched.
+	publishers := func(directory string, keep func(string) bool) {
+		entries, _ := os.ReadDir(directory)
+		for _, publisher := range entries {
+			sweep(filepath.Join(directory, publisher.Name()), keep)
+		}
 	}
-	sweep(filepath.Join(joiner.store(), joiner.Identity), none)
+	publishers(filepath.Join(joiner.workDir(), "fetched"), none)
+	publishers(joiner.store(), none)
 	if previous != "" {
 		final := func(name string) bool { return strings.HasPrefix(name, joiner.plan.Base.Model) }
-		sweep(filepath.Join(strings.TrimPrefix(joiner.plan.Store, "file://"), previous, joiner.Identity), final)
+		publishers(filepath.Join(strings.TrimPrefix(joiner.plan.Store, "file://"), previous), final)
 		segment = remove(filepath.Join(joiner.Home, "work", previous)) || segment
 	}
 	var pruned []string

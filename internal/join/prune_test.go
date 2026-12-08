@@ -9,7 +9,7 @@ import (
 )
 
 // Once a round's merge is agreed, nothing reads an earlier round again, so an identity deletes what earlier
-// rounds left in its models, its exports and fetched copies, and its own store copies; once a segment's round 0
+// rounds left in its models, its exports and fetched copies, and the store; once a segment's round 0
 // is agreed, the same goes for the segment before it, all but its final merge in the store.
 func TestPruneDeletesWhatEarlierRoundsAndTheSegmentBeforeLeft(t *testing.T) {
 	home, store := t.TempDir(), t.TempDir()
@@ -23,12 +23,14 @@ func TestPruneDeletesWhatEarlierRoundsAndTheSegmentBeforeLeft(t *testing.T) {
 		"home/work/code-2/exports/waldo-code-2-r0000-merge",
 		"home/work/code-2/fetched/bob/waldo-code-2-r0000-merge",
 		"store/code-2/alice/waldo-code-2-r0000-merge",
+		"store/code-2/bob/waldo-code-2-r0000-go-bob", // another's, as waldo-join fetched it into this store
 		// the segment before: its models, its work and the plan base's fetched copy, its store copies
 		"home/models/waldo-code-1-r0039-merge-0123456789ab",
 		"home/models/waldo-code-1-r0038-go-alice",
 		"home/work/code-1/exports/waldo-code-1-r0039-merge",
 		"home/work/code-2/fetched/_plan/waldo-code-1-r0039-merge",
 		"store/code-1/alice/waldo-code-1-r0038-merge",
+		"store/code-1/bob/waldo-code-1-r0038-go-bob",
 	)
 	kept := paths(
 		"home/models/waldo-code-2-r0001-merge-0123456789ab",
@@ -37,9 +39,9 @@ func TestPruneDeletesWhatEarlierRoundsAndTheSegmentBeforeLeft(t *testing.T) {
 		"home/work/code-2/exports/waldo-code-2-r0001-merge",
 		"home/work/code-2/fetched/bob/waldo-code-2-r0001-merge",
 		"store/code-2/alice/waldo-code-2-r0001-merge",
-		"store/code-2/bob/waldo-code-2-r0000-go-bob",  // bob's to delete, not alice's
 		"store/code-1/alice/waldo-code-1-r0039-merge", // the segment's final merge: the next one's base
-		"home/models/waldo-other-r0000-merge",         // another series
+		"store/code-2/bob/waldo-code-2-r0001-go-bob",
+		"home/models/waldo-other-r0000-merge", // another series
 	)
 	root := map[string]string{"home": home, "store": store}
 	at := func(path string) string {
@@ -68,7 +70,7 @@ func TestPruneDeletesWhatEarlierRoundsAndTheSegmentBeforeLeft(t *testing.T) {
 			t.Errorf("%s: %v", path, err)
 		}
 	}
-	if want := "pruned round 0 and code-1: 10.0 kB\n"; log.String() != want {
+	if want := "pruned round 0 and code-1: 12.0 kB\n"; log.String() != want {
 		t.Errorf("logged %q, want %q", log.String(), want)
 	}
 	log.Reset()

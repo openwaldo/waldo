@@ -64,8 +64,8 @@ retaken closing slot votes with its new holder's merge.
 
 Once a round's merge is agreed, nothing reads an earlier round again, so each
 identity deletes what earlier rounds left: their models, exports, fetched
-copies and its own store copies. Once round 0 is agreed, the run that `base`
-came from goes too, all but its final merge in the store, the base itself.
+copies and the store's, its own and others' fetched into it. Once round 0 is
+agreed, the run that `base` came from goes too, all but its final merge in the store, the base itself.
 
 Every record pins a hash of the run file, its gate files and its tokenizer
 artifact, so editing the run starts it afresh. A trained tokenizer's
