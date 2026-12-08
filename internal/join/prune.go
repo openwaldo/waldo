@@ -23,8 +23,9 @@ func roundOf(name string) (string, int, bool) {
 }
 
 // prune deletes what this run's earlier rounds left once a later round's merge is agreed: nothing reads them again,
-// not a closer, a gate or a newcomer, who starts at the current base. Once round 0 is agreed, the segment before goes
-// too, all but its final merge in the store, the base this run names. A failure is logged: pruning never stops a round.
+// not a closer, a gate or a newcomer, who starts at the current base. Once this run starts from the segment before's
+// final merge, the rest of that segment goes, and once round 0 is agreed, the merge too, all but its copies in the
+// store, the base this run names. A failure is logged: pruning never stops a round.
 func (joiner *Joiner) prune(state State) {
 	decided := -1
 	for number, round := range state.Rounds {
@@ -32,7 +33,13 @@ func (joiner *Joiner) prune(state State) {
 			decided = number
 		}
 	}
-	if decided < 0 {
+	previous := ""
+	if joiner.plan.Base != nil {
+		if run, _, ok := roundOf(joiner.plan.Base.Model); ok && run != joiner.plan.Name {
+			previous = run
+		}
+	}
+	if decided < 0 && previous == "" {
 		return
 	}
 	var freed int64
@@ -51,12 +58,6 @@ func (joiner *Joiner) prune(state State) {
 		}
 		freed += size
 		return true
-	}
-	previous := ""
-	if joiner.plan.Base != nil {
-		if run, _, ok := roundOf(joiner.plan.Base.Model); ok && run != joiner.plan.Name {
-			previous = run
-		}
 	}
 	// Each directory's entries, by name: an earlier round of this run, or anything of the segment before.
 	sweep := func(directory string, keep func(string) bool) {
@@ -80,9 +81,13 @@ func (joiner *Joiner) prune(state State) {
 			}
 		}
 	}
-	none := func(string) bool { return false }
-	sweep(joiner.models(), none)
-	sweep(filepath.Join(joiner.workDir(), "exports"), none)
+	final := func(name string) bool { return previous != "" && strings.HasPrefix(name, joiner.plan.Base.Model) }
+	held := func(string) bool { return false }
+	if decided < 0 {
+		held = final // round 0 trains from it
+	}
+	sweep(joiner.models(), held)
+	sweep(filepath.Join(joiner.workDir(), "exports"), held)
 	// Each publisher's: its fetched copies here, and in the store, this identity's own and the others' copies waldo-join fetched.
 	publishers := func(directory string, keep func(string) bool) {
 		entries, _ := os.ReadDir(directory)
@@ -90,10 +95,9 @@ func (joiner *Joiner) prune(state State) {
 			sweep(filepath.Join(directory, publisher.Name()), keep)
 		}
 	}
-	publishers(filepath.Join(joiner.workDir(), "fetched"), none)
-	publishers(joiner.store(), none)
+	publishers(filepath.Join(joiner.workDir(), "fetched"), held)
+	publishers(joiner.store(), held)
 	if previous != "" {
-		final := func(name string) bool { return strings.HasPrefix(name, joiner.plan.Base.Model) }
 		publishers(filepath.Join(strings.TrimPrefix(joiner.plan.Store, "file://"), previous), final)
 		segment = remove(filepath.Join(joiner.Home, "work", previous)) || segment
 	}

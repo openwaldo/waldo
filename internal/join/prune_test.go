@@ -79,3 +79,54 @@ func TestPruneDeletesWhatEarlierRoundsAndTheSegmentBeforeLeft(t *testing.T) {
 		t.Errorf("a second prune found more: %q", log.String())
 	}
 }
+
+// A segment trains from the one before's final merge, so once it runs, nothing reads the rest of the segment before:
+// its earlier rounds and its last round's units go before this run's round 0 is agreed, the final merge after.
+func TestPruneDeletesTheSegmentBeforeAllButItsFinalMergeOnceTheNextRuns(t *testing.T) {
+	home, store := t.TempDir(), t.TempDir()
+	var log bytes.Buffer
+	joiner := &Joiner{Home: home, Identity: "alice", Log: &log, runDir: filepath.Join(home, "clone", "runs", "code-2"),
+		plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-1-r0004-merge"}}}
+	gone := []string{
+		"home/models/waldo-code-1-r0003-merge-0123456789ab",
+		"home/models/waldo-code-1-r0004-python-alice",
+		"home/work/code-1/exports/waldo-code-1-r0004-python-alice",
+		"store/code-1/alice/waldo-code-1-r0004-python-alice",
+		"store/code-1/bob/waldo-code-1-r0003-merge",
+	}
+	kept := []string{
+		"home/models/waldo-code-1-r0004-merge-0123456789ab", // round 0 trains from it
+		"home/work/code-2/fetched/_plan/waldo-code-1-r0004-merge",
+		"home/models/waldo-code-2-r0000-go-alice",
+		"store/code-1/bob/waldo-code-1-r0004-merge",
+	}
+	root := map[string]string{"home": home, "store": store}
+	at := func(path string) string {
+		top, rest, _ := strings.Cut(path, "/")
+		return filepath.Join(root[top], filepath.FromSlash(rest))
+	}
+	for _, path := range append(append([]string{}, gone...), kept...) {
+		if err := os.MkdirAll(at(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(at(path), "model.safetensors"), make([]byte, 1000), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	joiner.prune(State{Rounds: []Round{{}}})
+
+	for _, path := range gone {
+		if _, err := os.Stat(at(path)); !os.IsNotExist(err) {
+			t.Errorf("%s is still there", path)
+		}
+	}
+	for _, path := range kept {
+		if _, err := os.Stat(at(path)); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+	if want := "pruned code-1: 5.0 kB\n"; log.String() != want {
+		t.Errorf("logged %q, want %q", log.String(), want)
+	}
+}
