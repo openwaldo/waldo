@@ -43,6 +43,8 @@ The selected adapter defines the mapping:
 - A source-code tree declared as `text` may produce one record per retained
   text file.
 - A JSONL file produces one record per line.
+- A JSON file produces one record per object, per top-level array element, or
+  per element of the array at a declared `records` path.
 - A Parquet file produces one record per selected row.
 - A future tree-aware format may combine multiple dependent files into one
   logical document.

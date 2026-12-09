@@ -18,6 +18,7 @@ script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 "$script_dir/python.sh"
 WALDO_CONFORMANCE_REQUIRED=0 "$script_dir/training-conformance.sh"
 "$script_dir/e2e/ingest-direct.sh"
+"$script_dir/e2e/ingest-json-records.sh"
 "$script_dir/e2e/structured-conversation.sh"
 "$script_dir/e2e/model-fake.sh"
 if [ "${WALDO_TEST_CPU_ONLY:-0}" = "1" ]; then
