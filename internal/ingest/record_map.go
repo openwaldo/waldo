@@ -139,7 +139,14 @@ func streamJSONObject(ctx context.Context, plan Plan, input PlanInput, emit func
 	if !ok || (delimiter != '{' && delimiter != '[') {
 		return fmt.Errorf("top-level JSON value must be an object or array of objects")
 	}
-	if delimiter == '{' {
+	if input.Profile.Records != "" {
+		if delimiter != '{' {
+			return fmt.Errorf("records path %q requires a top-level JSON object", input.Profile.Records)
+		}
+		if err := streamJSONRecordsAt(decoder, input.Profile.Records, strings.Split(input.Profile.Records, "."), mapRecord); err != nil {
+			return err
+		}
+	} else if delimiter == '{' {
 		object := map[string]any{}
 		for decoder.More() {
 			name, err := decoder.Token()
@@ -187,6 +194,94 @@ func streamJSONObject(ctx context.Context, plan Plan, input PlanInput, emit func
 		return err
 	}
 	return unchangedInput(file, verified)
+}
+
+// streamJSONRecordsAt continues after an object's opening brace, follows the
+// declared key path, and passes each element of the named array to consume.
+// Values off the path are tokenized and discarded without being buffered, so
+// memory is bounded by the largest element rather than the file.
+func streamJSONRecordsAt(decoder *json.Decoder, path string, segments []string, consume func(any) error) error {
+	found := false
+	seen := map[string]bool{}
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := name.(string)
+		if !ok {
+			return fmt.Errorf("JSON object key is not a string")
+		}
+		if seen[key] {
+			return fmt.Errorf("records path %q crosses an object with duplicate key %q", path, key)
+		}
+		seen[key] = true
+		if key != segments[0] {
+			if err := skipJSONValue(decoder); err != nil {
+				return err
+			}
+			continue
+		}
+		found = true
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		delimiter, _ := token.(json.Delim)
+		if len(segments) > 1 {
+			if delimiter != '{' {
+				return fmt.Errorf("records path %q traverses non-object key %q", path, key)
+			}
+			if err := streamJSONRecordsAt(decoder, path, segments[1:], consume); err != nil {
+				return err
+			}
+			continue
+		}
+		if delimiter != '[' {
+			return fmt.Errorf("records path %q does not name an array", path)
+		}
+		for decoder.More() {
+			var value any
+			if err := decoder.Decode(&value); err != nil {
+				return err
+			}
+			if err := consume(value); err != nil {
+				return err
+			}
+		}
+		if _, err := decoder.Token(); err != nil {
+			return err
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("records path %q is absent", path)
+	}
+	return nil
+}
+
+// skipJSONValue consumes one complete JSON value token by token.
+func skipJSONValue(decoder *json.Decoder) error {
+	depth := 0
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		if delimiter, ok := token.(json.Delim); ok {
+			switch delimiter {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+			}
+		}
+		if depth == 0 {
+			return nil
+		}
+	}
 }
 
 type jsonProgressReader struct {

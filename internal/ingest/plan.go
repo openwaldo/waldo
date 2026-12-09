@@ -269,6 +269,9 @@ func NewPlan(probe Probe, request PlanRequest) (Plan, error) {
 			if input.Profile.Type == ProfileRankedConversationTree && artifact.Format == "parquet" {
 				return Plan{}, fmt.Errorf("%s: ranked-conversation-tree requires JSON or JSONL", artifact.Path)
 			}
+			if input.Profile.Records != "" && artifact.Format != "json" {
+				return Plan{}, fmt.Errorf("%s: records requires JSON input, not %q", artifact.Path, artifact.Format)
+			}
 			switch artifact.Format {
 			case "json", "jsonl", "parquet":
 				input.Adapter = artifact.Format
@@ -545,6 +548,9 @@ func (plan Plan) Validate() error {
 		if input.Profile.recordProfile() {
 			if input.Adapter != artifact.Format || (input.Adapter != "json" && input.Adapter != "jsonl" && input.Adapter != "parquet") || input.TextColumn != "" {
 				return fmt.Errorf("input %s has an inconsistent record-profile adapter", artifact.Path)
+			}
+			if input.Profile.Records != "" && input.Adapter != "json" {
+				return fmt.Errorf("input %s declares records for a non-JSON adapter", artifact.Path)
 			}
 			previous = artifact.Path
 			continue

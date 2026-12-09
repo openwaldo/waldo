@@ -11,7 +11,8 @@ Compressed JSONL and mbox are streamed.
 
 Current logical profiles are `record-map`, `dialogue-pair`, `chat-messages`,
 `ranked-conversation-tree`, `bounded-text`, `separated-text`, and `xml-record`.
-JSON accepts one object or one top-level array and streams array elements.
+JSON accepts one object or one top-level array and streams array elements;
+a `records` path streams the elements of one array inside a top-level object.
 `separated-text` maps literal delimiter-separated UTF-8 segments to logical
 records without changing the retained input bytes. Profiles are strict,
 versioned plan facts and never recognize a particular corpus.
