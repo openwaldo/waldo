@@ -177,7 +177,7 @@ probes the bytes to verify that declaration:
 | --- | --- |
 | UTF-8 text or Markdown | one file |
 | mbox, plain/gzip/zstd | one RFC 822 message |
-| JSON | one top-level object or one top-level array of objects |
+| JSON | one top-level object, one top-level array of objects, or one object in the array at a declared `records` path |
 | JSONL, plain/gzip/zstd | one object per nonblank line |
 | Parquet | one row |
 | XML | one file |
@@ -189,6 +189,26 @@ JSON/JSONL/Parquet mappings use `record-map`, `dialogue-pair`,
 `bounded-text` or `separated-text`; XML uses `xml-record`. Acquisition tools
 retain general raw upstream formats and do not render corpus-specific
 conversation templates.
+
+A JSON record profile may declare `records` when upstream wraps its records
+in an envelope object. The value is a dot-separated key path from the
+top-level object to one array, such as `row` or `data.items`:
+
+```json
+{
+  "format": "json",
+  "type": "record-map",
+  "records": "row",
+  "fields": {"text": ["task"], "id": "task_id"}
+}
+```
+
+Each array element becomes one record, and field paths resolve against that
+element. WALDO streams the elements without loading the envelope, so the
+mapped-record bound applies to each element rather than to the file. Values
+outside the array are validated but not mapped. WALDO rejects a top-level
+array, a missing, duplicated, or non-object path key, a target that is not a
+non-empty array of objects, and malformed or additional top-level JSON.
 
 `separated-text` preserves one upstream text artifact while interpreting a
 literal delimiter as the logical record boundary. For example:
