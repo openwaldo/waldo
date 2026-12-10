@@ -1,0 +1,76 @@
+# Join's DiLoCo outer step: plan
+
+A second named merge method beside `weighted-mean-f32-v1`, for join's rounds: DiLoCo's outer step,
+Nesterov momentum on the averaged delta. On branch `join-diloco`, off `join-utils` (it needs the
+merge scoring of 7f7f996; rebase when join-utils moves), so join-utils stays join upkeep. A plan
+before code: the user reads this before any of it runs.
+
+## Why
+
+waldo-join's soak (waldo-join's `plans/merge-keeps-a-quarter.md`, 2026-12-10): code-2 round 0's merge
+scores 4.968 on its units' held-out records, where one model trained by four identities in lockstep
+on the same 64M tokens and 512 steps scores 4.188, and one model alone 3.693, all from 5.356. The
+merge gets a third of lockstep's drop. DiLoCo (Douillard et al., 2023) closes most of that gap
+between local-SGD workers with an outer optimizer on the round's averaged update: the workers' mean
+is treated as a gradient step, not as the new weights.
+
+## The method: `diloco-nesterov-f32-v1`
+
+For each tensor, with `previous` the round's base (the merge the units trained from), `mean` the
+units' merge as `weighted-mean-f32-v1` computes it, and `m` the momentum carried from the previous
+merge:
+
+```
+delta = previous - mean
+m     = mu * m + delta
+merge = previous - lr * (mu * m + delta)       mu 0.9, lr 0.7 (DiLoCo's), plan fields
+```
+
+- **The mean is `weighted-mean-f32-v1`'s own**: the same code in `modelweights.Merge`, same order,
+  same float32 sums. Only the outer step is new.
+- **The outer step in float64**, on the float32 mean and the base's values widened, each multiply
+  rounded by an explicit conversion as `Merge` does (Go may fuse a multiply into an add otherwise,
+  and arm64 and amd64 closers must write the same bytes). Then `merge` rounds to the parameter
+  dtype as the mean does, and `m` to float32. In float64, `previous - (previous - mean)` is exactly
+  `mean`, so mu 0 and lr 1 give back `weighted-mean-f32-v1`'s bytes.
+- **`m` travels with the merge**: `momentum.safetensors`, float32, one tensor per weight tensor,
+  beside `model.safetensors` in the merge's origin, listed in its BOM (role `outer-momentum`), so
+  the provenance covers it, and in its export, so join's package and the relay's `files` carry it
+  and the next round's closers fetch it with the merge.
+- **A segment's first merge starts with `m = 0`**: its base is the previous segment's final merge,
+  whose momentum belongs to another schedule. Within a segment, round r's `m` is round r-1's.
+- **The merge record names the outer step**: `MERGE.json` gains `outer: {method, momentum,
+  learning_rate, previous: {weights_sha256, momentum_sha256}}` (no `momentum_sha256` when `m`
+  starts at 0), so two closers given the same parents, base and momentum write the same record and
+  the same bytes, and a merge from another `m` is another merge.
+
+## Where it goes
+
+- `internal/modelweights`: `OuterStep(previous, mean, momentum, mu, lr)` writing the merge and the
+  new momentum, beside `Merge`.
+- `internal/model/merge.go`: the compose's `base:` takes `outer: {method, momentum, learning_rate,
+  previous: <model>}` beside `merge:`; `mergeRecord` writes the `outer` field and the method name;
+  `mergeOrigin` runs the mean, then the outer step, and adds `momentum.safetensors` to the origin.
+  `docs/MODEL-COMPOSE.md` says how.
+- `internal/join`: the plan's `merge: {method: diloco-nesterov-f32-v1, momentum: 0.9,
+  learning_rate: 0.7}`, `weighted-mean-f32-v1` when absent; `Joiner.merge` writes the `outer`
+  block, naming the round's base, and fetches the base's momentum with it. Verification, gates,
+  scoring and pruning are unchanged (pruning keeps a merge's momentum with it).
+  `docs/MODEL-JOIN.md` says how.
+
+## Tests, first
+
+- mu 0 and lr 1 give `weighted-mean-f32-v1`'s bytes exactly, tensor for tensor, bf16 and f32.
+- Two rounds on small tensors against values worked by hand: `m` and the merge after each.
+- Determinism: the same parents, base and momentum give the same `MERGE.json` and bytes twice.
+- The momentum file is in the origin's BOM and the export; round 0 of a segment starts at 0.
+- join: a plan naming the method merges with it, and the e2e (`model-join.sh`, Apple Silicon) runs a
+  two-round segment with it.
+
+## Steps
+
+- [ ] The user reads this plan (and waldo-join's `plans/mixed-units.md`).
+- [ ] `modelweights.OuterStep`, its tests.
+- [ ] The compose's `outer:` block, the record, the origin's momentum; their tests.
+- [ ] join's plan field and `Joiner.merge`; its tests; the e2e on the Mac.
+- [ ] A segment with it, on b's mixed units if b helped, then waldo-join's yardstick on its merges.
