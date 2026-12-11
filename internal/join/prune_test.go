@@ -57,7 +57,7 @@ func TestPruneDeletesWhatEarlierRoundsAndTheSegmentBeforeLeft(t *testing.T) {
 		"home/work/code-2/exports/waldo-code-2-r0000-merge",
 		"home/work/code-2/fetched/bob/waldo-code-2-r0000-merge",
 		"store/code-2/alice/waldo-code-2-r0000-merge",
-		"store/code-2/bob/waldo-code-2-r0000-go-bob", // another's, as waldo-join fetched it into this store
+		"store/code-2/bob/waldo-code-2-r0000-go-bob",                  // another's, as waldo-join fetched it into this store
 		"store/code-2/r2026/waldo-code-2-r0000-go-r2026-0123456789ab", // an identity whose name reads like a round
 		// the segment before: its models, its work and the plan base's fetched copy, its store copies
 		"home/models/waldo-code-1-r0039-merge-0123456789ab",

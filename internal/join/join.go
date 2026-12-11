@@ -241,7 +241,7 @@ func (joiner *Joiner) commit(ctx context.Context, path string, record any, messa
 	if _, err := joiner.git(ctx, joiner.clone, "add", path, path+".sig"); err != nil {
 		return false, err
 	}
-	if _, err := joiner.git(ctx, joiner.clone, "-c", "user.name="+joiner.Identity, "-c", "user.email="+joiner.Email, "commit", "-q", "-s", "-m", message); err != nil {
+	if _, err := joiner.gitAs(ctx, "commit", "-q", "-s", "-m", message); err != nil {
 		return false, err
 	}
 	return joiner.push(ctx)
@@ -262,7 +262,7 @@ func (joiner *Joiner) push(ctx context.Context) (bool, error) {
 // rebase replays unpushed records; lost is true when another identity's claim won a slot.
 func (joiner *Joiner) rebase(ctx context.Context) (bool, error) {
 	for attempt := 0; ; attempt++ {
-		_, err := joiner.git(ctx, joiner.clone, "-c", "user.name="+joiner.Identity, "-c", "user.email="+joiner.Email, "pull", "-q", "--rebase")
+		_, err := joiner.gitAs(ctx, "pull", "-q", "--rebase")
 		if err == nil {
 			// A record that landed meanwhile may have filled a slot an unpushed claim retakes.
 			if displaced, err := joiner.displaced(ctx); displaced || err != nil {
@@ -322,6 +322,11 @@ func (joiner *Joiner) sync(ctx context.Context) error {
 	}
 	_, err := joiner.push(ctx)
 	return err
+}
+
+// gitAs runs git in the clone as the identity, for what writes commits: a commit, a rebase replaying them.
+func (joiner *Joiner) gitAs(ctx context.Context, args ...string) (string, error) {
+	return joiner.git(ctx, joiner.clone, append([]string{"-c", "user.name=" + joiner.Identity, "-c", "user.email=" + joiner.Email}, args...)...)
 }
 
 func (joiner *Joiner) git(ctx context.Context, directory string, args ...string) (string, error) {
