@@ -53,8 +53,11 @@ merge = previous - lr * (mu * m + delta)       mu 0.9, lr 0.7 (DiLoCo's), plan f
 
 ## Where it goes
 
-- `internal/modelweights`: `OuterStep(previous, mean, momentum, mu, lr)` writing the merge and the
-  new momentum, beside `Merge`.
+- `internal/modelweights`: `MergeOuter(sources, weights, destination, Outer{Previous, Momentum,
+  MomentumDestination, Mu, LearningRate})` writing the merge and the new momentum, beside `Merge`.
+  It runs in `Merge`'s own loop, not on its output file: the rung trains in bfloat16, and the
+  merge file's mean is rounded to it, an error about the size of a round's update; the step needs
+  the float32 mean before that rounding.
 - `internal/model/merge.go`: the compose's `base:` takes `outer: {method, momentum, learning_rate,
   previous: <model>}` beside `merge:`; `mergeRecord` writes the `outer` field and the method name;
   `mergeOrigin` runs the mean, then the outer step, and adds `momentum.safetensors` to the origin.
@@ -77,7 +80,8 @@ merge = previous - lr * (mu * m + delta)       mu 0.9, lr 0.7 (DiLoCo's), plan f
 ## Steps
 
 - [x] The user reads this plan (and waldo-join's `plans/mixed-units.md`): agreed, 2026-12-11.
-- [ ] `modelweights.OuterStep`, its tests.
+- [x] `modelweights.MergeOuter`, its tests (2026-12-11): two rounds by hand, the plain mean's
+  bytes at mu 0 and lr 1, the float32 mean, the same bytes twice, and what it refuses.
 - [ ] The compose's `outer:` block, the record, the origin's momentum; their tests.
 - [ ] join's plan field and `Joiner.merge`; its tests; the e2e on the Mac.
 - [ ] A segment with it, on b's mixed units if b helped, then waldo-join's yardstick on its merges,
