@@ -73,7 +73,10 @@ one), only its rounds before the base go. An identity keeps a run's work under
 `work/<name>`, by the run's name.
 
 Every record pins a hash of the run file, its gate files and its tokenizer
-artifact, so editing the run starts it afresh. A trained tokenizer's
+artifact, so editing the run starts it afresh. A unit already submitted trains
+again then: join removes a trained unit, checkpoints and all, once its
+submission is in, which also leaves `waldo model forecast` no runs of the
+identity's to calibrate from. A trained tokenizer's
 `artifact_path` names a file in the run directory. Each unit holds out the
 same records every round, so its losses compare across rounds.
 
