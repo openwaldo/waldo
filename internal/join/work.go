@@ -731,13 +731,14 @@ func (joiner *Joiner) close(ctx context.Context, state State, action Action) err
 		return err
 	}
 	fmt.Fprintf(joiner.Log, "-- Merge round %d: %d units accepted, %d dropped\n", action.Round, len(accepted), len(dropped))
-	// The merge on each unit's held-out records, as its replicas were: the round's own loss curve.
+	// The merge on each unit's held-out records, as its replicas were: the round's own loss curve, and the gate's.
+	losses := map[string]float64{}
 	for index := range evidence {
 		measured, err := joiner.score(ctx, action.Stage, evidence[index].Unit, name, pieceSeed(joiner.plan.Name, action.Round, evidence[index].Unit))
 		if err != nil {
 			return err
 		}
-		evidence[index].MergedLoss = &measured.Loss
+		evidence[index].MergedLoss, losses[evidence[index].Unit] = &measured.Loss, measured.Loss
 		fmt.Fprintf(joiner.Log, "   merged held-out loss %.4f on %s's data\n", measured.Loss, evidence[index].Unit)
 	}
 	if err := joiner.writeRound(target, action, base, method, accepted); err != nil {
@@ -745,7 +746,7 @@ func (joiner *Joiner) close(ctx context.Context, state State, action Action) err
 	}
 	var gate *GateResult
 	if action.Round < len(state.Slots) && state.Slots[action.Round].Gate != nil {
-		if gate, err = joiner.checkGate(ctx, *state.Slots[action.Round].Gate, action, name, target); err != nil {
+		if gate, err = joiner.checkGate(ctx, *state.Slots[action.Round].Gate, action, name, target, losses); err != nil {
 			return err
 		}
 	}
@@ -781,16 +782,21 @@ func (joiner *Joiner) close(ctx context.Context, state State, action Action) err
 const GateReportFile = "GATE-REPORT.json"
 
 // checkGate measures the merge against the round's gate: a held-out loss, or an evaluation through waldo model gate.
-func (joiner *Joiner) checkGate(ctx context.Context, gate Gate, action Action, name, target string) (*GateResult, error) {
+// losses are the merge's held-out losses the closer scored already; a unit the round dropped is scored here.
+func (joiner *Joiner) checkGate(ctx context.Context, gate Gate, action Action, name, target string, losses map[string]float64) (*GateResult, error) {
 	result := &GateResult{After: gate.After}
 	if limit := gate.HeldoutLossAtMost; limit != nil {
 		result.Units = map[string]float64{}
 		for _, unit := range joiner.plan.RoundUnits(action.Stage) {
-			measured, err := joiner.score(ctx, action.Stage, unit, name, pieceSeed(joiner.plan.Name, action.Round, unit))
-			if err != nil {
-				return nil, err
+			loss, scored := losses[unit]
+			if !scored {
+				measured, err := joiner.score(ctx, action.Stage, unit, name, pieceSeed(joiner.plan.Name, action.Round, unit))
+				if err != nil {
+					return nil, err
+				}
+				loss = measured.Loss
 			}
-			result.Units[unit] = measured.Loss
+			result.Units[unit] = loss
 		}
 		mean, passed := limit.passed(result.Units)
 		result.Value, result.Passed = &mean, passed

@@ -6,6 +6,8 @@
 package join
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -245,6 +247,24 @@ func TestAPlanCanMergeWithTheOuterStep(t *testing.T) {
 		if _, err := LoadRun(writeRun(t, runCompose+runJoin+"  merge: "+merge+"\n")); err == nil || !strings.Contains(err.Error(), "merge") {
 			t.Fatalf("%s: %v", name, err)
 		}
+	}
+}
+
+// The closer has scored the merge on each unit's held-out records already; the gate reads those, not waldo again.
+func TestAGateReadsTheMergesLossesTheCloserScored(t *testing.T) {
+	plan, err := LoadRun(writeRun(t, runCompose+runJoin+"  gates:\n    - {after: pretrain, heldout_loss_at_most: 1}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	joiner := &Joiner{Waldo: filepath.Join(t.TempDir(), "no-waldo"), Log: &bytes.Buffer{}, plan: plan}
+
+	result, err := joiner.checkGate(context.Background(), plan.Gates[0], Action{Stage: "pretrain"}, "merge", t.TempDir(), map[string]float64{"u0": 0.5, "u1": 1.25})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Passed || *result.Value != 0.875 || result.Units["u1"] != 1.25 {
+		t.Fatalf("gate %+v, value %v", result, *result.Value)
 	}
 }
 
