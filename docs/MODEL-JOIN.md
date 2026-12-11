@@ -67,12 +67,15 @@ Once a round's merge is agreed, nothing reads an earlier round again, so each
 identity deletes what earlier rounds left: their models, exports, fetched
 copies and the store's, its own and others' fetched into it. The run that
 `base` came from goes as soon as this one runs, all but that final merge; once
-round 0 is agreed, the merge goes too, all but its copies in the store.
+round 0 is agreed, the merge goes too, all but its copies in the store. If that
+run went on past the base (its next round is in the runs repo beside this
+one), only its rounds before the base go. An identity keeps a run's work under
+`work/<name>`, by the run's name.
 
 Every record pins a hash of the run file, its gate files and its tokenizer
 artifact, so editing the run starts it afresh. A trained tokenizer's
-`artifact_path` names a file in the run directory. Each unit holds out the same records every round, so its
-losses compare across rounds.
+`artifact_path` names a file in the run directory. Each unit holds out the
+same records every round, so its losses compare across rounds.
 
 ## Judging and closing
 

@@ -229,8 +229,9 @@ func (joiner *Joiner) load() (State, error) {
 	return ReadState(joiner.runDir, plan, allowed)
 }
 
+// workDir is the run's, by its name, which prune finds again from a later run's base.
 func (joiner *Joiner) workDir() string {
-	return filepath.Join(joiner.Home, "work", filepath.Base(joiner.runDir))
+	return filepath.Join(joiner.Home, "work", joiner.plan.Name)
 }
 
 func (joiner *Joiner) commit(ctx context.Context, path string, record any, message string) (bool, error) {

@@ -10,22 +10,27 @@ import (
 	"strings"
 )
 
-var roundName = regexp.MustCompile(`^waldo-(.+)-r(\d{4})-`)
+var (
+	mergeName   = regexp.MustCompile(`^waldo-(.+)-r(\d{4})-merge$`)
+	roundPrefix = regexp.MustCompile(`^(\d{4})-`)
+)
 
-// roundOf reads a run and round from a model, export or package name, as roundModel writes them.
-func roundOf(name string) (string, int, bool) {
-	match := roundName.FindStringSubmatch(name)
-	if match == nil {
-		return "", 0, false
+// roundIn reads the round of run's model, export or package name, as roundModel writes them.
+func roundIn(name, run string) (int, bool) {
+	rest, ok := strings.CutPrefix(name, "waldo-"+run+"-r")
+	match := roundPrefix.FindStringSubmatch(rest)
+	if !ok || match == nil {
+		return 0, false
 	}
-	number, err := strconv.Atoi(match[2])
-	return match[1], number, err == nil
+	number, _ := strconv.Atoi(match[1])
+	return number, true
 }
 
 // prune deletes what this run's earlier rounds left once a later round's merge is agreed: nothing reads them again,
 // not a closer, a gate or a newcomer, who starts at the current base. Once this run starts from the segment before's
 // final merge, the rest of that segment goes, and once round 0 is agreed, the merge too, all but its copies in the
-// store, the base this run names. A failure is logged: pruning never stops a round.
+// store, the base this run names. A segment before that went on past the base, its next round in the runs repo, is
+// still someone's: only its rounds before the base go. A failure is logged: pruning never stops a round.
 func (joiner *Joiner) prune(state State) {
 	decided := -1
 	for number, round := range state.Rounds {
@@ -33,10 +38,15 @@ func (joiner *Joiner) prune(state State) {
 			decided = number
 		}
 	}
-	previous := ""
+	previous, based, going := "", 0, false
 	if joiner.plan.Base != nil {
-		if run, _, ok := roundOf(joiner.plan.Base.Model); ok && run != joiner.plan.Name {
-			previous = run
+		if match := mergeName.FindStringSubmatch(joiner.plan.Base.Model); match != nil && match[1] != joiner.plan.Name {
+			previous = match[1]
+			based, _ = strconv.Atoi(match[2])
+			if directory := filepath.Join(filepath.Dir(joiner.runDir), previous); directory != joiner.runDir {
+				_, err := os.Stat(roundDir(directory, based+1))
+				going = err == nil
+			}
 		}
 	}
 	if decided < 0 && previous == "" {
@@ -59,29 +69,32 @@ func (joiner *Joiner) prune(state State) {
 		freed += size
 		return true
 	}
-	// Each directory's entries, by name: an earlier round of this run, or anything of the segment before.
-	sweep := func(directory string, keep func(string) bool) {
+	list := func(directory string) []os.DirEntry {
 		entries, err := os.ReadDir(directory)
-		if err != nil {
-			return
+		if err != nil && !os.IsNotExist(err) {
+			fmt.Fprintf(joiner.Log, "prune: %v\n", err)
 		}
-		for _, entry := range entries {
-			run, number, ok := roundOf(entry.Name())
-			switch {
-			case !ok || keep(entry.Name()):
-			case run == joiner.plan.Name && number < decided:
-				if remove(filepath.Join(directory, entry.Name())) {
+		return entries
+	}
+	// Each directory's entries, by name: an earlier round of this run, or the segment before's.
+	sweep := func(directory string, keep func(string) bool) {
+		for _, entry := range list(directory) {
+			if keep(entry.Name()) {
+				continue
+			}
+			if number, ok := roundIn(entry.Name(), joiner.plan.Name); ok {
+				if number < decided && remove(filepath.Join(directory, entry.Name())) {
 					if first < 0 || number < first {
 						first = number
 					}
 					last = max(last, number)
 				}
-			case run == previous && previous != "":
+			} else if number, ok := roundIn(entry.Name(), previous); ok && previous != "" && (!going || number < based) {
 				segment = remove(filepath.Join(directory, entry.Name())) || segment
 			}
 		}
 	}
-	final := func(name string) bool { return previous != "" && strings.HasPrefix(name, joiner.plan.Base.Model) }
+	final := func(name string) bool { return strings.HasPrefix(name, joiner.plan.Base.Model) }
 	held := func(string) bool { return false }
 	if decided < 0 {
 		held = final // round 0 trains from it
@@ -90,16 +103,17 @@ func (joiner *Joiner) prune(state State) {
 	sweep(filepath.Join(joiner.workDir(), "exports"), held)
 	// Each publisher's: its fetched copies here, and in the store, this identity's own and the others' copies waldo-join fetched.
 	publishers := func(directory string, keep func(string) bool) {
-		entries, _ := os.ReadDir(directory)
-		for _, publisher := range entries {
+		for _, publisher := range list(directory) {
 			sweep(filepath.Join(directory, publisher.Name()), keep)
 		}
 	}
 	publishers(filepath.Join(joiner.workDir(), "fetched"), held)
 	publishers(joiner.store(), held)
 	if previous != "" {
-		publishers(filepath.Join(strings.TrimPrefix(joiner.plan.Store, "file://"), previous), final)
-		segment = remove(filepath.Join(joiner.Home, "work", previous)) || segment
+		publishers(filepath.Join(filepath.Dir(joiner.store()), previous), final)
+		if !going {
+			segment = remove(filepath.Join(joiner.Home, "work", previous)) || segment
+		}
 	}
 	var pruned []string
 	switch {
