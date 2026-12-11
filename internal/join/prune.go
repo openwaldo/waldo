@@ -10,6 +10,9 @@ import (
 	"strings"
 )
 
+// EndedFile, beside a run file, says the run has ended, however many rounds it had begun.
+const EndedFile = "ended.yaml"
+
 var (
 	mergeName   = regexp.MustCompile(`^waldo-(.+)-r(\d{4})-merge$`)
 	roundPrefix = regexp.MustCompile(`^(\d{4})-`)
@@ -30,7 +33,8 @@ func roundIn(name, run string) (int, bool) {
 // not a closer, a gate or a newcomer, who starts at the current base. Once this run starts from the segment before's
 // final merge, the rest of that segment goes, and once round 0 is agreed, the merge too, all but its copies in the
 // store, the base this run names. A segment before that went on past the base, its next round in the runs repo, is
-// still someone's: only its rounds before the base go. A failure is logged: pruning never stops a round.
+// still someone's, until whoever ended it writes EndedFile beside its run file: till then only its rounds before the
+// base go. A failure is logged: pruning never stops a round.
 func (joiner *Joiner) prune(state State) {
 	decided := -1
 	for number, round := range state.Rounds {
@@ -44,8 +48,9 @@ func (joiner *Joiner) prune(state State) {
 			previous = match[1]
 			based, _ = strconv.Atoi(match[2])
 			if directory := filepath.Join(filepath.Dir(joiner.runDir), previous); directory != joiner.runDir {
-				_, err := os.Stat(roundDir(directory, based+1))
-				going = err == nil
+				_, next := os.Stat(roundDir(directory, based+1))
+				_, ended := os.Stat(filepath.Join(directory, EndedFile))
+				going = next == nil && ended != nil
 			}
 		}
 	}

@@ -146,13 +146,25 @@ func TestPruneLeavesARunStillGoingPastTheBase(t *testing.T) {
 		"home/models/waldo-code-1-r0004-merge-0123456789ab",
 		"home/work/code-1/exports/waldo-code-1-r0005-go-alice",
 	}
-	at := pruneFixture(t, home, store, gone, kept)
+	base := []string{"store/code-1/bob/waldo-code-1-r0003-merge-0123456789ab"}
+	at := pruneFixture(t, home, store, gone, kept, base)
 
 	joiner.prune(State{Rounds: []Round{{}}})
 
-	checkPruned(t, at, gone, kept)
+	checkPruned(t, at, gone, append(kept, base...))
 	if want := "pruned code-1: 2.0 kB\n"; log.String() != want {
 		t.Errorf("logged %q, want %q", log.String(), want)
+	}
+
+	// Once whoever ended it says so, whatever rounds it had begun, the rest of it goes, all but the base in the store.
+	if err := os.WriteFile(filepath.Join(runs, "code-1", EndedFile), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log.Reset()
+	joiner.prune(State{Rounds: []Round{{}}})
+	checkPruned(t, at, kept, base)
+	if want := "pruned code-1: 5.0 kB\n"; log.String() != want {
+		t.Errorf("once ended, logged %q, want %q", log.String(), want)
 	}
 }
 
