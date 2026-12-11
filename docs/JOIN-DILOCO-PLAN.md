@@ -69,7 +69,7 @@ merge = previous - lr * (mu * m + delta)       mu 0.9, lr 0.7 (DiLoCo's), plan f
 
 ## Steps
 
-- [ ] The user reads this plan (and waldo-join's `plans/mixed-units.md`).
+- [x] The user reads this plan (and waldo-join's `plans/mixed-units.md`): agreed, 2026-12-11.
 - [ ] `modelweights.OuterStep`, its tests.
 - [ ] The compose's `outer:` block, the record, the origin's momentum; their tests.
 - [ ] join's plan field and `Joiner.merge`; its tests; the e2e on the Mac.
