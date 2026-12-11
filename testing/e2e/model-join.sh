@@ -264,6 +264,8 @@ for entry in link["accepted"]:
 print(f"round {round_number} merge publishes {len(provenance)} run BOMs and a complete history of {len(closure['"'"'corpora'"'"'])} corpora")' "$round" "$work/runs.git" "${JOIN_MERGE:-}"
 done
 # A trained unit, its checkpoints with it, goes once its submission is in: its export is what others fetch.
+# What stays is the last round's merge, with whoever closed it: two of three closers decide it, alice and bob
+# before carol in each pass, so carol may end with an empty models/, everything before that round pruned.
 for identity in e2e-alice e2e-bob e2e-carol; do
   trained=$(ls "$HOME/.waldo/join/$identity/models" | grep -E -- "-r[0-9]{4}-u[0-9]+-$identity\$" || true)
   [ -z "$trained" ] || { echo "model-join: $identity still holds its trained units: $trained" >&2; exit 1; }
