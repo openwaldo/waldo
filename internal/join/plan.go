@@ -268,8 +268,11 @@ func (plan *Plan) check() error {
 	if merge := plan.Merge; merge != nil && (merge.Method != model.OuterMethodDiLoCo || !(merge.Momentum >= 0 && merge.Momentum < 1) || !(merge.LearningRate > 0 && merge.LearningRate <= 2)) {
 		return fmt.Errorf("merge names method %s, a momentum from 0 to below 1, and a learning rate above 0 to 2", model.OuterMethodDiLoCo)
 	}
-	if file := plan.tokenizerFile(); filepath.IsAbs(file) || strings.Contains(file, "..") {
-		return fmt.Errorf("the tokenizer's artifact_path must name a file in the run directory, which pins it")
+	if file := plan.tokenizerFile(); file != "" {
+		info, err := os.Lstat(filepath.Join(plan.Dir, file))
+		if filepath.IsAbs(file) || strings.Contains(file, "..") || err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("the tokenizer's artifact_path must name a file in the run directory, which pins it")
+		}
 	}
 	if (plan.Base == nil || rounds.Pretrain > 0) && stageNode(plan.Compose, "pre-training") == nil {
 		return fmt.Errorf("a bootstrap or pretraining rounds need a pre-training stage")
