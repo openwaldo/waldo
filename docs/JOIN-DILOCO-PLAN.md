@@ -14,6 +14,13 @@ merge gets a third of lockstep's drop. DiLoCo (Douillard et al., 2023) closes mo
 between local-SGD workers with an outer optimizer on the round's averaged update: the workers' mean
 is treated as a gradient step, not as the new weights.
 
+A caution from the user's waldito experiments (2026-09-28; the results file is gone, the Mac
+Claude's notes keep them): with 5 contributors, the Nesterov outer step at lr 0.7, mu 0.9 did worse
+than the plain mean over 5 rounds (279 of 321 against 308 of 321). Splitting by skill failed with
+every merge, where random shards of the same mix worked, and the gap closed by matching serial
+steps per contributor, not data passes. So c's segment compares with b's plain mean on the
+yardstick before it replaces anything, and tries a lower outer lr or mu as well as DiLoCo's.
+
 ## The method: `diloco-nesterov-f32-v1`
 
 For each tensor, with `previous` the round's base (the merge the units trained from), `mean` the
@@ -73,4 +80,5 @@ merge = previous - lr * (mu * m + delta)       mu 0.9, lr 0.7 (DiLoCo's), plan f
 - [ ] `modelweights.OuterStep`, its tests.
 - [ ] The compose's `outer:` block, the record, the origin's momentum; their tests.
 - [ ] join's plan field and `Joiner.merge`; its tests; the e2e on the Mac.
-- [ ] A segment with it, on b's mixed units if b helped, then waldo-join's yardstick on its merges.
+- [ ] A segment with it, on b's mixed units if b helped, then waldo-join's yardstick on its merges,
+  beside b's plain mean; and one at a lower outer lr or mu (the waldito caution, "Why").
