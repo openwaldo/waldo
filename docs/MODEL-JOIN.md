@@ -51,6 +51,7 @@ join:
 | `rounds` | `bootstrap_tokens`, `pretrain` rounds of `tokens_per_round`, `posttrain` rounds of `epochs_per_round`. |
 | `base` | Optional starting model instead of a bootstrap: `model`, `url` (`file://`), `model_sha256`, `files`. |
 | `gates` | Optional bar per stage; see [Gates](#gates). |
+| `merge` | Optional outer step: `{method: diloco-nesterov-f32-v1, momentum, learning_rate}`; see [Judging and closing](#judging-and-closing). |
 | `replica_tolerance`, `replica_floor` | Agreement thresholds; defaults 0.25 and 0.001. |
 | `min_steps_per_round` | Minimum steps per unit. |
 
@@ -83,11 +84,21 @@ token-weighted mean ([ADR 0085](adr/0085-merge-models-with-a-common-ancestor.md)
 scores the merge on each unit's same held-out records, so the merge record holds
 the round's start, replica and merged losses.
 
+With `merge` in the plan, a round that has a base merges by DiLoCo's outer step
+from it instead (the compose's `base.outer`, [MODEL-COMPOSE](MODEL-COMPOSE.md#outer-step)):
+the units' mean is an update from the base, taken with Nesterov momentum. The
+momentum starts at 0 in a segment's round 0, whose base is another run's merge,
+and in a bootstrap's round 1; after that, each round carries the momentum the
+base's package holds. A round of one accepted unit takes it whole, so the next
+round's momentum starts at 0 again. The merge record's `method` is
+`diloco-nesterov-f32-v1`.
+
 The round is decided by the first merge a majority of closing slots sign: the
-same weights, configuration, tokenizer, and provenance.
+same weights, configuration, tokenizer, provenance, and outer momentum.
 Each merge publishes its accepted units' run BOMs, the union of their training
-closures ([ADR 0089](adr/0089-publish-training-provenance-across-lineage.md)), and
-`JOIN-ROUND.json`, linking the weights back to the signed records.
+closures ([ADR 0089](adr/0089-publish-training-provenance-across-lineage.md)),
+`JOIN-ROUND.json`, linking the weights back to the signed records, and with an
+outer step `momentum.safetensors`, which the next round's closers import with it.
 
 ## Gates
 

@@ -239,7 +239,7 @@ func (record MergeRecord) decision() string {
 
 var decidedFiles = map[string]bool{
 	"config.json": true, "tokenizer_config.json": true, "special_tokens_map.json": true, "tokenization_openwaldo.py": true,
-	model.TokenizerArtifactFile: true, model.ClosureFile: true, model.RoundFile: true,
+	model.TokenizerArtifactFile: true, model.ClosureFile: true, model.RoundFile: true, model.MomentumFile: true,
 }
 
 func decide(votes []MergeRecord, quorum int) *MergeRecord {

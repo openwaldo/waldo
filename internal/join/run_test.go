@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -202,6 +203,48 @@ func TestAGateCanHoldEachUnitToItsOwnLoss(t *testing.T) {
 	}
 	if mean, passed := plan.Gates[0].HeldoutLossAtMost.passed(map[string]float64{"u0": 1.6, "u1": 0.2}); mean != 0.9 || !passed {
 		t.Fatalf("mean gate: mean %v passed %t", mean, passed)
+	}
+}
+
+// A plan's merge names DiLoCo's outer step, which a closer's compose takes from the round's base.
+func TestAPlanCanMergeWithTheOuterStep(t *testing.T) {
+	plan, err := LoadRun(writeRun(t, runCompose+runJoin+"  merge: {method: diloco-nesterov-f32-v1, momentum: 0.9, learning_rate: 0.7}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Merge == nil || *plan.Merge != (PlanMerge{Method: model.OuterMethodDiLoCo, Momentum: 0.9, LearningRate: 0.7}) {
+		t.Fatalf("merge = %+v", plan.Merge)
+	}
+	accepted := []Submission{{Unit: "u0", Model: "run-r1-u0-alice", ModelSHA256: strings.Repeat("a", 64), Tokens: 3}, {Unit: "u1", Model: "run-r1-u1-bob", ModelSHA256: strings.Repeat("b", 64), Tokens: 5}}
+	for previous, carry := range map[string]bool{"": false, "run-r0-merge": false, "run-r1-merge": true} {
+		text, err := plan.mergeCompose(accepted, previous, carry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var compose model.Compose
+		if err := yaml.Unmarshal([]byte(text), &compose); err != nil {
+			t.Fatalf("%v\n%s", err, text)
+		}
+		if err := compose.Validate(); err != nil || len(compose.Base.Merge) != 2 || compose.Base.Merge[1] != (model.ComposeMergeParent{Model: published("run-r1-u1-bob", strings.Repeat("b", 64)), Weight: 5}) {
+			t.Fatalf("%v\n%s", err, text)
+		}
+		want := &model.ComposeOuter{Method: model.OuterMethodDiLoCo, Momentum: 0.9, LearningRate: 0.7, Previous: previous, CarryMomentum: carry}
+		if previous == "" {
+			want = nil
+		}
+		if !reflect.DeepEqual(compose.Base.Outer, want) {
+			t.Fatalf("outer = %+v\n%s", compose.Base.Outer, text)
+		}
+	}
+	for name, merge := range map[string]string{
+		"another method":   "{method: adam, momentum: 0.9, learning_rate: 0.7}",
+		"momentum 1":       "{method: diloco-nesterov-f32-v1, momentum: 1, learning_rate: 0.7}",
+		"no learning rate": "{method: diloco-nesterov-f32-v1, momentum: 0.9}",
+		"learning rate 3":  "{method: diloco-nesterov-f32-v1, momentum: 0.9, learning_rate: 3}",
+	} {
+		if _, err := LoadRun(writeRun(t, runCompose+runJoin+"  merge: "+merge+"\n")); err == nil || !strings.Contains(err.Error(), "merge") {
+			t.Fatalf("%s: %v", name, err)
+		}
 	}
 }
 

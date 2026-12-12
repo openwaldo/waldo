@@ -40,6 +40,7 @@ type Plan struct {
 	ReplicaTolerance *float64            `yaml:"replica_tolerance"`
 	ReplicaFloor     *float64            `yaml:"replica_floor"`
 	Gates            []Gate              `yaml:"gates"`
+	Merge            *PlanMerge          `yaml:"merge"` // a round's outer step; weighted-mean-f32-v1 when absent
 
 	Units   []string   `yaml:"-"` // unit names in order; a fine-tuning unit takes the slice at its position
 	Compose *yaml.Node `yaml:"-"` // the run file's compose mapping
@@ -107,6 +108,13 @@ type RoundsPlan struct {
 	TokensPerRound  int64 `yaml:"tokens_per_round"` // each pretraining unit's budget, as fixed steps
 	Posttrain       int   `yaml:"posttrain"`
 	EpochsPerRound  int   `yaml:"epochs_per_round"` // each post-training unit's budget over its slice
+}
+
+// PlanMerge is the outer step a round's merge takes from the round's base: DiLoCo's, model.OuterMethodDiLoCo.
+type PlanMerge struct {
+	Method       string  `yaml:"method"`
+	Momentum     float64 `yaml:"momentum"`
+	LearningRate float64 `yaml:"learning_rate"`
 }
 
 // PlanBase is a published package a run starts from instead of random weights.
@@ -256,6 +264,9 @@ func (plan *Plan) check() error {
 			return fmt.Errorf("each gate names after (pretrain or posttrain, once each), and either heldout_loss_at_most (a number, or a number per unit) or an evaluation BOM in the run directory with its evaluator")
 		}
 		seen[gate.After] = true
+	}
+	if merge := plan.Merge; merge != nil && (merge.Method != model.OuterMethodDiLoCo || !(merge.Momentum >= 0 && merge.Momentum < 1) || !(merge.LearningRate > 0 && merge.LearningRate <= 2)) {
+		return fmt.Errorf("merge names method %s, a momentum from 0 to below 1, and a learning rate above 0 to 2", model.OuterMethodDiLoCo)
 	}
 	if file := plan.tokenizerFile(); filepath.IsAbs(file) || strings.Contains(file, "..") {
 		return fmt.Errorf("the tokenizer's artifact_path must name a file in the run directory, which pins it")

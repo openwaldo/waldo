@@ -10,7 +10,9 @@
 # be outvoted by the other two closers. It trains for real with MLX on the configured index's
 # code/permissive corpus and keeps its identities in ~/.waldo/join/e2e-*, so it
 # is opt-in: WALDO_E2E_JOIN=1. Set JOIN_POSTTRAIN_CORPUS to an index path to add
-# a post-training round whose units each train a filter.slice of it.
+# a post-training round whose units each train a filter.slice of it. Set JOIN_MERGE
+# to a plan's merge, '{method: diloco-nesterov-f32-v1, momentum: 0.9, learning_rate: 0.7}',
+# to merge by the outer step; with a post-training round too, it carries round 1's momentum.
 
 set -eu
 
@@ -86,6 +88,9 @@ join:
   rounds: {bootstrap_tokens: 2000000, pretrain: 1, tokens_per_round: 4000000, posttrain: $posttrain_rounds, epochs_per_round: 4}
   replica_tolerance: 0.25
 EOF
+if [ -n "${JOIN_MERGE:-}" ]; then
+  echo "  merge: $JOIN_MERGE" >> "$run_file"
+fi
 git -C "$work/seed" add -A
 git -C "$work/seed" -c user.name=e2e -c user.email=e2e@waldo.invalid commit -q -m "runs/$run: plan"
 git -C "$work/seed" push -q origin main
@@ -220,7 +225,9 @@ decided, round_number = json.load(sys.stdin), int(sys.argv[1])
 merge = decided["merge"]
 honest = ["u0", "u1"] if round_number == 1 else ["u0", "u1", "u2"]
 assert sorted(unit["unit"] for unit in merge["accepted"]) == honest, merge["accepted"]
-assert merge["method"] == "weighted-mean-f32-v1" and "BOM.json" in merge["files"], merge
+outer = bool(sys.argv[3])  # JOIN_MERGE: the outer step from the round'"'"'s base, its momentum published for the next round
+assert merge["method"] == ("diloco-nesterov-f32-v1" if outer else "weighted-mean-f32-v1") and "BOM.json" in merge["files"], merge
+assert ("momentum.safetensors" in merge["files"]) == outer, merge["files"]
 if round_number == 1:
     dissent = [m for m in decided["merges"] if m["model_sha256"] != merge["model_sha256"]]
     assert [m["identity"] for m in dissent] == ["e2e-carol"], [m["identity"] for m in decided["merges"]]
@@ -254,7 +261,7 @@ assert sorted(entry["unit"] for entry in link["accepted"]) == honest, link["acce
 for entry in link["accepted"]:
     record = subprocess.run(["git", "--git-dir=" + sys.argv[2], "show", "main:" + entry["record"]], capture_output=True, check=True).stdout
     assert hashlib.sha256(record).hexdigest() == entry["record_sha256"], entry
-print(f"round {round_number} merge publishes {len(provenance)} run BOMs and a complete history of {len(closure['"'"'corpora'"'"'])} corpora")' "$round" "$work/runs.git"
+print(f"round {round_number} merge publishes {len(provenance)} run BOMs and a complete history of {len(closure['"'"'corpora'"'"'])} corpora")' "$round" "$work/runs.git" "${JOIN_MERGE:-}"
 done
 # A trained unit, its checkpoints with it, goes once its submission is in: its export is what others fetch.
 for identity in e2e-alice e2e-bob e2e-carol; do

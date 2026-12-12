@@ -598,6 +598,11 @@ func TestDecisionCoversTheFilesTheNextRoundImports(t *testing.T) {
 		t.Fatal("merges with different config.json agree")
 	}
 	other.Files = maps.Clone(record.Files)
+	other.Files[model.MomentumFile] = strings.Repeat("4", 64) // the next round's outer step carries it
+	if record.decision() == other.decision() {
+		t.Fatal("merges with different momentum agree")
+	}
+	other.Files = maps.Clone(record.Files)
 	other.Files["EU-BOM.json"] = strings.Repeat("3", 64) // release metadata carries each closer's own timestamps
 	if record.decision() != other.decision() {
 		t.Fatal("merges that differ only in release metadata disagree")
