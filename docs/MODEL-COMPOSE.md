@@ -232,6 +232,7 @@ model-level contract. New composes should use only `interaction.tools`.
 | `artifact_sha256` | no | SHA-256 | Asserts the selected checkpoint bytes. WALDO fills it during resolution. |
 | `artifact_bytes` | no | non-negative bytes | Asserts the selected checkpoint size. WALDO fills it during resolution. |
 | `merge` | exactly one of `model`, `source`, or `merge` | two or more `{model, weight}` | Averages managed models into a merged origin. `weight` is optional and must be given for every parent or none; weighted parents contribute in proportion. |
+| `outer` | no; only with `merge` | `{method, momentum, learning_rate, previous, carry_momentum}` | Steps from `previous`, the model the parents trained from, by the merge's update instead of taking the mean: DiLoCo's outer optimizer. See [Outer step](#outer-step). |
 
 ## Base initialization
 
@@ -320,6 +321,48 @@ averaged, or a model that trained on from them; otherwise the compose is
 refused before anything is merged. Repeating a merge-only compose is a verified
 no-op until the model runs a stage, and appending stages continues the same
 model.
+
+### Outer step
+
+```yaml
+base:
+  merge:
+    - {model: unit-a, weight: 11173888}
+    - {model: unit-b, weight: 11173888}
+  outer:
+    method: diloco-nesterov-f32-v1
+    momentum: 0.9
+    learning_rate: 0.7
+    previous: round-3
+    carry_momentum: true
+```
+
+With `outer`, the merge treats the parents' mean as an update from `previous`,
+not as the new weights (DiLoCo's outer step, Nesterov momentum). For each
+weight, with `mean` the merge's float32 mean before it is rounded to the
+parameter dtype, and `m` the momentum:
+
+```
+delta = previous - mean
+m     = momentum * m + delta
+merge = previous - learning_rate * (momentum * m + delta)
+```
+
+in float64, each multiply rounded by an explicit conversion, so every machine
+writes the same bytes; the merge is then rounded to the parameter dtype and `m`
+to float32. `momentum` is at least 0 and below 1, `learning_rate` above 0 and
+at most 2; at 0 and 1 the weights are the plain mean's. Every parent must have
+trained from `previous`: its current weights must be in each parent's history,
+or the compose is refused before anything is merged. `m` starts at 0, or, with
+`carry_momentum`, at the momentum `previous`'s own outer step left, which it
+must have. The merged origin holds `m` as `origin/artifacts/momentum.safetensors`
+(role `outer-momentum`, one float32 tensor per weight tensor), so a model
+composed from the merge carries it to the next round's step. `MERGE.json` adds
+`outer: {method, momentum, learning_rate, previous: {weights_sha256,
+momentum_sha256}}`, with no `momentum_sha256` when `m` starts at 0: a step from
+other weights or another momentum is another merge. Once the model exists, the
+same `outer` resolves to the recorded step while `previous` still holds the
+weights and momentum it stepped from.
 
 ### Direct external base
 

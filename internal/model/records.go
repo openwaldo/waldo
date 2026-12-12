@@ -696,6 +696,8 @@ func artifactRole(path string) string {
 		return "checkpoint"
 	case strings.HasSuffix(path, "/model.safetensors"):
 		return "weights"
+	case strings.HasSuffix(path, "/momentum.safetensors"):
+		return "outer-momentum"
 	case strings.HasSuffix(path, "/config.json"):
 		return "configuration"
 	case strings.HasSuffix(path, "/tokenizer.json"):

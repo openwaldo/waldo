@@ -25,6 +25,20 @@ type MergeRecord struct {
 	Schema  int           `json:"schema"`
 	Method  string        `json:"method"`
 	Parents []MergeParent `json:"parents"`
+	Outer   *MergeOuter   `json:"outer,omitempty"`
+}
+
+// MergeOuter is the outer step a merge took from the weights its parents trained from, and the momentum it carried.
+type MergeOuter struct {
+	Method       string             `json:"method"`
+	Momentum     float64            `json:"momentum"`
+	LearningRate float64            `json:"learning_rate"`
+	Previous     MergeOuterPrevious `json:"previous"`
+}
+
+type MergeOuterPrevious struct {
+	WeightsSHA256  string `json:"weights_sha256"`
+	MomentumSHA256 string `json:"momentum_sha256,omitempty"`
 }
 
 type MergeParent struct {
@@ -42,6 +56,50 @@ type mergeParent struct {
 	inspection Inspection
 	path       string
 	entry      MergeParent
+}
+
+// outerStep is a compose's base.outer with its previous model's weights and, when carried, momentum.
+type outerStep struct {
+	name     string
+	weights  string
+	momentum string
+	record   MergeOuter
+}
+
+func (builder Builder) outerStep(base ComposeBase) (*outerStep, error) {
+	outer := base.Outer
+	if outer == nil {
+		return nil, nil
+	}
+	previous, err := Inspect(builder.Root, outer.Previous)
+	if err != nil {
+		return nil, fmt.Errorf("resolve base.outer.previous %q: %w", outer.Previous, err)
+	}
+	path, entry, err := currentWeights(previous)
+	if err != nil {
+		return nil, fmt.Errorf("base.outer.previous: %w", err)
+	}
+	step := &outerStep{name: outer.Previous, weights: path, record: MergeOuter{Method: outer.Method, Momentum: outer.Momentum, LearningRate: outer.LearningRate, Previous: MergeOuterPrevious{WeightsSHA256: entry.WeightsSHA256}}}
+	if outer.CarryMomentum {
+		artifact, ok := outerMomentum(previous)
+		if !ok {
+			return nil, fmt.Errorf("base.outer.previous %q has no outer momentum to carry", outer.Previous)
+		}
+		step.momentum = filepath.Join(previous.Path, filepath.FromSlash(artifact.Path))
+		step.record.Previous.MomentumSHA256 = artifact.SHA256
+	}
+	return step, nil
+}
+
+func outerMomentum(inspection Inspection) (OriginArtifact, bool) {
+	if inspection.Origin != nil && inspection.BOM.CurrentOriginSHA256 != "" {
+		for _, artifact := range inspection.Origin.Artifacts {
+			if artifact.Role == "outer-momentum" {
+				return artifact, true
+			}
+		}
+	}
+	return OriginArtifact{}, false
 }
 
 func (builder Builder) mergeParents(base ComposeBase) ([]mergeParent, error) {
@@ -96,7 +154,7 @@ func currentWeights(inspection Inspection) (string, MergeParent, error) {
 	return "", MergeParent{}, fmt.Errorf("model %q has no complete real weights", inspection.Model.Name)
 }
 
-func checkMergeHistory(root string, parents []mergeParent, warn func(string)) error {
+func checkMergeHistory(root string, parents []mergeParent, outer *outerStep, warn func(string)) error {
 	walk := newLineageWalk(newLineageIndex(root, warn))
 	tips := map[string]string{}
 	for _, parent := range parents {
@@ -107,7 +165,16 @@ func checkMergeHistory(root string, parents []mergeParent, warn func(string)) er
 		walk.model(parent.inspection, runID)
 		tips[parent.entry.WeightsSHA256] = parent.inspection.Model.Name
 	}
-	return walk.mergeBase(tips)
+	if err := walk.mergeBase(tips); err != nil {
+		return err
+	}
+	// The outer step's update is previous - mean, a step only if every parent trained from previous.
+	for _, parent := range parents {
+		if outer != nil && !walk.ancestors(parent.entry.WeightsSHA256)[outer.record.Previous.WeightsSHA256] {
+			return fmt.Errorf("base.merge parent %q didn't train from base.outer.previous %q", parent.inspection.Model.Name, outer.name)
+		}
+	}
+	return nil
 }
 
 // mergeBase finds git's merge-bases and refuses gaps, ends, or outside merges above them.
@@ -201,8 +268,11 @@ func intersect(shared, reached map[string]bool) map[string]bool {
 	return shared
 }
 
-func mergeRecord(parents []mergeParent) (MergeRecord, []byte, error) {
+func mergeRecord(parents []mergeParent, outer *outerStep) (MergeRecord, []byte, error) {
 	record := MergeRecord{Kind: mergeKind, Schema: 1, Method: "mean-f32-v1"}
+	if outer != nil {
+		record.Outer = &outer.record
+	}
 	for _, parent := range parents {
 		record.Parents = append(record.Parents, parent.entry)
 	}
@@ -237,8 +307,24 @@ func (builder Builder) recordedMerge(name string, base ComposeBase) (*Inspection
 		return nil, fmt.Errorf("model %q was built from the merge in .merges/%s, which is missing or changed; restore it or use a new model name", name, short(key))
 	}
 	record, err := ReadMerge(merged)
-	if err != nil || record == nil || len(record.Parents) != len(base.Merge) {
+	if err != nil || record == nil || len(record.Parents) != len(base.Merge) || (record.Outer == nil) != (base.Outer == nil) {
 		return nil, mismatch
+	}
+	if outer := base.Outer; outer != nil {
+		recorded := record.Outer
+		if recorded.Method != outer.Method || recorded.Momentum != outer.Momentum || recorded.LearningRate != outer.LearningRate || (recorded.Previous.MomentumSHA256 != "") != outer.CarryMomentum {
+			return nil, mismatch
+		}
+		previous, err := Inspect(builder.Root, outer.Previous)
+		if err != nil {
+			return nil, fmt.Errorf("resolve base.outer.previous %q: %w", outer.Previous, err)
+		}
+		if !holdsWeights(previous, recorded.Previous.WeightsSHA256) {
+			return nil, mismatch
+		}
+		if momentum, _ := outerMomentum(previous); outer.CarryMomentum && momentum.SHA256 != recorded.Previous.MomentumSHA256 {
+			return nil, mismatch
+		}
 	}
 	holds := make([][]bool, len(base.Merge))
 	for index, declared := range base.Merge {
@@ -307,11 +393,15 @@ func (builder Builder) mergeOrigin(base ComposeBase) (Inspection, error) {
 	if err != nil {
 		return Inspection{}, err
 	}
-	warn := func(message string) { builder.report(Progress{Phase: "lineage", Message: message}) }
-	if err := checkMergeHistory(builder.Root, parents, warn); err != nil {
+	outer, err := builder.outerStep(base)
+	if err != nil {
 		return Inspection{}, err
 	}
-	record, data, err := mergeRecord(parents)
+	warn := func(message string) { builder.report(Progress{Phase: "lineage", Message: message}) }
+	if err := checkMergeHistory(builder.Root, parents, outer, warn); err != nil {
+		return Inspection{}, err
+	}
+	record, data, err := mergeRecord(parents, outer)
 	if err != nil {
 		return Inspection{}, err
 	}
@@ -347,14 +437,31 @@ func (builder Builder) mergeOrigin(base ComposeBase) (Inspection, error) {
 	if record.Method == "mean-f32-v1" {
 		shares = nil
 	}
-	builder.report(Progress{Phase: "merge", Message: fmt.Sprintf("merging %s (%s)", strings.Join(names, ", "), record.Method)})
-	if _, err := modelweights.Merge(paths, shares, filepath.Join(artifactDirectory, "model.safetensors")); err != nil {
+	weights := filepath.Join(artifactDirectory, "model.safetensors")
+	if outer == nil {
+		builder.report(Progress{Phase: "merge", Message: fmt.Sprintf("merging %s (%s)", strings.Join(names, ", "), record.Method)})
+		_, err = modelweights.Merge(paths, shares, weights)
+	} else {
+		builder.report(Progress{Phase: "merge", Message: fmt.Sprintf("merging %s (%s, then %s from %s)", strings.Join(names, ", "), record.Method, outer.record.Method, outer.name)})
+		_, err = modelweights.MergeOuter(paths, shares, weights, modelweights.Outer{
+			Previous: outer.weights, Momentum: outer.momentum, MomentumDestination: filepath.Join(artifactDirectory, "momentum.safetensors"),
+			Mu: outer.record.Momentum, LearningRate: outer.record.LearningRate,
+		})
+	}
+	if err != nil {
 		return Inspection{}, err
 	}
 	architecture := parents[0].inspection.Model.Architecture
 	artifacts, err := writeOriginRuntime(temporary, architecture, parents[0].inspection.Model.ArchitectureSHA256)
 	if err != nil {
 		return Inspection{}, err
+	}
+	if outer != nil {
+		momentum, err := inventoryOriginArtifacts(temporary, []string{"origin/artifacts/momentum.safetensors"})
+		if err != nil {
+			return Inspection{}, err
+		}
+		artifacts = append(artifacts, momentum...)
 	}
 	carried := map[string]string{}
 	for _, parent := range parents {

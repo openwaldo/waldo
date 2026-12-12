@@ -286,7 +286,7 @@ func TestMergeFindsTheMergeBaseThroughARelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkMergeHistory(root, parents, nil); err != nil {
+	if err := checkMergeHistory(root, parents, nil, nil); err != nil {
 		t.Fatalf("a release and its exporter's fine-tune don't meet: %v", err)
 	}
 }
@@ -309,7 +309,7 @@ func TestMergeFindsTheMergeBaseThroughEarlierRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkMergeHistory(root, parents, nil); err != nil {
+	if err := checkMergeHistory(root, parents, nil, nil); err != nil {
 		t.Fatalf("merge of child and p: %v", err)
 	}
 }

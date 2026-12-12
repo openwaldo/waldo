@@ -82,7 +82,9 @@ merge = previous - lr * (mu * m + delta)       mu 0.9, lr 0.7 (DiLoCo's), plan f
 - [x] The user reads this plan (and waldo-join's `plans/mixed-units.md`): agreed, 2026-12-11.
 - [x] `modelweights.MergeOuter`, its tests (2026-12-11): two rounds by hand, the plain mean's
   bytes at mu 0 and lr 1, the float32 mean, the same bytes twice, and what it refuses.
-- [ ] The compose's `outer:` block, the record, the origin's momentum; their tests.
+- [x] The compose's `outer:` block, the record, the origin's momentum; their tests (2026-12-12). The block
+  names whether to carry `previous`'s momentum (`carry_momentum`), so join says when a segment starts it
+  at 0, and refuses a `previous` that isn't in every parent's history.
 - [ ] join's plan field and `Joiner.merge`; its tests; the e2e on the Mac.
 - [ ] A segment with it, on b's mixed units if b helped, then waldo-join's yardstick on its merges,
   beside b's plain mean; and one at a lower outer lr or mu (the waldito caution, "Why").
