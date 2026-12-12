@@ -85,6 +85,11 @@ merge = previous - lr * (mu * m + delta)       mu 0.9, lr 0.7 (DiLoCo's), plan f
 - [x] The compose's `outer:` block, the record, the origin's momentum; their tests (2026-12-12). The block
   names whether to carry `previous`'s momentum (`carry_momentum`), so join says when a segment starts it
   at 0, and refuses a `previous` that isn't in every parent's history.
-- [ ] join's plan field and `Joiner.merge`; its tests; the e2e on the Mac.
+- [x] join's plan field and `Joiner.merge`; its tests (2026-12-12). The momentum travels as
+  `momentum.safetensors` in the merge's package: export copies it while the weights are the
+  merge's, a pull keeps it if it fits the weights, and closers agree on it as on the weights. A
+  round of one accepted unit is taken whole, so the next round's momentum starts at 0.
+- [ ] The e2e on the Mac: `JOIN_MERGE='{method: diloco-nesterov-f32-v1, momentum: 0.9,
+  learning_rate: 0.7}'` with `JOIN_POSTTRAIN_CORPUS` set, so round 2 carries round 1's momentum.
 - [ ] A segment with it, on b's mixed units if b helped, then waldo-join's yardstick on its merges,
   beside b's plain mean; and one at a lower outer lr or mu (the waldito caution, "Why").
