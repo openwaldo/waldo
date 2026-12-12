@@ -250,6 +250,34 @@ func TestAPlanCanMergeWithTheOuterStep(t *testing.T) {
 	}
 }
 
+// A round's outer step goes from its base, and carries the base's momentum only within a segment: a segment's round 0
+// starts from the last segment's merge, whose momentum belongs to that segment's rounds.
+func TestTheOuterStepCarriesMomentumOnlyWithinASegment(t *testing.T) {
+	step := &PlanMerge{Method: model.OuterMethodDiLoCo, Momentum: 0.9, LearningRate: 0.7}
+	sha := strings.Repeat("c", 64)
+	stepped := &MergeRecord{Model: "run-r0-merge", ModelSHA256: sha, Files: map[string]string{model.MomentumFile: strings.Repeat("d", 64)}}
+	copied := &MergeRecord{Model: "run-r0-merge", ModelSHA256: sha, Files: map[string]string{"model.safetensors": sha}}
+	for _, test := range []struct {
+		name     string
+		merge    *PlanMerge
+		round    int
+		base     *MergeRecord
+		previous string
+		carry    bool
+	}{
+		{"the plain mean", nil, 1, stepped, "", false},
+		{"the bootstrap", step, 0, nil, "", false},
+		{"a segment's first round, from the last segment's stepped merge", step, 0, stepped, published("run-r0-merge", sha), false},
+		{"a later round, from a stepped merge", step, 1, stepped, published("run-r0-merge", sha), true},
+		{"a later round, from a round of one unit, copied", step, 1, copied, published("run-r0-merge", sha), false},
+	} {
+		previous, carry := Plan{Merge: test.merge}.outerFrom(test.round, test.base)
+		if previous != test.previous || carry != test.carry {
+			t.Errorf("%s: previous %q, carry %t", test.name, previous, carry)
+		}
+	}
+}
+
 // The closer has scored the merge on each unit's held-out records already; the gate reads those, not waldo again.
 func TestAGateReadsTheMergesLossesTheCloserScored(t *testing.T) {
 	plan, err := LoadRun(writeRun(t, runCompose+runJoin+"  gates:\n    - {after: pretrain, heldout_loss_at_most: 1}\n"))

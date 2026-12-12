@@ -705,12 +705,7 @@ func (joiner *Joiner) close(ctx context.Context, state State, action Action) err
 	}
 	name := joiner.modelName(action.Round, "merge-"+hex.EncodeToString(digest.Sum(nil))[:12])
 	target := filepath.Join(joiner.workDir(), "exports", name)
-	// The plan's outer step goes from the round's base, carrying the momentum its package holds after a segment's
-	// first round. A round of one unit takes it whole, so the next round's momentum starts again at 0.
-	previous, carry := "", false
-	if joiner.plan.Merge != nil && base != nil {
-		previous, carry = published(base.Model, base.ModelSHA256), action.Round > 0 && base.Files[model.MomentumFile] != ""
-	}
+	previous, carry := joiner.plan.outerFrom(action.Round, base)
 	method := "single"
 	if _, err := os.Stat(filepath.Join(target, "model.safetensors")); os.IsNotExist(err) {
 		_ = os.RemoveAll(target)
@@ -899,6 +894,15 @@ func (joiner *Joiner) merge(ctx context.Context, name string, accepted []Submiss
 
 // mergeCompose is the merge's compose: the outer step from previous, carrying its momentum if carry, unless previous
 // is empty.
+// The plan's outer step goes from the round's base, carrying the momentum its package holds after a segment's first
+// round. A round of one unit takes it whole, so the next round's momentum starts again at 0.
+func (plan Plan) outerFrom(round int, base *MergeRecord) (previous string, carry bool) {
+	if plan.Merge == nil || base == nil {
+		return "", false
+	}
+	return published(base.Model, base.ModelSHA256), round > 0 && base.Files[model.MomentumFile] != ""
+}
+
 func (plan Plan) mergeCompose(accepted []Submission, previous string, carry bool) (string, error) {
 	interaction, err := plan.interaction()
 	if err != nil {
