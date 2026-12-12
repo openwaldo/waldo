@@ -6,10 +6,18 @@
 package model
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/openwaldo/waldo/internal/modelweights"
 )
 
 func outerOf(previous string, mu, lr float64, carry bool, parents ...string) Compose {
@@ -171,6 +179,65 @@ func TestOuterMergeKeepsItsRecordedStep(t *testing.T) {
 	}
 	if _, err := builder.ResolveCompose(t.Context(), "plain", outerOf("base", 0.9, 0.7, false, "left", "right"), true); err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("an outer step over a plain merge's name: %v, %s", err, plain.Model.Name)
+	}
+}
+
+// momentumFor writes a momentum of zeros for a model's weights, a tensor in dtype for each but the first drop.
+func momentumFor(t *testing.T, inspection Inspection, dtype string, drop int) []byte {
+	t.Helper()
+	descriptors, _, err := modelweights.Inspect(filepath.Join(inspection.Path, "origin", "artifacts", "model.safetensors"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	width := map[string]uint64{"F32": 4, "BF16": 2}[dtype]
+	header, offset := map[string]modelweights.Descriptor{}, uint64(0)
+	for _, name := range slices.Sorted(maps.Keys(descriptors))[drop:] {
+		size := width
+		for _, extent := range descriptors[name].Shape {
+			size *= extent
+		}
+		header[name] = modelweights.Descriptor{DType: dtype, Shape: descriptors[name].Shape, DataOffsets: []uint64{offset, offset + size}}
+		offset += size
+	}
+	encoded, err := json.Marshal(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for len(encoded)%8 != 0 {
+		encoded = append(encoded, ' ')
+	}
+	return append(append(binary.LittleEndian.AppendUint64(nil, uint64(len(encoded))), encoded...), make([]byte, offset)...)
+}
+
+// A package's momentum comes in as its origin's, so a step from the package carries it; one that doesn't fit the
+// package's weights is refused where it enters.
+func TestPullKeepsTheOuterMomentum(t *testing.T) {
+	root := t.TempDir()
+	plain, err := pullDirectory(t, root, "plain", releasePackage(t, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, momentum := range map[string][]byte{
+		"kept":      momentumFor(t, plain, "F32", 0),
+		"bfloat16":  momentumFor(t, plain, "BF16", 0),
+		"one-short": momentumFor(t, plain, "F32", 1),
+	} {
+		directory := releasePackage(t, 0)
+		writePackage(t, directory, map[string][]byte{MomentumFile: momentum})
+		pulled, err := pullDirectory(t, root, name, directory)
+		if name != "kept" {
+			if err == nil || !strings.Contains(err.Error(), MomentumFile) {
+				t.Fatalf("%s: %v", name, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(momentum)
+		if momentumOf(t, pulled) != hex.EncodeToString(digest[:]) || weightsOf(t, pulled) != weightsOf(t, plain) {
+			t.Fatalf("pulled origin = %+v", pulled.Origin.Artifacts)
+		}
 	}
 }
 

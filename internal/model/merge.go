@@ -94,7 +94,7 @@ func (builder Builder) outerStep(base ComposeBase) (*outerStep, error) {
 func outerMomentum(inspection Inspection) (OriginArtifact, bool) {
 	if inspection.Origin != nil && inspection.BOM.CurrentOriginSHA256 != "" {
 		for _, artifact := range inspection.Origin.Artifacts {
-			if artifact.Role == "outer-momentum" {
+			if artifact.Role == MomentumRole {
 				return artifact, true
 			}
 		}

@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -649,25 +650,43 @@ func writeProvenance(directory string, inspection model.Inspection, roles map[st
 		return err
 	}
 	roles[model.ClosureFile] = model.ClosureRole
-	// Weights unchanged since a distributed run produced them keep their link to its records.
+	return carryJoinFiles(directory, inspection, roles)
+}
+
+// carryJoinFiles keeps, for weights unchanged since a distributed run's merge produced them, their link to its records
+// and the momentum its outer step left for the next round's.
+func carryJoinFiles(directory string, inspection model.Inspection, roles map[string]string) error {
 	trained := false
 	for _, run := range inspection.Model.Runs {
 		trained = trained || run.State == model.RunComplete
 	}
-	if !trained && inspection.Origin != nil {
-		for _, artifact := range inspection.Origin.Artifacts {
-			if artifact.Role != model.RoundRole {
-				continue
-			}
-			data, err := os.ReadFile(filepath.Join(inspection.Path, filepath.FromSlash(artifact.Path)))
-			if err != nil {
-				return err
-			}
-			if err := os.WriteFile(filepath.Join(directory, model.RoundFile), data, 0o644); err != nil {
-				return err
-			}
-			roles[model.RoundFile] = model.RoundRole
+	if trained || inspection.Origin == nil {
+		return nil
+	}
+	carried := map[string]string{model.RoundRole: model.RoundFile, model.MomentumRole: model.MomentumFile}
+	for _, artifact := range inspection.Origin.Artifacts {
+		file, ok := carried[artifact.Role]
+		if !ok {
+			continue
 		}
+		if err := copyFile(filepath.Join(inspection.Path, filepath.FromSlash(artifact.Path)), filepath.Join(directory, file)); err != nil {
+			return err
+		}
+		roles[file] = artifact.Role
 	}
 	return nil
+}
+
+func copyFile(source, destination string) error {
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	output, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(output, input)
+	return errors.Join(copyErr, output.Close())
 }

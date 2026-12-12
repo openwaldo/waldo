@@ -69,3 +69,35 @@ func TestLlamaPackageExportsContinuePastSupportedByteTokenizer(t *testing.T) {
 		}
 	}
 }
+
+// A merge's package carries its round record and outer momentum while its weights are the merge's, and not once a
+// run has trained them.
+func TestPackageCarriesTheMergesJoinFiles(t *testing.T) {
+	source := t.TempDir()
+	files := map[string]string{"origin/" + model.RoundFile: "round\n", "origin/artifacts/" + model.MomentumFile: "momentum\n"}
+	for path, content := range files {
+		if err := os.MkdirAll(filepath.Join(source, filepath.Dir(path)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(source, path), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	origin := &model.OriginBOM{Artifacts: []model.OriginArtifact{
+		{Role: model.RoundRole, Path: "origin/" + model.RoundFile},
+		{Role: model.MomentumRole, Path: "origin/artifacts/" + model.MomentumFile},
+	}}
+	for name, runs := range map[string][]model.RunPin{"merged": nil, "trained": {{State: model.RunComplete}}} {
+		directory, roles := t.TempDir(), map[string]string{}
+		inspection := model.Inspection{Path: source, Origin: origin, Model: model.ModelRecord{Runs: runs}}
+		if err := carryJoinFiles(directory, inspection, roles); err != nil {
+			t.Fatal(err)
+		}
+		round, _ := os.ReadFile(filepath.Join(directory, model.RoundFile))
+		momentum, _ := os.ReadFile(filepath.Join(directory, model.MomentumFile))
+		carried := string(round) == "round\n" && string(momentum) == "momentum\n" && roles[model.RoundFile] == model.RoundRole && roles[model.MomentumFile] == model.MomentumRole
+		if carried != (name == "merged") || (name == "trained" && len(roles) != 0) {
+			t.Fatalf("%s: carried %t, roles %v", name, carried, roles)
+		}
+	}
+}

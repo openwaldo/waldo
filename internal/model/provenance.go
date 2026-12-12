@@ -26,6 +26,11 @@ const RoundRole = "join-round"
 
 const RoundFile = "JOIN-ROUND.json"
 
+// MomentumRole marks the float32 momentum a merge's outer step left, which the next round's step carries.
+const MomentumRole = "outer-momentum"
+
+const MomentumFile = "momentum.safetensors"
+
 // TrainingClosure is every corpus behind a model's weights; Complete is false where history isn't recorded.
 type TrainingClosure struct {
 	Kind     string          `json:"kind"`

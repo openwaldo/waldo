@@ -283,7 +283,7 @@ func (puller Puller) importSource(name, temporary, sourceDirectory string, names
 	}
 	var weightFiles []string
 	for _, filename := range names {
-		if strings.HasSuffix(filename, ".safetensors") {
+		if strings.HasSuffix(filename, ".safetensors") && filename != MomentumFile {
 			weightFiles = append(weightFiles, filepath.Join(sourceDirectory, filepath.FromSlash(filename)))
 		}
 	}
@@ -377,6 +377,21 @@ func (puller Puller) importSource(name, temporary, sourceDirectory string, names
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	// Keep a merge's outer momentum, which the next round's outer step carries, if it fits the weights.
+	if slices.Contains(names, MomentumFile) {
+		if err := checkMomentum(filepath.Join(sourceDirectory, MomentumFile), descriptors); err != nil {
+			return err
+		}
+		logical := "origin/artifacts/" + MomentumFile
+		if err := copyArtifactFile(filepath.Join(sourceDirectory, MomentumFile), filepath.Join(temporary, filepath.FromSlash(logical))); err != nil {
+			return err
+		}
+		kept, err := inventoryOriginArtifacts(temporary, []string{logical})
+		if err != nil {
+			return err
+		}
+		artifacts = append(artifacts, kept...)
+	}
 	origin := OriginBOM{
 		Kind: "openwaldo-bom", Schema: 1, Subject: "model-origin",
 		Source:             source,
@@ -409,6 +424,23 @@ func (puller Puller) importSource(name, temporary, sourceDirectory string, names
 	if err != nil {
 		_ = os.RemoveAll(filepath.Join(puller.Root, name))
 		return err
+	}
+	return nil
+}
+
+// checkMomentum takes a momentum that holds a float32 tensor of each weight tensor's shape, and nothing else.
+func checkMomentum(path string, weights map[string]modelweights.Descriptor) error {
+	momentum, _, err := modelweights.Inspect(path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", MomentumFile, err)
+	}
+	if len(momentum) != len(weights) {
+		return fmt.Errorf("%s holds %d tensors for %d weight tensors", MomentumFile, len(momentum), len(weights))
+	}
+	for name, descriptor := range weights {
+		if held, ok := momentum[name]; !ok || held.DType != "F32" || !slices.Equal(held.Shape, descriptor.Shape) {
+			return fmt.Errorf("%s has no float32 tensor %s of the weights' shape", MomentumFile, name)
+		}
 	}
 	return nil
 }
@@ -472,7 +504,7 @@ func selectModelFiles(metadata hubModel) ([]string, error) {
 			selected = append(selected, name)
 		}
 	}
-	for _, name := range []string{ClosureFile, RoundFile} {
+	for _, name := range []string{ClosureFile, RoundFile, MomentumFile} {
 		if available[name] {
 			selected = append(selected, name)
 		}
@@ -847,6 +879,8 @@ func escapePath(value string) string {
 }
 func sourceRole(name string) string {
 	switch {
+	case name == MomentumFile:
+		return "source-" + MomentumRole
 	case strings.HasSuffix(name, ".safetensors"):
 		return "source-weights"
 	case name == "config.json":
