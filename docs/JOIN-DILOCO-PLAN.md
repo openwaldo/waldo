@@ -68,6 +68,33 @@ merge = previous - lr * (mu * m + delta)       mu 0.9, lr 0.7 (DiLoCo's), plan f
   scoring and pruning are unchanged (pruning keeps a merge's momentum with it).
   `docs/MODEL-JOIN.md` says how.
 
+## Momentum across segments (2026-12-13)
+
+diloco-1 (waldo-join's `plans/outer-step-experiment.md`) dropped 0.056, 0.062, 0.072 and 0.091 on
+the yardstick in its four rounds: the drops grow as momentum builds. A segment's first merge starts
+`m` at 0, so the next segment throws away what four rounds built, and its first drop falls back
+toward 0.056. The reason above for starting at 0 ("another schedule") holds when segments differ;
+an experiment's arms and a series' rolls are the same schedule, segment after segment.
+
+- **Opt-in, per plan:** `merge: {method, momentum, learning_rate, across_segments: true}`. With it,
+  a segment's round 0 carries its base's momentum, if the base holds one (the previous segment's
+  final merge, by the outer step). Without it, or with a base that has none (a plain mean, a round
+  of one unit, a bootstrap), `m` starts at 0, as now.
+- **Only `outerFrom` changes**: `carry = (round > 0 || across_segments) && the base holds
+  momentum.safetensors`. The compose's `carry_momentum`, the record's `momentum_sha256`, the
+  package, the pull's check and the closers' agreement on the momentum all work as within a
+  segment already: the base is pulled the same way at round 0 as at round 1.
+- **relay.py branch** takes `across_segments` in `--merge`, so an arm can continue a DiLoCo arm.
+- **Mixed schedules:** `m` is a sum of deltas, not scaled by lr, so carrying it into a segment with
+  another lr is sound; another mu changes how fast the old `m` decays, which is the new segment's
+  choice. A segment whose weights changed shape (a rung that grows the model) has a base without
+  momentum, so it starts at 0.
+
+**Measuring it** (cheap, one round of units): branch a segment from diloco-1's final merge with
+`across_segments: true`. Its round 0 merge carries diloco-1's momentum. The Mac keeps that round's
+units, and merges them once more by hand with `carry_momentum: false`: the same units from the same
+base, fresh against carried, minutes apart, on the yardstick. If carried wins, later segments carry.
+
 ## Tests, first
 
 - mu 0 and lr 1 give `weighted-mean-f32-v1`'s bytes exactly, tensor for tensor, bf16 and f32.
@@ -89,7 +116,10 @@ merge = previous - lr * (mu * m + delta)       mu 0.9, lr 0.7 (DiLoCo's), plan f
   `momentum.safetensors` in the merge's package: export copies it while the weights are the
   merge's, a pull keeps it if it fits the weights, and closers agree on it as on the weights. A
   round of one accepted unit is taken whole, so the next round's momentum starts at 0.
-- [ ] The e2e on the Mac: `JOIN_MERGE='{method: diloco-nesterov-f32-v1, momentum: 0.9,
-  learning_rate: 0.7}'` with `JOIN_POSTTRAIN_CORPUS` set, so round 2 carries round 1's momentum.
-- [ ] A segment with it, on b's mixed units if b helped, then waldo-join's yardstick on its merges,
-  beside b's plain mean; and one at a lower outer lr or mu (the waldito caution, "Why").
+- [x] The e2e on the Mac: `JOIN_MERGE='{method: diloco-nesterov-f32-v1, momentum: 0.9,
+  learning_rate: 0.7}'` with `JOIN_POSTTRAIN_CORPUS` set, so round 2 carries round 1's momentum
+  (2026-12-11: ok).
+- [x] A segment with it: diloco-1, on b's mixed units, drops growing each round (2026-12-13); beside
+  b's plain mean (code-5) when it ends. The lr sweep found DiLoCo's 1.33 scale already the best.
+- [ ] Momentum across segments ("Momentum across segments"): `across_segments`, its tests, the
+  relay's `--merge`; then the one-round measure.
