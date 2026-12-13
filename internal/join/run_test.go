@@ -217,6 +217,10 @@ func TestAPlanCanMergeWithTheOuterStep(t *testing.T) {
 	if plan.Merge == nil || *plan.Merge != (PlanMerge{Method: model.OuterMethodDiLoCo, Momentum: 0.9, LearningRate: 0.7}) {
 		t.Fatalf("merge = %+v", plan.Merge)
 	}
+	across, err := LoadRun(writeRun(t, runCompose+runJoin+"  merge: {method: diloco-nesterov-f32-v1, momentum: 0.9, learning_rate: 0.7, across_segments: true}\n"))
+	if err != nil || across.Merge == nil || !across.Merge.AcrossSegments {
+		t.Fatalf("across_segments: %+v, %v", across.Merge, err)
+	}
 	accepted := []Submission{{Unit: "u0", Model: "run-r1-u0-alice", ModelSHA256: strings.Repeat("a", 64), Tokens: 3}, {Unit: "u1", Model: "run-r1-u1-bob", ModelSHA256: strings.Repeat("b", 64), Tokens: 5}}
 	for previous, carry := range map[string]bool{"": false, "run-r0-merge": false, "run-r1-merge": true} {
 		text, err := plan.mergeCompose(accepted, previous, carry)
@@ -250,10 +254,12 @@ func TestAPlanCanMergeWithTheOuterStep(t *testing.T) {
 	}
 }
 
-// A round's outer step goes from its base, and carries the base's momentum only within a segment: a segment's round 0
+// A round's outer step goes from its base, and carries the base's momentum within a segment, and across segments only
+// when the plan's merge says so (across_segments): otherwise a segment's round 0
 // starts from the last segment's merge, whose momentum belongs to that segment's rounds.
-func TestTheOuterStepCarriesMomentumOnlyWithinASegment(t *testing.T) {
+func TestTheOuterStepCarriesMomentumWithinASegmentAndAcrossOnlyWhenAsked(t *testing.T) {
 	step := &PlanMerge{Method: model.OuterMethodDiLoCo, Momentum: 0.9, LearningRate: 0.7}
+	across := &PlanMerge{Method: model.OuterMethodDiLoCo, Momentum: 0.9, LearningRate: 0.7, AcrossSegments: true}
 	sha := strings.Repeat("c", 64)
 	stepped := &MergeRecord{Model: "run-r0-merge", ModelSHA256: sha, Files: map[string]string{model.MomentumFile: strings.Repeat("d", 64)}}
 	copied := &MergeRecord{Model: "run-r0-merge", ModelSHA256: sha, Files: map[string]string{"model.safetensors": sha}}
@@ -270,6 +276,9 @@ func TestTheOuterStepCarriesMomentumOnlyWithinASegment(t *testing.T) {
 		{"a segment's first round, from the last segment's stepped merge", step, 0, stepped, published("run-r0-merge", sha), false},
 		{"a later round, from a stepped merge", step, 1, stepped, published("run-r0-merge", sha), true},
 		{"a later round, from a round of one unit, copied", step, 1, copied, published("run-r0-merge", sha), false},
+		{"across segments, a segment's first round from a stepped merge", across, 0, stepped, published("run-r0-merge", sha), true},
+		{"across segments, a segment's first round from a plain merge", across, 0, copied, published("run-r0-merge", sha), false},
+		{"across segments, the bootstrap", across, 0, nil, "", false},
 	} {
 		previous, carry := Plan{Merge: test.merge}.outerFrom(test.round, test.base)
 		if previous != test.previous || carry != test.carry {

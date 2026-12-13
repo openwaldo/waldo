@@ -51,7 +51,7 @@ join:
 | `rounds` | `bootstrap_tokens`, `pretrain` rounds of `tokens_per_round`, `posttrain` rounds of `epochs_per_round`. |
 | `base` | Optional starting model instead of a bootstrap: `model`, `url` (`file://`), `model_sha256`, `files`. |
 | `gates` | Optional bar per stage; see [Gates](#gates). |
-| `merge` | Optional outer step: `{method: diloco-nesterov-f32-v1, momentum, learning_rate}`; see [Judging and closing](#judging-and-closing). |
+| `merge` | Optional outer step: `{method: diloco-nesterov-f32-v1, momentum, learning_rate}`, and `across_segments: true` to carry momentum into a segment's first round; see [Judging and closing](#judging-and-closing). |
 | `replica_tolerance`, `replica_floor` | Agreement thresholds; defaults 0.25 and 0.001. |
 | `min_steps_per_round` | Minimum steps per unit. |
 
@@ -96,7 +96,10 @@ from it instead (the compose's `base.outer`, [MODEL-COMPOSE](MODEL-COMPOSE.md#ou
 the units' mean is an update from the base, taken with Nesterov momentum. The
 momentum starts at 0 in a segment's round 0, whose base is another run's merge,
 and in a bootstrap's round 1; after that, each round carries the momentum the
-base's package holds. A round of one accepted unit takes it whole, so the next
+base's package holds. With `across_segments: true` in `merge`, a segment's round 0
+carries its base's momentum too, when the base holds one (the last segment's final
+merge, by the outer step), so momentum built over one segment goes on into the next.
+A round of one accepted unit takes it whole, so the next
 round's momentum starts at 0 again. The merge record's `method` is
 `diloco-nesterov-f32-v1`.
 

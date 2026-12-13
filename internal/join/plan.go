@@ -111,10 +111,12 @@ type RoundsPlan struct {
 }
 
 // PlanMerge is the outer step a round's merge takes from the round's base: DiLoCo's, model.OuterMethodDiLoCo.
+// AcrossSegments carries the momentum the base holds into a segment's first round, as into its later ones.
 type PlanMerge struct {
-	Method       string  `yaml:"method"`
-	Momentum     float64 `yaml:"momentum"`
-	LearningRate float64 `yaml:"learning_rate"`
+	Method         string  `yaml:"method"`
+	Momentum       float64 `yaml:"momentum"`
+	LearningRate   float64 `yaml:"learning_rate"`
+	AcrossSegments bool    `yaml:"across_segments"`
 }
 
 // PlanBase is a published package a run starts from instead of random weights.

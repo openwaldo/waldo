@@ -893,12 +893,13 @@ func (joiner *Joiner) merge(ctx context.Context, name string, accepted []Submiss
 }
 
 // The plan's outer step goes from the round's base, carrying the momentum its package holds after a segment's first
-// round. A round of one unit takes it whole, so the next round's momentum starts again at 0.
+// round, and in its first round too when the plan carries it across segments. A round of one unit takes it whole, so
+// the next round's momentum starts again at 0.
 func (plan Plan) outerFrom(round int, base *MergeRecord) (previous string, carry bool) {
 	if plan.Merge == nil || base == nil {
 		return "", false
 	}
-	return published(base.Model, base.ModelSHA256), round > 0 && base.Files[model.MomentumFile] != ""
+	return published(base.Model, base.ModelSHA256), (round > 0 || plan.Merge.AcrossSegments) && base.Files[model.MomentumFile] != ""
 }
 
 // mergeCompose is the merge's compose: the outer step from previous, carrying its momentum if carry, unless previous

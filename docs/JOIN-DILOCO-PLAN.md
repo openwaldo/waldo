@@ -121,5 +121,6 @@ base, fresh against carried, minutes apart, on the yardstick. If carried wins, l
   (2026-12-11: ok).
 - [x] A segment with it: diloco-1, on b's mixed units, drops growing each round (2026-12-13); beside
   b's plain mean (code-5) when it ends. The lr sweep found DiLoCo's 1.33 scale already the best.
-- [ ] Momentum across segments ("Momentum across segments"): `across_segments`, its tests, the
-  relay's `--merge`; then the one-round measure.
+- [x] Momentum across segments ("Momentum across segments"): `across_segments`, its tests
+  (2026-12-13); the relay's `--merge` in waldo-join.
+- [ ] The one-round measure: a segment from diloco-1's final merge, carried against fresh.
