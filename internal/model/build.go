@@ -46,6 +46,7 @@ type ProgressBar struct {
 }
 
 type Builder struct {
+	External               ExternalOptions
 	Root                   string
 	Now                    func() time.Time
 	NewID                  func() (string, error)
@@ -644,7 +645,7 @@ func resumableRun(inspection Inspection, stage Stage, parameters training.Resolv
 // sameExecution ignores the interpreter's directory, which earlier runs recorded in Runtime.
 func sameExecution(recorded, current training.Execution) bool {
 	if recorded.External != nil || current.External != nil {
-		return reflect.DeepEqual(recorded, current)
+		return sameExternalJSON(recorded, current)
 	}
 	recorded.Runtime, current.Runtime = runtimeWithoutDirectory(recorded.Runtime), runtimeWithoutDirectory(current.Runtime)
 	return reflect.DeepEqual(recorded, current)
@@ -687,7 +688,7 @@ func interruptedTrainingError(err error, progress *training.Progress) bool {
 
 func equivalentResumeParameters(persisted, effective training.ResolvedParameters) bool {
 	if persisted.ExternalTrainerParameters != nil || effective.ExternalTrainerParameters != nil {
-		return reflect.DeepEqual(persisted, effective)
+		return sameExternalJSON(persisted, effective)
 	}
 	if equivalentTrainingParameters(persisted, effective) {
 		return true
@@ -721,6 +722,12 @@ func resumeCorrection(persisted, effective training.ResolvedParameters) string {
 // HasRecoverableCheckpointFailure reports whether WALDO has a durable
 // checkpoint from which it can safely continue the latest run.
 func HasRecoverableCheckpointFailure(inspection Inspection) bool {
+	if len(inspection.Runs) > 0 {
+		r := inspection.Runs[len(inspection.Runs)-1]
+		if r.Kind == ExternalRunKind {
+			return r.State == RunInterrupted && r.External != nil && len(r.External.Checkpoints) > 0
+		}
+	}
 	if len(inspection.Runs) == 0 || len(inspection.RunBOMs) != len(inspection.Runs) {
 		return false
 	}
@@ -1483,7 +1490,6 @@ func (builder Builder) resolveCompose(ctx context.Context, name string, compose 
 			if err != nil || hash != resolved.Model.ArchitectureSHA256 {
 				return Compose{}, nil, fmt.Errorf("external base requires the same architecture hash")
 			}
-			return Compose{}, nil, fmt.Errorf("external base execution is not implemented yet")
 		}
 		base = resolved
 	} else if acquire {
@@ -1576,7 +1582,7 @@ func (builder Builder) resolveCompose(ctx context.Context, name string, compose 
 		}
 		compose.Base.OriginSHA256 = base.Model.OriginBOMSHA256
 	}
-	if compose.Architecture != (Architecture{}) && !reflect.DeepEqual(compose.Architecture, base.Model.Architecture) {
+	if compose.Trainer == nil && compose.Architecture != (Architecture{}) && !reflect.DeepEqual(compose.Architecture, base.Model.Architecture) {
 		return Compose{}, nil, fmt.Errorf("compose architecture does not match base model")
 	}
 	compose.Architecture = base.Model.Architecture
@@ -1597,7 +1603,7 @@ func (builder Builder) Compose(ctx context.Context, name string, compose Compose
 		return Inspection{}, err
 	}
 	if compose.Trainer != nil {
-		return Inspection{}, fmt.Errorf("external trainer execution is not implemented yet")
+		return builder.composeExternal(ctx, name, compose, stages, base)
 	}
 	if err := ValidateName(name); err != nil {
 		return Inspection{}, err

@@ -215,6 +215,7 @@ func MultiNodePlanPath(root, rendezvousID string) string {
 }
 
 type RunRecord struct {
+	External     *ExternalProgress     `json:"external,omitempty"`
 	Kind         string                `json:"kind"`
 	Schema       int                   `json:"schema"`
 	ID           string                `json:"id"`

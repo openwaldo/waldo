@@ -1,7 +1,7 @@
 # ADR 0093: Keep external training in native lifecycle records
 
 Status: accepted
-- Implementation: planned.
+- Implementation: records and single-process verification; external exports planned.
 
 ## Context
 
@@ -17,7 +17,8 @@ require validation and export without WALDO's built-in tensor converters.
   facts needed to validate external models and follow their provenance. Plans
   and run BOMs retain the resolved `parameters.external_trainer_parameters` map
   and its identity pin; inspection validates it using the pinned trainer schema,
-  independently of built-in optimizer validation.
+  independently of built-in optimizer validation. Exact schema documents travel
+  in the plan alongside their hashes for offline validation.
 - External plan, model and run kinds are `waldo-external-model-plan`,
   `waldo-external-model` and `waldo-external-training-run`; model and run BOMs
   use `openwaldo-external-bom` with their native subjects. Readers dispatch

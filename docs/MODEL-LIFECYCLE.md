@@ -832,8 +832,9 @@ ADR 0093 extends the native schema-1 record types with the kinds
 `waldo-external-model-plan`, `waldo-external-model`,
 `waldo-external-training-run`, and `openwaldo-external-bom` (native `model` and
 `training-run` subjects). Inspection, lineage and closure readers recognize
-these kinds before decoding opaque architecture or hashing. External execution
-and export/import of application-specific weights remain planned.
+these kinds before decoding opaque architecture or hashing. Single-process external training, continuation, step-zero evaluation and
+same-trainer base initialization use these records. External export/import
+and distributed execution remain planned.
 
 The plan pins trainer source, selected environment, optional tokenizer
 identity, architecture and trainer-parameter schema hashes, opaque architecture,
@@ -842,8 +843,9 @@ output profile, corpus BOMs and each stage's resolved
 `external_trainer_parameters_sha256`. Source pins include repository, commit,
 path, tree and manifest SHA-256. Environment identity contains name, kind,
 lock SHA-256 and interpreter version; host and launch facts are run evidence.
-Schema-file validation is planned with application resolution; current readers
-validate the shape and consistency of these pins, not the application's schema.
+Plans embed the exact architecture and parameter schema documents alongside
+their hashes. Offline inspection validates the opaque architecture and resolved
+trainer parameters against those pinned schemas without executing trainer code.
 
 Runs retain native corpus, initialization, evaluation and lifecycle fields.
 `execution.external` owns external batch decomposition and launch/environment
@@ -872,8 +874,8 @@ Manifests declare `resolve`, `train`, `evaluate` (trainers) or `serve`
 (tokenizers), with no `probe`. `schemas.architecture` and `schemas.parameters`
 name trainer schema files; tokenizers use `schemas.configuration`. Paths must
 be rooted regular files. Trainer `output` defaults to `safetensors` and also
-accepts `huggingface`. Static schema interpretation and lifecycle execution
-remain planned; source acquisition does not execute application code.
+accepts `huggingface`. Static schema validation and single-process lifecycle execution are implemented;
+source acquisition does not execute application code.
 
 `internal/model/pythonenv` installs selected PEP 751 `pylock.toml` (or
 `pylock.<name>.toml`) environments from hash-pinned HTTPS wheels only, using
@@ -890,3 +892,9 @@ interrupted publication fails closed and requires explicit removal of the
 orphan receipt before rebuilding. Run applications with bytecode writes
 disabled; existing bytecode is rejected, not repaired. These checks detect
 corruption and faulty trainers, not malicious code running as the operator.
+
+External attempts retain native run IDs and immutable run BOMs. `RUN.json`
+records verified checkpoint-manifest references and evaluation history under
+`external`. Bundles and the consumption ledger are outside the trainer HOME.
+Resume revalidates every checkpoint file, parameters, environment and execution
+fact before handing off state; a mismatch never creates a replacement run.

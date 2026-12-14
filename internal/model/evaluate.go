@@ -47,6 +47,12 @@ func (builder Builder) CheckEvaluation(ctx context.Context, name string, compose
 			return fmt.Errorf("compose architecture or tokenizer does not match model %q", name)
 		}
 	}
+	if inspection.Model.Kind == ExternalModelKind {
+		if compose.Trainer == nil || compose.Trainer.Source != inspection.Plan.Trainer.Source {
+			return fmt.Errorf("evaluation requires the same external trainer source")
+		}
+		return builder.CheckExternalCompose(ctx, compose)
+	}
 	_, _, _, err = builder.evaluationBackend(ctx, name, inspection, compose.Stages[0].Objective)
 	return err
 }
@@ -96,6 +102,9 @@ func (builder Builder) Evaluate(ctx context.Context, name string, prepared Prepa
 	inspection, err := Inspect(builder.Root, name)
 	if err != nil {
 		return Evaluation{}, err
+	}
+	if inspection.Model.Kind == ExternalModelKind {
+		return builder.evaluateExternal(ctx, inspection, prepared)
 	}
 	stage := stageWithInteraction(prepared.Stage, inspection.Model.Interaction)
 	prepared, err = PrepareStage(stage, prepared.BOM, prepared.Inputs)

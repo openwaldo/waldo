@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openwaldo/waldo/internal/model/application"
 	"github.com/openwaldo/waldo/internal/training"
 	"gopkg.in/yaml.v3"
 )
@@ -151,7 +152,7 @@ func externalRecordFixture(t *testing.T, root, name string, parent *Inspection) 
 	plan := Plan{Kind: ExternalPlanKind, Schema: 1, Name: name, Architecture: c.Architecture, ArchitectureSHA256: architectureHash,
 		Trainer:        &ApplicationSourcePin{Source: c.Trainer.Source, Tree: strings.Repeat("b", 40), ManifestSHA256: strings.Repeat("c", 64)},
 		Environment:    &ApplicationEnvironment{Name: "cpu", Kind: "python-lock", LockSHA256: strings.Repeat("d", 64), InterpreterVersion: "3.12.3"},
-		TrainerSchemas: &TrainerSchemas{ArchitectureSHA256: strings.Repeat("e", 64), ParametersSHA256: strings.Repeat("f", 64)}, Output: "safetensors",
+		TrainerSchemas: &TrainerSchemas{ArchitectureDocument: `{"type":"object"}`, ParametersDocument: `{"type":"object"}`, ArchitectureSHA256: application.Digest([]byte(`{"type":"object"}`)), ParametersSHA256: application.Digest([]byte(`{"type":"object"}`))}, Output: "safetensors",
 		Stages: []PlannedStage{{Name: "pretrain", Type: "pre-training", Objective: "causal-language-modeling", CorpusBOMSHA256: corpusHash, Parameters: p, ExternalTrainerParametersSHA256: parametersHash}},
 	}
 	if parent != nil {
@@ -326,8 +327,8 @@ func TestExternalBaseRefusalsBeforeSideEffects(t *testing.T) {
 		t.Fatalf("architecture base: %v", err)
 	}
 	c.Architecture = external.Model.Architecture
-	if _, err := (Builder{Root: root}).ResolveCompose(context.Background(), "new", c, true); err == nil || !strings.Contains(err.Error(), "not implemented yet") {
-		t.Fatalf("same base must defer execution to Stage 4: %v", err)
+	if _, err := (Builder{Root: root}).ResolveCompose(context.Background(), "new", c, true); err != nil {
+		t.Fatalf("same-trainer base: %v", err)
 	}
 	if _, err := (Builder{Root: root}).mergeParents(ComposeBase{Merge: []ComposeMergeParent{{Model: "external"}, {Model: "other"}}}); err == nil || !strings.Contains(err.Error(), "does not support external") {
 		t.Fatalf("merge: %v", err)
@@ -357,7 +358,10 @@ func TestExternalPlanPinsPortableFactsAndDetachesMaps(t *testing.T) {
 	for _, mutate := range []func(*Plan){
 		func(p *Plan) { p.Trainer.Source.Commit = strings.Repeat("0", 40) },
 		func(p *Plan) { p.Environment.LockSHA256 = strings.Repeat("0", 64) },
-		func(p *Plan) { p.TrainerSchemas.ParametersSHA256 = strings.Repeat("0", 64) },
+		func(p *Plan) {
+			p.TrainerSchemas.ParametersDocument = `{"type":"object","title":"changed"}`
+			p.TrainerSchemas.ParametersSHA256 = application.Digest([]byte(p.TrainerSchemas.ParametersDocument))
+		},
 		func(p *Plan) { p.Stages[0].Parameters.ExternalTrainerParameters["optimizer"] = "other" },
 	} {
 		data, _ := json.Marshal(pinned)

@@ -880,11 +880,12 @@ See the measured examples in [`composes/`](../composes/), the broader
 [model lifecycle](MODEL-LIFECYCLE.md), and the
 [model export guide](MODEL-EXPORTS.md).
 
-## External trainer declarations (execution planned)
+## External trainers
 
 Schema 1 also decodes optional top-level `trainer` and `tokenizer` application
-blocks (ADR 0092). Application acquisition, schema-file validation and execution
-are planned; accepting a declaration does not make external training executable.
+blocks (ADR 0092). Single-process training, checkpoint continuation, same-trainer
+external bases and `--evaluate-only` use the native lifecycle records. Tokenizer
+application execution and distributed launch remain planned.
 A trainer declares `source: {repository, commit, path}` and a named `environment`.
 The repository is an HTTPS URL without embedded credentials, query or fragment;
 `commit` is a full lowercase Git object hash and `path` is repository-relative.
@@ -907,4 +908,7 @@ Without a trainer, the nested map is refused and native defaults are unchanged.
 Older strict compose readers refuse the new top-level blocks. External
 `base.merge`, `model join`, origin bases, and native composes consuming external
 bases are refused. External base compatibility requires the same trainer source
-and architecture hash; executing that handoff remains planned.
+and architecture hash. Without a tokenizer application, the opaque architecture
+includes the native `tokenizer` declaration and `vocabulary_size`; WALDO owns
+its tokenization and packing. Static schema validation never launches trainer
+code. See [the trainer protocol](EXTERNAL-TRAINER-PROTOCOL.md).

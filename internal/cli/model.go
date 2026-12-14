@@ -1352,6 +1352,9 @@ func runCompletedComposeNoop(context Context, args []string, stdout, stderr io.W
 	if err != nil {
 		return false, err
 	}
+	if compose.Trainer != nil {
+		return false, nil
+	}
 	if compose.Architecture.HasUnresolvedTokenizerTraining() {
 		return false, nil
 	}
@@ -1452,6 +1455,14 @@ func runModelComposeTrainingWithHandoff(context Context, name, path string, clus
 	if err != nil {
 		return err
 	}
+	if compose.Trainer != nil {
+		if cluster.WorldSize > 1 {
+			return fmt.Errorf("distributed external launch is not implemented yet")
+		}
+		if err := builder.CheckExternalCompose(context.Execution, compose); err != nil {
+			return err
+		}
+	}
 	requestedCompose := compose
 	for _, stage := range compose.Stages {
 		if err := validateDistributedBatchSize("stage "+stage.Name, stage.Parameters.BatchSize, stage.Parameters.GradientAccumulation, cluster.WorldSize); err != nil {
@@ -1480,7 +1491,9 @@ func runModelComposeTrainingWithHandoff(context Context, name, path string, clus
 				return err
 			}
 		} else {
-			compose, skipped = model.SkipCompletedCorpora(compose, inspection)
+			if compose.Trainer == nil {
+				compose, skipped = model.SkipCompletedCorpora(compose, inspection)
+			}
 		}
 		for _, corpus := range skipped {
 			fmt.Fprintf(stderr, "preflight/%s          skipped %s (already completed by this model)\n", corpus.Stage, corpus.Path)
@@ -1502,7 +1515,7 @@ func runModelComposeTrainingWithHandoff(context Context, name, path string, clus
 		}
 	}
 	// A merge-only compose trains nothing, so it needs no training backend.
-	if len(objectives) > 0 {
+	if len(objectives) > 0 && compose.Trainer == nil {
 		if err := builder.CheckBackend(context.Execution, compose.Architecture, objectives); err != nil {
 			return err
 		}

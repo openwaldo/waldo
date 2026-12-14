@@ -40,8 +40,10 @@ type ApplicationSourcePin struct {
 }
 type ApplicationEnvironment = pythonenv.Identity
 type TrainerSchemas struct {
-	ArchitectureSHA256 string `json:"architecture_sha256"`
-	ParametersSHA256   string `json:"parameters_sha256"`
+	ArchitectureDocument string `json:"architecture_document"`
+	ParametersDocument   string `json:"parameters_document"`
+	ArchitectureSHA256   string `json:"architecture_sha256"`
+	ParametersSHA256     string `json:"parameters_sha256"`
 }
 type TokenizerIdentity struct {
 	Source              ApplicationSourcePin    `json:"source"`
@@ -320,6 +322,20 @@ func validateExternalPlan(p Plan) error {
 	if !sha256Pattern.MatchString(p.TrainerSchemas.ArchitectureSHA256) || !sha256Pattern.MatchString(p.TrainerSchemas.ParametersSHA256) {
 		return fmt.Errorf("invalid trainer schema pins")
 	}
+	a, err := application.CompileSchema([]byte(p.TrainerSchemas.ArchitectureDocument), true)
+	if err != nil {
+		return fmt.Errorf("pinned architecture schema: %w", err)
+	}
+	schema, err := application.CompileSchema([]byte(p.TrainerSchemas.ParametersDocument), false)
+	if err != nil {
+		return fmt.Errorf("pinned trainer parameter schema: %w", err)
+	}
+	if a.SHA256() != p.TrainerSchemas.ArchitectureSHA256 || schema.SHA256() != p.TrainerSchemas.ParametersSHA256 {
+		return fmt.Errorf("pinned schema hash mismatch")
+	}
+	if err = a.Validate(p.Architecture.External.Values); err != nil {
+		return fmt.Errorf("external architecture: %w", err)
+	}
 	if p.Output != "safetensors" && p.Output != "huggingface" {
 		return fmt.Errorf("invalid external output profile")
 	}
@@ -373,6 +389,9 @@ func validateExternalPlan(p Plan) error {
 
 		if _, err := training.ResolveExternalParameters(stage.Parameters, true, 0); err != nil {
 			return err
+		}
+		if err := schema.Validate(stage.Parameters.ExternalTrainerParameters); err != nil {
+			return fmt.Errorf("stage %s pinned trainer schema: %w", stage.Name, err)
 		}
 		if stage.Parameters.ExternalTrainerParameters == nil {
 			return fmt.Errorf("external plan requires resolved external_trainer_parameters")
