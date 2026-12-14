@@ -25,7 +25,7 @@ compliance. It records attributable facts and verifies artifact identity.
 
 ## Build
 
-WALDO requires Go 1.25 or newer.
+WALDO requires Go 1.26 or newer.
 
 ```
 git clone https://github.com/openwaldo/waldo.git
