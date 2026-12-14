@@ -132,13 +132,13 @@ func PublishedRunBOMs(inspection Inspection) ([]RunBOM, error) {
 	sort.Strings(keys)
 	var runs []RunBOM
 	for _, key := range keys {
-		var run RunBOM
 		data, err := os.ReadFile(paths[key])
 		if err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(data, &run); err != nil {
-			return nil, fmt.Errorf("run BOM %s: %w", key[:12], err)
+		run, err := decodePinnedRunBOM(data, key)
+		if err != nil {
+			return nil, fmt.Errorf("run BOM %s: %w", key[:min(12, len(key))], err)
 		}
 		runs = append(runs, run)
 	}

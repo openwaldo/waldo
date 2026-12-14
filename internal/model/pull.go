@@ -310,19 +310,13 @@ func (puller Puller) importSource(name, temporary, sourceDirectory string, names
 		}
 		// Run BOMs are pinned by the hash of their canonical JSON, as models pin their runs.
 		path := filepath.Join(sourceDirectory, name)
-		var runBOM RunBOM
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		if json.Unmarshal(data, &runBOM) != nil {
-			return fmt.Errorf("%s is not a run BOM", name)
-		}
-		if digest, err := hashJSON(runBOM); err != nil || digest != match[1] {
-			return fmt.Errorf("%s does not hash to the run BOM it names", name)
-		}
-		if digest, err := hashJSON(runBOM.CorpusBOM); err != nil || digest != runBOM.CorpusBOMSHA256 {
-			return fmt.Errorf("%s does not hash to the corpus BOM it records", name)
+		runBOM, err := decodePinnedRunBOM(data, match[1])
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
 		}
 		records[match[1]] = path
 		corpora = append(corpora, runBOM.CorpusBOMSHA256)

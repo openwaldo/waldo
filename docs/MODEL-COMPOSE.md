@@ -879,3 +879,32 @@ plan is not accepted schema-1 compose syntax.
 See the measured examples in [`composes/`](../composes/), the broader
 [model lifecycle](MODEL-LIFECYCLE.md), and the
 [model export guide](MODEL-EXPORTS.md).
+
+## External trainer declarations (execution planned)
+
+Schema 1 also decodes optional top-level `trainer` and `tokenizer` application
+blocks (ADR 0092). Application acquisition, schema-file validation and execution
+are planned; accepting a declaration does not make external training executable.
+A trainer declares `source: {repository, commit, path}` and a named `environment`.
+The repository is an HTTPS URL without embedded credentials, query or fragment;
+`commit` is a full lowercase Git object hash and `path` is repository-relative.
+A tokenizer declares the same source shape, an opaque `configuration` map, and
+an optional environment name (otherwise it shares the trainer environment).
+A tokenizer application requires a trainer application.
+
+With a trainer, `architecture` is an opaque JSON-compatible object. Each stage
+puts application settings under `parameters.external_trainer_parameters`.
+The map cannot override WALDO's shared fields. Optimizer, schedule, learning
+rate, gradient accumulation, precision, compilation and parallelism settings
+at the outer parameter level are refused with guidance to move them into that
+map. WALDO applies only its shared data/lifecycle checks and defaults: budgets,
+`batch_size` (global sequences per optimizer step), `sequence_length`, ordering,
+seed, held-out selection, `evaluation_seed`, checkpoint/evaluation cadence,
+`artifact_selection`, distribution policy, conversation and corpus filters,
+including slices. There is no `global_batch_sequences` alias.
+
+Without a trainer, the nested map is refused and native defaults are unchanged.
+Older strict compose readers refuse the new top-level blocks. External
+`base.merge`, `model join`, origin bases, and native composes consuming external
+bases are refused. External base compatibility requires the same trainer source
+and architecture hash; executing that handoff remains planned.

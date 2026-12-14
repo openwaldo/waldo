@@ -825,3 +825,36 @@ separate adapter owns native architecture construction, distributed topology,
 training, and distributed checkpoints. The prepared-data boundary, native
 artifact sets, reference B200 host, and acceptance gates are defined in the
 [Foundation, post-training, and sparse-MoE plan](FOUNDATION-MOE-PLAN.md).
+
+## External record compatibility
+
+ADR 0093 extends the native schema-1 record types with the kinds
+`waldo-external-model-plan`, `waldo-external-model`,
+`waldo-external-training-run`, and `openwaldo-external-bom` (native `model` and
+`training-run` subjects). Inspection, lineage and closure readers recognize
+these kinds before decoding opaque architecture or hashing. External execution
+and export/import of application-specific weights remain planned.
+
+The plan pins trainer source, selected environment, optional tokenizer
+identity, architecture and trainer-parameter schema hashes, opaque architecture,
+output profile, corpus BOMs and each stage's resolved
+`parameters.external_trainer_parameters` plus
+`external_trainer_parameters_sha256`. Source pins include repository, commit,
+path, tree and manifest SHA-256. Environment identity contains name, kind,
+lock SHA-256 and interpreter version; host and launch facts are run evidence.
+Schema-file validation is planned with application resolution; current readers
+validate the shape and consistency of these pins, not the application's schema.
+
+Runs retain native corpus, initialization, evaluation and lifecycle fields.
+`execution.external` owns external batch decomposition and launch/environment
+observations. Published launch paths use `$SOURCE`, `$ENV` and `$HOME`; unknown
+environment keys and credentials in launch arguments are refused. Resume keeps
+one immutable run BOM and requires exact parameters and execution evidence,
+without segmented execution BOMs or native token-source corrections.
+
+External completed runs require exactly one terminal
+`artifacts/model.safetensors`; sharded output is unsupported. Model BOMs retain
+native run paths/hashes, parent pins and artifact roles. Old inspection readers
+refuse the external kinds, and old exported-provenance readers cannot reproduce
+the canonical hash after discarding the external fields. Native serialization
+and identities remain unchanged.

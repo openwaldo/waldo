@@ -51,6 +51,9 @@ func (builder Builder) mergeParents(base ComposeBase) ([]mergeParent, error) {
 		if err != nil {
 			return nil, fmt.Errorf("resolve base.merge parent %q: %w", declared.Model, err)
 		}
+		if inspection.Model.Kind == ExternalModelKind {
+			return nil, fmt.Errorf("base.merge does not support external models")
+		}
 		if len(parents) > 0 && inspection.Model.ArchitectureSHA256 != parents[0].inspection.Model.ArchitectureSHA256 {
 			return nil, fmt.Errorf("base.merge parent %q does not have the architecture of %q", declared.Model, parents[0].inspection.Model.Name)
 		}

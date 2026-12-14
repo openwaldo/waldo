@@ -643,6 +643,9 @@ func resumableRun(inspection Inspection, stage Stage, parameters training.Resolv
 
 // sameExecution ignores the interpreter's directory, which earlier runs recorded in Runtime.
 func sameExecution(recorded, current training.Execution) bool {
+	if recorded.External != nil || current.External != nil {
+		return reflect.DeepEqual(recorded, current)
+	}
 	recorded.Runtime, current.Runtime = runtimeWithoutDirectory(recorded.Runtime), runtimeWithoutDirectory(current.Runtime)
 	return reflect.DeepEqual(recorded, current)
 }
@@ -683,6 +686,9 @@ func interruptedTrainingError(err error, progress *training.Progress) bool {
 }
 
 func equivalentResumeParameters(persisted, effective training.ResolvedParameters) bool {
+	if persisted.ExternalTrainerParameters != nil || effective.ExternalTrainerParameters != nil {
+		return reflect.DeepEqual(persisted, effective)
+	}
 	if equivalentTrainingParameters(persisted, effective) {
 		return true
 	}
@@ -1465,6 +1471,20 @@ func (builder Builder) resolveCompose(ctx context.Context, name string, compose 
 		if err != nil {
 			return Compose{}, nil, fmt.Errorf("resolve compose base model %q: %w", compose.Base.Model, err)
 		}
+
+		if compose.Trainer == nil && resolved.Model.Kind == ExternalModelKind {
+			return Compose{}, nil, fmt.Errorf("native compose cannot consume an external base")
+		}
+		if compose.Trainer != nil {
+			if resolved.Model.Kind != ExternalModelKind || resolved.Plan.Trainer == nil || resolved.Plan.Trainer.Source != compose.Trainer.Source {
+				return Compose{}, nil, fmt.Errorf("external base requires the same trainer source")
+			}
+			hash, err := hashJSON(compose.Architecture)
+			if err != nil || hash != resolved.Model.ArchitectureSHA256 {
+				return Compose{}, nil, fmt.Errorf("external base requires the same architecture hash")
+			}
+			return Compose{}, nil, fmt.Errorf("external base execution is not implemented yet")
+		}
 		base = resolved
 	} else if acquire {
 		originRoot := filepath.Join(builder.Root, ".origins")
@@ -1575,6 +1595,9 @@ func (builder Builder) Compose(ctx context.Context, name string, compose Compose
 	compose, base, err = builder.resolveCompose(ctx, name, compose, true)
 	if err != nil {
 		return Inspection{}, err
+	}
+	if compose.Trainer != nil {
+		return Inspection{}, fmt.Errorf("external trainer execution is not implemented yet")
 	}
 	if err := ValidateName(name); err != nil {
 		return Inspection{}, err
