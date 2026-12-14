@@ -14,7 +14,10 @@ require validation and export without WALDO's built-in tensor converters.
 - Extend the native schema-1 plan, run and model records. Preserve native
   `corpus_bom_sha256`/`corpus_bom`, `initialization`, `parent`, and
   `run_bom`/`bom_sha256` meanings. These records also own the trainer-specific
-  facts needed to validate external models and follow their provenance.
+  facts needed to validate external models and follow their provenance. Plans
+  and run BOMs retain the resolved `parameters.external_trainer_parameters` map
+  and its identity pin; inspection validates it using the pinned trainer schema,
+  independently of built-in optimizer validation.
 - External plan, model and run kinds are `waldo-external-model-plan`,
   `waldo-external-model` and `waldo-external-training-run`; model and run BOMs
   use `openwaldo-external-bom` with their native subjects. Readers dispatch
