@@ -834,7 +834,7 @@ ADR 0093 extends the native schema-1 record types with the kinds
 `training-run` subjects). Inspection, lineage and closure readers recognize
 these kinds before decoding opaque architecture or hashing. Single-process external training, continuation, step-zero evaluation and
 same-trainer base initialization use these records. External export/import
-and distributed execution remain planned.
+preserves these records and opaque weights; distributed execution remains planned.
 
 The plan pins trainer source, selected environment, optional tokenizer
 identity, architecture and trainer-parameter schema hashes, opaque architecture,

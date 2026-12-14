@@ -98,6 +98,12 @@ func ExportMLX(ctx context.Context, inspection model.Inspection, destination str
 
 func exportLlamaPackage(ctx context.Context, inspection model.Inspection, destination string, options Options, format string) (string, error) {
 	_ = ctx
+	if inspection.Model.Kind == model.ExternalModelKind {
+		if format != "huggingface" {
+			return "", fmt.Errorf("%s export does not support external models", format)
+		}
+		return exportExternalPackage(inspection, destination, options)
+	}
 	record := inspection.Model
 	record.Interaction = inspection.EffectiveInteraction()
 	if err := validateStandardLlamaArchitecture(record.Architecture, format); err != nil {

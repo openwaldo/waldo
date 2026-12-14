@@ -542,3 +542,31 @@ The architectural rationale is recorded in
 are documented in [the model lifecycle guide](MODEL-LIFECYCLE.md), and the
 regulatory mapping is documented in
 [the EU GPAI disclosure guide](EU-GPAI-DISCLOSURE.md).
+
+## External trainer models
+
+External models support `waldo` export for either trainer output profile.
+`huggingface` export requires the manifest's `output: huggingface`, including
+`config.json`, `tokenizer.json` and the verified `model.safetensors`. These
+files are copied without conversion or generated Python bindings. Published
+JSON rejects `auto_map`, `_attn_implementation_internal` and
+`trust_remote_code`, including nested hooks. The trainer promises a built-in
+Transformers architecture and tokenizer that load without remote code.
+`mlx`, `gguf` and `ollama` refuse external models.
+
+Both formats copy only verified Safetensors weights, JSON assets and WALDO
+metadata. Private checkpoints, trainer HOME, caches and unreported files never
+ship. Run records preserve checkpoint evidence, but the private recovery bytes
+are absent, so a transferred interrupted run cannot resume from those files.
+Native trainer exports retain their existing archival behavior.
+
+External Hugging Face releases use the normal model-release BOM, disclosure,
+attribution, signing, lineage, provenance and training-closure helpers. They
+also retain PLAN.json, MODEL.json, MODEL-BOM.json and native run metadata.
+Current artifacts sit at the Hugging Face root; older public artifacts retain
+their managed paths. Import restores the current artifacts to the paths pinned
+in MODEL-BOM.json, verifies the closure against lineage and preserves the full
+plan and run identity without Llama normalization. The requested import name
+is a local directory alias; the immutable model name remains unchanged.
+Local native packages can likewise be imported for inspection. Import does
+not enable an external compose's `base.source`, which remains unsupported.

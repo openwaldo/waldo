@@ -1,7 +1,7 @@
 # ADR 0093: Keep external training in native lifecycle records
 
 Status: accepted
-- Implementation: records and single-process verification; external exports planned.
+- Implementation: records, single-process verification, and external export/import.
 
 ## Context
 
@@ -40,6 +40,12 @@ require validation and export without WALDO's built-in tensor converters.
   verified files without tensor conversion, and writes the native schema-1
   model-release envelope, LINEAGE.json, provenance-*.json and TRAINING-CLOSURE.json.
   Attribution, EU-BOM and signing retain native semantics.
+- External packages retain the immutable PLAN.json, MODEL.json and full native
+  run records for inspection on import. Hugging Face places current public
+  artifacts at the root; MODEL-BOM.json retains their managed paths so import
+  restores them without tensor normalization or changing plan identity. Other
+  historical public artifacts retain their paths; recovery files are omitted.
+  A local import name is a directory alias, not a new immutable model name.
 - Reject auto_map, _attn_implementation_internal and remote-code hooks in
   configuration/tokenizer JSON; loading must not require trust_remote_code.
   mlx, gguf and ollama exports refuse external models before conversion.

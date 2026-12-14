@@ -26,7 +26,7 @@ import (
 
 // Seed a genuine pinned source cache, then use the production resolver and
 // environment installer. The fixture needs no network or third-party wheels.
-func externalCLIFixture(t *testing.T) (string, string) {
+func externalCLIFixture(t *testing.T, output ...string) (string, string) {
 	t.Helper()
 	python := testpython.Require(t)
 	t.Setenv("WALDO_APPLICATION_PYTHON", python.Path)
@@ -58,6 +58,10 @@ schemas: {architecture: architecture.json, parameters: parameters.json}
 environments:
   cpu: {kind: python-lock, lock: pylock.toml, python: %q}
 `, python.Version)
+	if len(output) > 0 && output[0] == "huggingface" {
+		manifest = strings.Replace(manifest, "output: safetensors", "output: huggingface", 1)
+		code = []byte(strings.ReplaceAll(string(code), "artifacts=[artifact], artifact_profile='safetensors'", "artifacts=[artifact, save(begin['paths']['artifacts'], 'config.json', b'{\"model_type\":\"qwen3\"}', 'configuration', 'json'), save(begin['paths']['artifacts'], 'tokenizer.json', b'{}', 'tokenizer', 'json'), save(begin['paths']['artifacts'], 'tokenizer_config.json', b'{\"tokenizer_class\":\"PreTrainedTokenizerFast\"}', 'tokenizer', 'json')], artifact_profile='huggingface'"))
+	}
 	files := map[string][]byte{"app.py": code, "waldo-trainer.yaml": []byte(manifest), "architecture.json": []byte(`{"type":"object"}`), "parameters.json": []byte(`{"type":"object","properties":{"rate":{"type":"number"}},"additionalProperties":false}`), "pylock.toml": []byte("lock-version = \"1.0\"\ncreated-by = \"waldo-test\"\npackages = []\n")}
 	repoPath := filepath.Join(root, "repo")
 	repo, err := git.PlainInit(repoPath, false)
@@ -112,7 +116,7 @@ environments:
 	if err = os.WriteFile(source, data.Bytes(), 0644); err != nil {
 		t.Fatal(err)
 	}
-	writeCLIFile(t, filepath.Join(index, "books", "books.json"), fmt.Sprintf(`{"kind":"manifest","schema":1,"name":"books","title":"Books","description":"Fixture.","license":"CC0-1.0","sources":[{"name":"fixture","source":"Fixture","url":"https://example.test","sha256":%q}],"converted_by":{"tool":"test","version":"1","profile":"text","recipe":"test/v1","tokenizer":"byte"},"shards":[{"url":%q,"sha256":%q,"sources":["fixture"],"docs":2,"tokens":256,"bytes":%d}]}`, strings.Repeat("a", 64), source, application.Digest(data.Bytes()), data.Len()))
+	writeCLIFile(t, filepath.Join(index, "books", "books.json"), fmt.Sprintf(`{"kind":"manifest","schema":1,"name":"books","title":"Books","description":"Fixture.","license":"CC0-1.0","sources":[{"name":"fixture","source":"Fixture","url":"https://example.test","category":"public-dataset","license_evidence":{"declaration":"CC0-1.0"},"sha256":%q}],"converted_by":{"tool":"test","version":"1","profile":"text","recipe":"test/v1","tokenizer":"byte"},"shards":[{"url":%q,"sha256":%q,"sources":["fixture"],"docs":2,"tokens":256,"bytes":%d}]}`, strings.Repeat("a", 64), source, application.Digest(data.Bytes()), data.Len()))
 	t.Setenv("WALDO_CONFIG", filepath.Join(root, "config.json"))
 	if err = config.Save(config.Config{Index: index, Model: config.Model{Root: models, Backend: "fake"}, Lookaside: config.Lookaside{Scratch: filepath.Join(root, "scratch"), Cache: filepath.Join(root, "cache"), RetainCompleted: true}}); err != nil {
 		t.Fatal(err)

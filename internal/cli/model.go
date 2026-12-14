@@ -1706,6 +1706,17 @@ func runModelExport(context Context, args []string, stdout, stderr io.Writer) er
 	if err != nil {
 		return err
 	}
+	if inspection.Model.Kind == model.ExternalModelKind {
+		switch parsed.Format {
+		case "waldo":
+		case "huggingface":
+			if inspection.Plan.Output != "huggingface" {
+				return fmt.Errorf("huggingface export requires external trainer output: huggingface; use --format waldo for output: safetensors")
+			}
+		default:
+			return fmt.Errorf("%s export does not support external models", parsed.Format)
+		}
+	}
 	if configuration.Disclosure.Provider == "" {
 		return fmt.Errorf("model export requires provider information; run waldo config set disclosure.provider <provider.json>")
 	}

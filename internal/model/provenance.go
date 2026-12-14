@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 
@@ -251,6 +252,28 @@ func releaseTrained(inspection Inspection) bool {
 // CheckHistory is whether the training closure a model's origin recorded agrees with its lineage;
 // the recorded file is a summary for people, never what decides.
 func CheckHistory(inspection Inspection) error {
+	if inspection.Model.Kind == ExternalModelKind {
+		data, err := os.ReadFile(filepath.Join(inspection.Path, ClosureFile))
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var recorded TrainingClosure
+		if err := json.Unmarshal(data, &recorded); err != nil {
+			return err
+		}
+		expected, err := ModelClosure(inspection)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(recorded, expected) {
+			return fmt.Errorf("%s disagrees with external lineage", ClosureFile)
+		}
+		return nil
+	}
+
 	if inspection.Origin == nil {
 		return nil
 	}

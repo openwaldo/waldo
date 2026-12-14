@@ -135,6 +135,47 @@ func (puller Puller) Pull(ctx context.Context, name, source string) (Inspection,
 	if err != nil {
 		return Inspection{}, err
 	}
+	for _, sibling := range metadata.Siblings {
+		if sibling.Name != "MODEL.json" {
+			continue
+		}
+		baseURL := endpoint + "/" + repository + "/resolve/" + metadata.SHA + "/"
+		var header struct {
+			Kind string `json:"kind"`
+		}
+		if err := getJSON(ctx, client, baseURL+"MODEL.json", token, &header); err != nil || header.Kind != ExternalModelKind {
+			break
+		}
+		sourceDirectory := filepath.Join(temporary, ".external")
+		if err := os.MkdirAll(sourceDirectory, 0755); err != nil {
+			return Inspection{}, err
+		}
+		if _, _, err := downloadFile(ctx, client, baseURL+"BOM.json", token, filepath.Join(sourceDirectory, "BOM.json"), 0); err != nil {
+			return Inspection{}, err
+		}
+		var release externalRelease
+		if err := readJSON(filepath.Join(sourceDirectory, "BOM.json"), &release); err != nil {
+			return Inspection{}, err
+		}
+		if release.Kind != "openwaldo-bom" || release.Schema != 1 || release.Subject != "model-release" || release.Format != "huggingface" {
+			return Inspection{}, fmt.Errorf("unsupported external release")
+		}
+		seen := map[string]bool{}
+		for _, a := range release.Artifacts {
+			if !safeExternalPath(a.Path) || seen[a.Path] || a.Path == "BOM.json" {
+				return Inspection{}, fmt.Errorf("invalid external release inventory")
+			}
+			seen[a.Path] = true
+			target := filepath.Join(sourceDirectory, filepath.FromSlash(a.Path))
+			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+				return Inspection{}, err
+			}
+			if _, _, err := downloadFile(ctx, client, baseURL+escapePath(a.Path), token, target, a.Bytes); err != nil {
+				return Inspection{}, err
+			}
+		}
+		return puller.importExternalDirectory(name, sourceDirectory)
+	}
 	names, err := selectModelFiles(metadata)
 	if err != nil {
 		return Inspection{}, err
@@ -192,6 +233,9 @@ func (puller Puller) PullDirectory(name, directory string, source OriginSource) 
 	}
 	if _, err := os.Stat(filepath.Join(puller.Root, name)); err == nil {
 		return Inspection{}, fmt.Errorf("model %q already exists", name)
+	}
+	if isExternalPackage(directory) {
+		return puller.importExternalDirectory(name, directory)
 	}
 	entries, err := os.ReadDir(directory)
 	if err != nil {
