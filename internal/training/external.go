@@ -92,6 +92,8 @@ func ResolveExternalParameters(p Parameters, planning bool, derivedSteps int64) 
 // ExternalExecution is run evidence; none of these host or launch facts are
 // included in portable plan identity. A resume requires exact equality.
 type ExternalExecution struct {
+	Frameworks   map[string]string                      `json:"frameworks,omitempty"`
+	Devices      []ExternalDevice                       `json:"devices,omitempty"`
 	Profile      string                                 `json:"profile"`
 	Launcher     string                                 `json:"launcher"`
 	Determinism  string                                 `json:"determinism"`
@@ -101,6 +103,12 @@ type ExternalExecution struct {
 	Environments map[string]ExternalEnvironmentEvidence `json:"environments,omitempty"`
 	Launches     []ExternalLaunch                       `json:"launches,omitempty"`
 }
+type ExternalDevice struct {
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	MemoryBytes uint64 `json:"memory_bytes"`
+}
+
 type ExternalBatch struct {
 	MicroBatchSequences int64 `json:"micro_batch_sequences"`
 	AccumulationSteps   int64 `json:"accumulation_steps"`
@@ -155,6 +163,22 @@ func (e ExternalExecution) Validate(worldSize int, batchSize int64) error {
 			case "PATH":
 				if value != "$ENV/bin" {
 					return fmt.Errorf("external launch PATH must be logical")
+				}
+			case "WALDO_PROTOCOL":
+				if value != "1" {
+					return fmt.Errorf("invalid external protocol environment")
+				}
+			case "LANG", "LC_ALL":
+				if value != "C.UTF-8" {
+					return fmt.Errorf("invalid external locale environment")
+				}
+			case "CUDA_VISIBLE_DEVICES":
+				if !regexp.MustCompile(`^[A-Za-z0-9,._-]*$`).MatchString(value) {
+					return fmt.Errorf("invalid CUDA device selection")
+				}
+			case "CUBLAS_WORKSPACE_CONFIG":
+				if value != ":4096:8" && value != ":16:8" {
+					return fmt.Errorf("invalid CUBLAS configuration")
 				}
 			case "PYTHONNOUSERSITE", "PYTHONDONTWRITEBYTECODE":
 				if value != "1" {
