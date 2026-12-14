@@ -16,7 +16,11 @@ if [ "${WALDO_E2E_MULTINODE:-0}" != "1" ]; then
 fi
 
 titan_python=""
-for candidate in "$(command -v python3 2>/dev/null || true)" "$(command -v python 2>/dev/null || true)"; do
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
+. "$repo_root/testing/interpreter.sh"
+candidate=$(waldo_test_python) || candidate=""
+for candidate in "$candidate"; do
   [ -n "$candidate" ] && [ -x "$candidate" ] || continue
   if "$candidate" -c 'import torch,torchtitan; from torchtitan.distributed import ParallelDims; assert torch.cuda.is_available() and torch.cuda.device_count() >= 2' >/dev/null 2>&1; then
     titan_python=$candidate
@@ -28,8 +32,6 @@ if [ -z "$titan_python" ]; then
   exit 0
 fi
 
-script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
 temporary_base=${TMPDIR:-/tmp}
 work=$(mktemp -d "$temporary_base/waldo-torchtitan-mn-e2e.XXXXXX")
 

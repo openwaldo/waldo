@@ -13,7 +13,11 @@ if [ "$(uname -s)" != "Linux" ]; then
 fi
 
 torch_python=""
-for candidate in "$(command -v python3 2>/dev/null || true)" "$(command -v python 2>/dev/null || true)"; do
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
+. "$repo_root/testing/interpreter.sh"
+candidate=$(waldo_test_python) || candidate=""
+for candidate in "$candidate"; do
   [ -n "$candidate" ] && [ -x "$candidate" ] || continue
   if "$candidate" -c 'import torch; assert torch.cuda.is_available(); assert torch.tensor([1.0], device="cuda").sum().item() == 1.0' >/dev/null 2>&1; then
     torch_python=$candidate
@@ -26,8 +30,6 @@ if [ -z "$torch_python" ]; then
   exit 0
 fi
 
-script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
 temporary_base=${TMPDIR:-/tmp}
 work=$(mktemp -d "$temporary_base/waldo-pytorch-memorization.XXXXXX")
 

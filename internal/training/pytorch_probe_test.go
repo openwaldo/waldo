@@ -8,10 +8,11 @@ package training
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/openwaldo/waldo/internal/testpython"
 )
 
 // fakeTorch implements only what pyTorchProbeProgram touches. FAKE_TORCH_NUMPY=missing makes
@@ -60,10 +61,8 @@ def sum(value):
 `
 
 func TestProbePyTorchChecksTheCheckpointNumpyCall(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 is not available")
-	}
+	interpreter := testpython.Require(t)
+	python := interpreter.Path
 	modules := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(modules, "torch"), 0o755); err != nil {
 		t.Fatal(err)

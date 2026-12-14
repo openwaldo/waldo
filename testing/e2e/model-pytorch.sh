@@ -13,7 +13,11 @@ if [ "$(uname -s)" != "Linux" ]; then
 fi
 
 torch_python=""
-for candidate in "$(command -v python3 2>/dev/null || true)" "$(command -v python 2>/dev/null || true)"; do
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
+. "$repo_root/testing/interpreter.sh"
+candidate=$(waldo_test_python) || candidate=""
+for candidate in "$candidate"; do
   [ -n "$candidate" ] && [ -x "$candidate" ] || continue
   if "$candidate" -c 'import torch; value=torch.tensor([1.0],device="cuda" if torch.cuda.is_available() else "cpu"); assert value.sum().item() == 1.0' >/dev/null 2>&1; then
     torch_python=$candidate
@@ -26,8 +30,6 @@ if [ -z "$torch_python" ]; then
   exit 0
 fi
 
-script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
 revision=$(awk '{ for (field = 1; field <= NF; field++) if ($field == "PyTorchRevision" && $(field + 1) == "=") { value = $(field + 2); gsub(/^"|"$/, "", value); print value; exit } }' "$repo_root/internal/training/pytorch.go")
 [ -n "$revision" ] || { echo "could not read PyTorchRevision from internal/training/pytorch.go" >&2; exit 1; }
 temporary_base=${TMPDIR:-/tmp}

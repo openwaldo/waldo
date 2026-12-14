@@ -22,13 +22,15 @@ if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
   echo "testing: model join skipped (requires Apple Silicon)"
   exit 0
 fi
-if ! python3 -c 'import mlx.core as mx; mx.eval(mx.array([1]))' >/dev/null 2>&1; then
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
+. "$repo_root/testing/interpreter.sh"
+python=$(waldo_test_python) || exit 0
+if ! "$python" -c 'import mlx.core as mx; mx.eval(mx.array([1]))' >/dev/null 2>&1; then
   echo "testing: model join skipped (no Metal-capable MLX Python runtime on PATH; try uv run --with mlx)"
   exit 0
 fi
 
-script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
 waldo="$repo_root/waldo"
 run=join-e2e
 work=${TMPDIR:-/tmp}/waldo-model-join-e2e
@@ -178,7 +180,7 @@ if command in ("lazy-u2", "cheat-close"):
 PYTHON
 
 rounds() {
-  python3 "$work/rounds.py" "$work/runs.git" "$run" "$@"
+  "$python" "$work/rounds.py" "$work/runs.git" "$run" "$@"
 }
 
 # The cheaters write their records by hand and sign them with their own keys, so only
@@ -214,7 +216,7 @@ done
 # outvoting carol's merge that took it; later rounds merged every unit. Each merge pins
 # its BOM.json and records its evidence.
 for round in $(seq 1 "$last"); do
-  rounds merge "$round" | python3 -c '
+  rounds merge "$round" | "$python" -c '
 import hashlib, json, subprocess, sys
 decided, round_number = json.load(sys.stdin), int(sys.argv[1])
 merge = decided["merge"]

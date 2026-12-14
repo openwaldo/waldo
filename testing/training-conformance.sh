@@ -6,12 +6,14 @@
 
 set -eu
 
-script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd)
 required=${WALDO_CONFORMANCE_REQUIRED:-1}
 
 torch_python=""
-for candidate in "${WALDO_PYTHON:-}" "$(command -v python3 2>/dev/null || true)" "$(command -v python 2>/dev/null || true)"; do
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd)
+. "$repo_root/testing/interpreter.sh"
+candidate=$(waldo_test_python) || candidate=""
+for candidate in "$candidate"; do
   [ -n "$candidate" ] && [ -x "$candidate" ] || continue
   if "$candidate" -c 'import torch; assert hasattr(torch.nn.functional, "scaled_dot_product_attention")' >/dev/null 2>&1; then
     torch_python=$candidate

@@ -23,6 +23,33 @@ For an explicitly CPU-only suite, use `WALDO_TEST_CPU_ONLY=1 ./testing/all.sh`.
 This hides CUDA devices from the conformance test and skips accelerator lifecycle
 scripts, including MLX. Skipped hardware coverage is not a hardware qualification.
 
+## Python interpreter selection
+
+All Python-dependent Go fixtures and shell test entry points use
+`internal/testpython`: Python 3.11 or newer with pip, venv and ensurepip.
+`WALDO_APPLICATION_PYTHON` selects one explicit interpreter; an unsuitable
+override reports a skip without falling back. Shell harnesses also accept the
+existing `WALDO_PYTHON` override when `WALDO_APPLICATION_PYTHON` is unset.
+Discovery reports the actual interpreter path and version. Python-dependent
+checks skip clearly when no candidate qualifies; required hardware/conformance
+harnesses still fail when their runtime is required but unavailable.
+The fixed-batch and precision/resume harnesses preserve the actual Python
+version in their fixture and result evidence.
+
+A Python 3.9-only host can run the Go, vet, documentation and fake lifecycle
+checks; Python fixture and worker coverage is explicitly skipped. This is
+portability evidence, not a pass for skipped Python or accelerator checks.
+
+Reproduce the old-interpreter check on Linux with Docker:
+
+```bash
+docker build -t waldo-python39 -f testing/containers/python39.Dockerfile .
+docker run --rm -u "$(id -u):$(id -g)" \
+  -v /etc/passwd:/etc/passwd:ro -v /etc/group:/etc/group:ro \
+  -e HOME=/tmp -v "$PWD":/src -w /src waldo-python39 \
+  sh -ec 'git config --global --add safe.directory /src; python3 --version; ./testing/all.sh'
+```
+
 ## Fixed-global-batch FP32 qualification
 
 `testing/training-fixed-batch.sh` exercises the production PyTorch worker's
