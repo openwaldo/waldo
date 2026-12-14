@@ -7,12 +7,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"path"
 	"reflect"
 	"regexp"
 	"strings"
 
+	"github.com/openwaldo/waldo/internal/model/application"
+	"github.com/openwaldo/waldo/internal/model/pythonenv"
 	"github.com/openwaldo/waldo/internal/training"
 	"gopkg.in/yaml.v3"
 )
@@ -22,11 +23,7 @@ const ExternalModelKind = "waldo-external-model"
 const ExternalRunKind = "waldo-external-training-run"
 const ExternalBOMKind = "openwaldo-external-bom"
 
-type ApplicationSource struct {
-	Repository string `json:"repository" yaml:"repository"`
-	Commit     string `json:"commit" yaml:"commit"`
-	Path       string `json:"path" yaml:"path"`
-}
+type ApplicationSource = application.Source
 type TrainerApplication struct {
 	Source      ApplicationSource `json:"source" yaml:"source"`
 	Environment string            `json:"environment" yaml:"environment"`
@@ -41,12 +38,7 @@ type ApplicationSourcePin struct {
 	Tree           string            `json:"tree"`
 	ManifestSHA256 string            `json:"manifest_sha256"`
 }
-type ApplicationEnvironment struct {
-	Name               string `json:"name"`
-	Kind               string `json:"kind"`
-	LockSHA256         string `json:"lock_sha256"`
-	InterpreterVersion string `json:"interpreter_version"`
-}
+type ApplicationEnvironment = pythonenv.Identity
 type TrainerSchemas struct {
 	ArchitectureSHA256 string `json:"architecture_sha256"`
 	ParametersSHA256   string `json:"parameters_sha256"`
@@ -264,31 +256,12 @@ func (p *ModelRecord) UnmarshalJSON(data []byte) error {
 var gitObjectHash = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-func (s ApplicationSource) Validate() error {
-	u, err := url.Parse(s.Repository)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("application repository must be an HTTPS URL without credentials, query or fragment")
-	}
-	if !gitObjectHash.MatchString(s.Commit) {
-		return fmt.Errorf("application commit must be a full lowercase git commit hash")
-	}
-	if s.Path == "" || path.IsAbs(s.Path) || path.Clean(s.Path) != s.Path || s.Path == ".." || strings.HasPrefix(s.Path, "../") || strings.ContainsAny(s.Path, "\\:\x00") {
-		return fmt.Errorf("application path must be rooted in its repository")
-	}
-	return nil
-}
 func (s ApplicationSourcePin) Validate() error {
 	if err := s.Source.Validate(); err != nil {
 		return err
 	}
 	if !gitObjectHash.MatchString(s.Tree) || !sha256Pattern.MatchString(s.ManifestSHA256) {
 		return fmt.Errorf("invalid application tree or manifest pin")
-	}
-	return nil
-}
-func (e ApplicationEnvironment) Validate() error {
-	if !validName.MatchString(e.Name) || e.Kind != "python-lock" || !sha256Pattern.MatchString(e.LockSHA256) || !regexp.MustCompile(`^3\.[0-9]+\.[0-9]+$`).MatchString(e.InterpreterVersion) {
-		return fmt.Errorf("invalid portable application environment")
 	}
 	return nil
 }

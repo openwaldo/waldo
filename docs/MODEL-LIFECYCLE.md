@@ -858,3 +858,35 @@ native run paths/hashes, parent pins and artifact roles. Old inspection readers
 refuse the external kinds, and old exported-provenance readers cannot reproduce
 the canonical hash after discarding the external fields. Native serialization
 and identities remain unchanged.
+
+### Pinned application source and environment primitives
+
+`internal/model/application` resolves HTTPS repositories at full lowercase
+40-hex commits, verifies the Git objects and read-only checkout on every reuse,
+and records the selected subtree and exact manifest hash. Credentials, queries
+and fragments are rejected before acquisition and record validation. Schema-1
+records can represent 64-hex Git pins, but acquisition currently refuses
+SHA-256 Git repositories explicitly. Symlinks and submodules are unsupported.
+
+Manifests declare `resolve`, `train`, `evaluate` (trainers) or `serve`
+(tokenizers), with no `probe`. `schemas.architecture` and `schemas.parameters`
+name trainer schema files; tokenizers use `schemas.configuration`. Paths must
+be rooted regular files. Trainer `output` defaults to `safetensors` and also
+accepts `huggingface`. Static schema interpretation and lifecycle execution
+remain planned; source acquisition does not execute application code.
+
+`internal/model/pythonenv` installs selected PEP 751 `pylock.toml` (or
+`pylock.<name>.toml`) environments from hash-pinned HTTPS wheels only, using
+an explicitly trusted Python 3.11+ interpreter with pip 22.3+. It verifies the
+exact interpreter version, platform selection, installed RECORDs and complete
+file inventory without importing application packages. No source builds,
+editable installs or inherited system packages are accepted.
+
+Reuse rejects foreign-owned or group/world-writable entries and unverified
+`.pyc` files. A receipt digest in the cache's separate, owner-controlled
+`.receipts` directory anchors the installation inventory; rewriting an entry's
+receipt cannot attest modified bytes. A lock serializes publication. An
+interrupted publication fails closed and requires explicit removal of the
+orphan receipt before rebuilding. Run applications with bytecode writes
+disabled; existing bytecode is rejected, not repaired. These checks detect
+corruption and faulty trainers, not malicious code running as the operator.
