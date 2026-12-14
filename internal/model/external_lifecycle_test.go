@@ -5,9 +5,12 @@ package model
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"github.com/openwaldo/waldo/internal/model/application"
 	"github.com/openwaldo/waldo/internal/model/pythonenv"
 	"github.com/openwaldo/waldo/internal/testpython"
+	"github.com/openwaldo/waldo/internal/tokenizer"
 	"github.com/openwaldo/waldo/internal/training"
 	"os"
 	"path/filepath"
@@ -100,7 +103,16 @@ func TestExternalLifecycleAndBase(t *testing.T) {
 
 func TestExternalLifecycleResume(t *testing.T) {
 	b, c, p := externalLifecycleFixture(t)
+	checkExternalResume(t, b, c, p)
+}
+func TestExternalTokenizerResume(t *testing.T) {
+	b, c, p := tokenizerLifecycleFixture(t, false, false)
+	checkExternalResume(t, b, c, p)
+}
+func checkExternalResume(t *testing.T, b Builder, c Compose, p PreparedStage) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	b.Progress = func(progress Progress) {
 		if progress.Training != nil && progress.Training.Kind == "checkpoint" {
 			cancel()
@@ -179,5 +191,119 @@ func TestExternalResumeWithInitialization(t *testing.T) {
 	}
 	if len(resumed.Runs) != 2 || len(resumed.Runs[1].Attempts) != 2 || resumed.Runs[1].Observation.Artifacts[0].SHA256 != control.Runs[1].Observation.Artifacts[0].SHA256 {
 		t.Fatal("initialized resume differs")
+	}
+}
+
+func tokenizerLifecycleFixture(t *testing.T, separate bool, broken bool) (Builder, Compose, PreparedStage) {
+	b, c, p := externalLifecycleFixture(t)
+	resolve := b.External.ResolveSource
+	trainer, err := resolve(context.Background(), "", c.Trainer.Source, "waldo-trainer", "cpu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	code := `import sys,json
+for line in sys.stdin:
+ r=json.loads(line)
+ o={"kind":r["kind"],"protocol":1,"id":r["id"]}
+ if r["kind"]=="serve": o["runtime"]={"python":sys.version.split()[0]}
+ elif r["kind"]=="encode": o["tokens"]=[b+3 for b in r.get("text", "").encode()]
+ else: o["text"]=bytes(t-3 for t in r.get("tokens",[])).decode()
+ print(json.dumps(o),flush=True)
+`
+	if broken {
+		code = strings.Replace(code, `[b+3 for b in r.get("text", "").encode()]`, "[-1]", 1)
+	}
+	for name, raw := range map[string]string{"codec.py": code, "configuration.json": `{"type":"object","additionalProperties":false}`, "pylock.toml": "fixture"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(raw), 0444); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ts := trainer
+	ts.Source.Repository = "https://example.com/tokenizer.git"
+	ts.Directory = dir
+	ts.ManifestSHA256 = strings.Repeat("d", 64)
+	ts.Manifest = application.Manifest{Kind: "waldo-tokenizer", Schema: 1, Protocol: 1, Name: "test", Entrypoint: application.Entrypoint{Module: "codec"}, Commands: application.Commands{Serve: "serve"}, Schemas: application.Schemas{Configuration: "configuration.json"}, Tokenizer: &application.TokenizerFacts{Name: "app-byte", VocabularySize: 259, SpecialTokens: map[string]int{"pad": 0, "bos": 1, "eos": 2}, Deterministic: true}}
+	c.Tokenizer = &TokenizerApplication{Source: ts.Source, Configuration: map[string]any{}}
+	if separate {
+		c.Tokenizer.Environment = "cpu"
+		ts.Manifest.Environments = trainer.Manifest.Environments
+	}
+	b.External.ResolveSource = func(ctx context.Context, cache string, source application.Source, kind, env string) (application.ResolvedSource, error) {
+		if kind == "waldo-tokenizer" {
+			return ts, nil
+		}
+		return resolve(ctx, cache, source, kind, env)
+	}
+	return b, c, p
+}
+func TestExternalTokenizerLifecycle(t *testing.T) {
+	for _, separate := range []bool{false, true} {
+		t.Run(fmt.Sprint(separate), func(t *testing.T) {
+			b, c, p := tokenizerLifecycleFixture(t, separate, false)
+			trained, err := b.Compose(context.Background(), "app", c, []PreparedStage{p})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pin := trained.Plan.Tokenizer
+			if pin == nil || pin.Name != "app-byte" || (pin.Environment != nil) != separate {
+				t.Fatalf("identity: %+v", pin)
+			}
+			if len(trained.RunBOMs[0].Execution.External.Launches) != 3 {
+				t.Fatal("missing tokenizer launch")
+			}
+			if _, err = b.Evaluate(context.Background(), "app", p); err != nil {
+				t.Fatal(err)
+			}
+			old, _ := hashJSON(trained.Plan)
+			pin.Configuration = map[string]any{"changed": true}
+			pin.ConfigurationSHA256, _ = hashJSON(pin.Configuration)
+			next, _ := hashJSON(trained.Plan)
+			if old == next {
+				t.Fatal("configuration absent from identity")
+			}
+		})
+	}
+}
+func TestExternalTokenizerFailure(t *testing.T) {
+	b, c, p := tokenizerLifecycleFixture(t, false, true)
+	if _, err := b.Compose(context.Background(), "bad", c, []PreparedStage{p}); err == nil || !strings.Contains(err.Error(), "token ID") {
+		t.Fatalf("expected codec error, got %v", err)
+	}
+}
+func TestExternalNativeBPETokenizer(t *testing.T) {
+	b, c, p := externalLifecycleFixture(t)
+	artifact, err := tokenizer.TrainByteBPE([]tokenizer.Sample{{ID: "one", Text: "hello hello world"}}, 300, 1024, strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(artifact)
+	var values map[string]any
+	if err := decodeJSON(raw, &values, false); err != nil {
+		t.Fatal(err)
+	}
+	c.Architecture.External.Values["vocabulary_size"] = artifact.VocabularySize
+	c.Architecture.External.Values["tokenizer"] = map[string]any{"name": artifact.Name, "revision": artifact.Revision, "artifact": values}
+	trained, err := b.Compose(context.Background(), "bpe", c, []PreparedStage{p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trained.Plan.Tokenizer != nil {
+		t.Fatal("native tokenizer recorded as app")
+	}
+}
+
+func TestTokenizerStaticValidation(t *testing.T) {
+	b, c, _ := tokenizerLifecycleFixture(t, false, false)
+	b.External.EnsureEnvironment = func(context.Context, application.ResolvedSource, string, string, string) (pythonenv.Result, error) {
+		t.Fatal("static validation executed code")
+		return pythonenv.Result{}, nil
+	}
+	if err := b.CheckExternalCompose(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	c.Tokenizer.Configuration["unknown"] = true
+	if err := b.CheckExternalCompose(context.Background(), c); err == nil {
+		t.Fatal("invalid configuration accepted")
 	}
 }

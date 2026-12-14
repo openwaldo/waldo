@@ -6,8 +6,7 @@ The manifest declares schema/protocol 1, a module or script entrypoint,
 profile and named `python-lock` environments. `schemas.architecture` and
 `schemas.parameters` name self-contained JSON Schema 2020-12 documents.
 WALDO reads them without running application code; remote/file references are
-refused. There is no probe command. Tokenizer application execution and
-distributed launch are planned separately.
+refused. There is no probe command. Tokenizer applications use the codec below; distributed launch remains planned.
 
 Every stdout line is one JSON object with `kind` and `protocol: 1`. Diagnostics
 belong on stderr. Unknown fields, missing required values, extra responses and
@@ -74,3 +73,52 @@ ignore those targets and normalize by actual supervised targets. An entirely
 missing step fails before training. Token-budget streams repeat deterministically.
 Checks detect faulty trainers, not malicious code running as the operator.
 Environment allowlisting and read-only source files do not create a sandbox.
+
+## Optional tokenizer application
+
+A top-level compose `tokenizer` selects a pinned source and `configuration`
+validated against `schemas.configuration`. Its `waldo-tokenizer.yaml` declares:
+
+```yaml
+kind: waldo-tokenizer
+schema: 1
+name: example
+protocol: 1
+entrypoint: {module: codec}
+commands: {serve: serve}
+schemas: {configuration: configuration.json}
+tokenizer:
+  name: example-byte
+  vocabulary_size: 259
+  special_tokens: {pad: 0, bos: 1, eos: 2}
+  deterministic: true
+```
+
+Static vocabulary and special-token facts come from this manifest, never a
+probe. `environments` may be omitted: by default the app uses the verified
+trainer environment. A compose `tokenizer.environment` instead selects a named
+lock from the tokenizer manifest. Both use the same restricted launch policy.
+
+WALDO starts one `serve` process per compose/evaluation session. Each request
+and response is a JSON object with matching `kind`, `protocol: 1` and increasing
+integer `id` (starting at 1). The first request has kind `serve` and
+`configuration`; its response has `runtime`, a nonempty map of runtime component
+names to versions. Subsequent `encode` requests carry `text` and return `tokens`
+(an array, including an empty array for empty input). `decode` requests carry
+`tokens` and return `text`. Omitted text/tokens in requests mean empty values.
+Encoding adds no BOS/EOS or padding: WALDO owns those and conversation masks.
+Counting uses encode, ensuring identical token counts and IDs. An `error` frame
+carries `error_class` and `error`. Unknown fields, invalid IDs, wrong kinds,
+out-of-vocabulary tokens and frames over 16 MiB fail the operation. Errors are
+sticky and propagate through both planning counts and streaming tokenization.
+WALDO terminates and reaps the session process on completion or cancellation.
+
+The plan pins source, configuration, its schema document/hash, static tokenizer
+facts and any separately selected environment. An inherited environment is
+already pinned as the trainer environment. Launch and handshake runtime facts
+enter only the run evidence. Checkpoint identity covers the complete tokenizer
+pin. Without the application block, byte and embedded trained byte-BPE codecs
+continue through the native path. Tests use a tiny stdlib byte codec and verify
+app resume against uninterrupted training; no large tokenizer assets are
+committed. Applications using downloaded assets must pin their SHA-256 values
+in configuration and verify them before completing the handshake.

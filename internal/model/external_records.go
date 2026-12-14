@@ -46,6 +46,7 @@ type TrainerSchemas struct {
 	ParametersSHA256     string `json:"parameters_sha256"`
 }
 type TokenizerIdentity struct {
+	SchemaDocument      string                  `json:"schema_document,omitempty"`
 	Source              ApplicationSourcePin    `json:"source"`
 	Environment         *ApplicationEnvironment `json:"environment,omitempty"`
 	Configuration       map[string]any          `json:"configuration"`
@@ -357,6 +358,25 @@ func validateExternalPlan(p Plan) error {
 		}
 		if hash, err := hashJSON(t.Configuration); err != nil || hash != t.ConfigurationSHA256 || !sha256Pattern.MatchString(t.SchemaSHA256) || t.VocabularySize <= 0 || !t.Deterministic {
 			return fmt.Errorf("invalid tokenizer identity")
+		}
+		if t.SchemaDocument != "" {
+			schema, err := application.CompileSchema([]byte(t.SchemaDocument), false)
+			if err != nil {
+				return err
+			}
+			if schema.SHA256() != t.SchemaSHA256 {
+				return fmt.Errorf("tokenizer schema hash mismatch")
+			}
+			if err = schema.Validate(t.Configuration); err != nil {
+				return err
+			}
+		}
+		special := map[string]int{}
+		for key, id := range t.SpecialTokens {
+			special[key] = int(id)
+		}
+		if err := (application.TokenizerFacts{Name: t.Name, VocabularySize: int(t.VocabularySize), SpecialTokens: special, Deterministic: t.Deterministic}).Validate(); err != nil {
+			return err
 		}
 		for _, id := range t.SpecialTokens {
 			if id < 0 || id >= t.VocabularySize {

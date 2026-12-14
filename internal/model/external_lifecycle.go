@@ -18,6 +18,7 @@ import (
 	"github.com/openwaldo/waldo/internal/model/applaunch"
 	"github.com/openwaldo/waldo/internal/model/application"
 	"github.com/openwaldo/waldo/internal/model/pythonenv"
+	"github.com/openwaldo/waldo/internal/model/tokenizerapp"
 	"github.com/openwaldo/waldo/internal/model/trainerapp"
 	"github.com/openwaldo/waldo/internal/training"
 )
@@ -35,12 +36,14 @@ type ExternalProgress struct {
 	Evaluations []trainerapp.Evaluation          `json:"evaluations"`
 }
 type externalSession struct {
-	source      application.ResolvedSource
-	environment pythonenv.Result
-	client      *trainerapp.Client
-	request     applaunch.Request
-	tokenizer   training.TokenizerSpec
-	codec       training.TokenCodec
+	source            application.ResolvedSource
+	environment       pythonenv.Result
+	client            *trainerapp.Client
+	request           applaunch.Request
+	tokenizer         training.TokenizerSpec
+	codec             training.TokenCodec
+	tokenizerIdentity *TokenizerIdentity
+	tokenizerRequest  *applaunch.Request
 }
 
 func (b Builder) externalSource(ctx context.Context, c Compose) (application.ResolvedSource, error) {
@@ -76,9 +79,6 @@ func (b Builder) externalSource(ctx context.Context, c Compose) (application.Res
 }
 func (b Builder) openExternal(ctx context.Context, c Compose, scratch string) (externalSession, error) {
 	var out externalSession
-	if c.Tokenizer != nil {
-		return out, fmt.Errorf("tokenizer application execution is not implemented yet")
-	}
 	source, err := b.externalSource(ctx, c)
 	if err != nil {
 		return out, err
@@ -116,6 +116,51 @@ func (b Builder) openExternal(ctx context.Context, c Compose, scratch string) (e
 	if err != nil {
 		return out, err
 	}
+	out = externalSession{source: source, environment: environment, client: client, request: request}
+	if c.Tokenizer != nil {
+		ts, e := b.externalTokenizerSource(ctx, c)
+		if e != nil {
+			return out, e
+		}
+		te := environment
+		tr := request
+		tr.Source = ts
+		tr.SharedEnvironment = &source
+		var identityEnvironment *ApplicationEnvironment
+		if c.Tokenizer.Environment != "" {
+			te, e = ensure(ctx, ts, c.Tokenizer.Environment, python, filepath.Join(cache, "environments"))
+			if e != nil {
+				return out, e
+			}
+			tr.SharedEnvironment = nil
+			identityEnvironment = &te.Identity
+		}
+		tr.Environment = te
+		schema, e := ts.LoadSchema(ts.Manifest.Schemas.Configuration, false)
+		if e != nil {
+			return out, e
+		}
+		codec, e := tokenizerapp.Open(ctx, tr, c.Tokenizer.Configuration)
+		if e != nil {
+			return out, e
+		}
+		configHash, e := hashJSON(c.Tokenizer.Configuration)
+		if e != nil {
+			codec.Close()
+			return out, e
+		}
+		f := ts.Manifest.Tokenizer
+		special := map[string]int64{}
+		for k, v := range f.SpecialTokens {
+			special[k] = int64(v)
+		}
+		out.tokenizerIdentity = &TokenizerIdentity{Source: ApplicationSourcePin{Source: ts.Source, Tree: ts.Tree, ManifestSHA256: ts.ManifestSHA256}, Environment: identityEnvironment, Configuration: c.Tokenizer.Configuration, ConfigurationSHA256: configHash, SchemaSHA256: schema.SHA256(), SchemaDocument: string(schema.Document()), Name: f.Name, VocabularySize: int64(f.VocabularySize), SpecialTokens: special, Deterministic: f.Deterministic}
+		revision, _ := hashJSON(out.tokenizerIdentity)
+		out.codec = codec
+		out.tokenizer = codec.Spec(revision)
+		out.tokenizerRequest = &tr
+		return out, nil
+	}
 	raw, err := json.Marshal(c.Architecture)
 	if err != nil {
 		return out, err
@@ -124,7 +169,8 @@ func (b Builder) openExternal(ctx context.Context, c Compose, scratch string) (e
 	if err != nil {
 		return out, fmt.Errorf("external model native tokenizer: %w", err)
 	}
-	return externalSession{source, environment, client, request, spec, codec}, nil
+	out.tokenizer, out.codec = spec, codec
+	return out, nil
 }
 func externalData(p training.ResolvedParameters) training.ExternalDataParameters {
 	return training.ExternalDataParameters{Epochs: p.Epochs, RequestedTokens: p.RequestedTokens, Steps: p.Steps, GlobalBatchSequences: p.BatchSize, SequenceLength: p.SequenceLength, Seed: p.Seed, Order: p.Data, Evaluation: p.Evaluation, CheckpointEvery: p.CheckpointEvery, EvaluateEvery: p.EvaluateEvery, PlannedTokenCapacity: p.PlannedTokenCapacity, ArtifactSelection: p.ArtifactSelection}
@@ -249,13 +295,14 @@ func (b Builder) composeExternal(ctx context.Context, name string, c Compose, pr
 	if err != nil {
 		return Inspection{}, err
 	}
+	defer session.close()
 	archHash, err := hashJSON(c.Architecture)
 	if err != nil {
 		return Inspection{}, err
 	}
 	hashes := session.client.SchemaHashes()
 	pin := ApplicationSourcePin{Source: session.source.Source, Tree: session.source.Tree, ManifestSHA256: session.source.ManifestSHA256}
-	plan := Plan{Kind: ExternalPlanKind, Schema: 1, Name: name, Architecture: c.Architecture, ArchitectureSHA256: archHash, Interaction: c.Interaction, Trainer: &pin, Environment: &session.environment.Identity, TrainerSchemas: &TrainerSchemas{ArchitectureDocument: string(session.client.Schemas().Architecture), ParametersDocument: string(session.client.Schemas().Parameters), ArchitectureSHA256: hashes["architecture"], ParametersSHA256: hashes["parameters"]}, Output: session.source.Manifest.Output, Parent: composeParent(c)}
+	plan := Plan{Kind: ExternalPlanKind, Schema: 1, Name: name, Architecture: c.Architecture, ArchitectureSHA256: archHash, Interaction: c.Interaction, Trainer: &pin, Tokenizer: session.tokenizerIdentity, Environment: &session.environment.Identity, TrainerSchemas: &TrainerSchemas{ArchitectureDocument: string(session.client.Schemas().Architecture), ParametersDocument: string(session.client.Schemas().Parameters), ArchitectureSHA256: hashes["architecture"], ParametersSHA256: hashes["parameters"]}, Output: session.source.Manifest.Output, Parent: composeParent(c)}
 	stages := make([]externalStage, len(prepared))
 	for i, p := range prepared {
 		if !reflect.DeepEqual(p.Stage, c.Stages[i]) {
@@ -368,9 +415,18 @@ func (b Builder) composeExternal(ctx context.Context, name string, c Compose, pr
 }
 func externalExecution(s externalSession, r trainerapp.Resolved) (training.Execution, error) {
 	launches := []training.ExternalLaunch{}
+	requests := []applaunch.Request{}
 	for _, command := range []string{"resolve", "train"} {
-		request := s.request
-		request.Command = command
+		r := s.request
+		r.Command = command
+		requests = append(requests, r)
+	}
+	if s.tokenizerRequest != nil {
+		r := *s.tokenizerRequest
+		r.Command = "serve"
+		requests = append(requests, r)
+	}
+	for _, request := range requests {
 		e, err := applaunch.Prepare(request)
 		if err != nil {
 			return training.Execution{}, err
@@ -378,7 +434,7 @@ func externalExecution(s externalSession, r trainerapp.Resolved) (training.Execu
 		{
 			launch := training.ExternalLaunch{Profile: e.Profile, Launcher: e.Launcher, Directory: "$SOURCE", Environment: map[string]string{"HOME": "$HOME", "PATH": "$ENV/bin"}}
 			for _, arg := range e.Argv {
-				launch.Argv = append(launch.Argv, strings.ReplaceAll(arg, s.environment.Run.CachePath, "$ENV"))
+				launch.Argv = append(launch.Argv, strings.ReplaceAll(arg, request.Environment.Run.CachePath, "$ENV"))
 			}
 			for _, entry := range e.Environment {
 				key, value, ok := strings.Cut(entry, "=")
@@ -393,7 +449,15 @@ func externalExecution(s externalSession, r trainerapp.Resolved) (training.Execu
 	evidence := s.environment.Run.ExternalEnvironmentEvidence
 	evidence.Driver = r.Runtime.Driver
 	evidence.CUDA = r.Runtime.CUDA
-	return training.Execution{Backend: training.Identity{Name: "external", Revision: s.source.ManifestSHA256}, Framework: "external", Runtime: "Python " + s.environment.Identity.InterpreterVersion, Host: training.Host{OS: runtime.GOOS, Architecture: runtime.GOARCH}, Nodes: 1, WorldSize: 1, External: &training.ExternalExecution{Frameworks: r.Runtime.Frameworks, Devices: r.Runtime.Devices, Launches: launches, Profile: "single-process", Launcher: "python", Determinism: "required", Batch: training.ExternalBatch{MicroBatchSequences: r.Batch.MicroBatchSequences, AccumulationSteps: r.Batch.AccumulationSteps}, Environments: map[string]training.ExternalEnvironmentEvidence{"trainer": evidence}}}, nil
+	var tokenizerRuntime map[string]string
+	if codec, ok := s.codec.(*tokenizerapp.Codec); ok {
+		tokenizerRuntime = codec.Runtime
+	}
+	environments := map[string]training.ExternalEnvironmentEvidence{"trainer": evidence}
+	if s.tokenizerRequest != nil {
+		environments["tokenizer"] = s.tokenizerRequest.Environment.Run.ExternalEnvironmentEvidence
+	}
+	return training.Execution{Backend: training.Identity{Name: "external", Revision: s.source.ManifestSHA256}, Framework: "external", Runtime: "Python " + s.environment.Identity.InterpreterVersion, Host: training.Host{OS: runtime.GOOS, Architecture: runtime.GOARCH}, Nodes: 1, WorldSize: 1, External: &training.ExternalExecution{Frameworks: r.Runtime.Frameworks, Devices: r.Runtime.Devices, Launches: launches, Profile: "single-process", Launcher: "python", Determinism: "required", Batch: training.ExternalBatch{MicroBatchSequences: r.Batch.MicroBatchSequences, AccumulationSteps: r.Batch.AccumulationSteps}, Environments: environments, TokenizerRuntime: tokenizerRuntime}}, nil
 }
 func (b Builder) runExternal(ctx context.Context, inspection Inspection, c Compose, p externalStage, s externalSession) error {
 	stage := p.prepared.Stage
@@ -477,6 +541,9 @@ func (b Builder) runExternal(ctx context.Context, inspection Inspection, c Compo
 		}
 	}
 	trainerHash, _ := hashJSON(inspection.Plan.Trainer)
+	if s.tokenizerRequest != nil {
+		begin.ExecutionConfig.TokenizerEnvironment = s.tokenizerRequest.Environment.Run.ExternalEnvironmentEvidence
+	}
 	tokenHash, _ := hashJSON(s.tokenizer)
 	environmentHash, _ := hashJSON(s.environment.Identity)
 	begin.CheckpointIdentity = trainerapp.CheckpointIdentity{RunBOMSHA256: run.BOMSHA256, TrainerSHA256: trainerHash, TokenizerSHA256: tokenHash, EnvironmentSHA256: environmentHash}
@@ -567,6 +634,9 @@ func (b Builder) runExternal(ctx context.Context, inspection Inspection, c Compo
 // CheckExternalCompose validates every stage against static pinned schemas.
 func (b Builder) CheckExternalCompose(ctx context.Context, c Compose) error {
 	_, err := b.externalSource(ctx, c)
+	if err == nil && c.Tokenizer != nil {
+		_, err = b.externalTokenizerSource(ctx, c)
+	}
 	return err
 }
 func (b Builder) evaluateExternal(ctx context.Context, inspection Inspection, prepared PreparedStage) (Evaluation, error) {
@@ -584,6 +654,10 @@ func (b Builder) evaluateExternal(ctx context.Context, inspection Inspection, pr
 	session, err := b.openExternal(ctx, c, scratch)
 	if err != nil {
 		return Evaluation{}, err
+	}
+	defer session.close()
+	if !reflect.DeepEqual(session.tokenizerIdentity, inspection.Plan.Tokenizer) {
+		return Evaluation{}, fmt.Errorf("evaluation tokenizer identity changed")
 	}
 	if session.source.Source != inspection.Plan.Trainer.Source || session.source.Tree != inspection.Plan.Trainer.Tree || session.source.ManifestSHA256 != inspection.Plan.Trainer.ManifestSHA256 || session.environment.Identity != *inspection.Plan.Environment {
 		return Evaluation{}, fmt.Errorf("evaluation application identity changed")
@@ -622,4 +696,36 @@ func sameExternalJSON(a, b any) bool {
 	x, e := hashJSON(a)
 	y, f := hashJSON(b)
 	return e == nil && f == nil && x == y
+}
+
+func (s externalSession) close() {
+	if c, ok := s.codec.(interface{ Close() error }); ok {
+		c.Close()
+	}
+}
+
+func (b Builder) externalTokenizerSource(ctx context.Context, c Compose) (application.ResolvedSource, error) {
+	cache := b.External.Cache
+	if cache == "" {
+		cache = filepath.Join(b.Root, ".applications")
+	}
+	resolve := b.External.ResolveSource
+	if resolve == nil {
+		resolve = application.ResolveSource
+	}
+	source, err := resolve(ctx, filepath.Join(cache, "sources"), c.Tokenizer.Source, "waldo-tokenizer", c.Tokenizer.Environment)
+	if err != nil {
+		return source, err
+	}
+	if source.Manifest.Tokenizer == nil {
+		return source, fmt.Errorf("tokenizer manifest requires static tokenizer facts")
+	}
+	if err = source.Manifest.Tokenizer.Validate(); err != nil {
+		return source, err
+	}
+	schema, err := source.LoadSchema(source.Manifest.Schemas.Configuration, false)
+	if err != nil {
+		return source, err
+	}
+	return source, schema.Validate(c.Tokenizer.Configuration)
 }

@@ -127,7 +127,7 @@ func resolveSource(ctx context.Context, cache string, source Source, kind, envir
 		return result, fmt.Errorf("%s.yaml: %w", kind, err)
 	}
 	env, ok := manifest.Environments[environment]
-	if !ok {
+	if !ok && !(kind == "waldo-tokenizer" && environment == "") {
 		return result, fmt.Errorf("manifest has no environment %q", environment)
 	}
 	for _, name := range []string{env.Lock, manifest.Entrypoint.Script, manifest.Schemas.Architecture, manifest.Schemas.Parameters, manifest.Schemas.Configuration} {

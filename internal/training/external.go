@@ -92,16 +92,17 @@ func ResolveExternalParameters(p Parameters, planning bool, derivedSteps int64) 
 // ExternalExecution is run evidence; none of these host or launch facts are
 // included in portable plan identity. A resume requires exact equality.
 type ExternalExecution struct {
-	Frameworks   map[string]string                      `json:"frameworks,omitempty"`
-	Devices      []ExternalDevice                       `json:"devices,omitempty"`
-	Profile      string                                 `json:"profile"`
-	Launcher     string                                 `json:"launcher"`
-	Determinism  string                                 `json:"determinism"`
-	Parameters   map[string]any                         `json:"parameters,omitempty"`
-	Hosts        []string                               `json:"hosts,omitempty"`
-	Batch        ExternalBatch                          `json:"batch"`
-	Environments map[string]ExternalEnvironmentEvidence `json:"environments,omitempty"`
-	Launches     []ExternalLaunch                       `json:"launches,omitempty"`
+	TokenizerRuntime map[string]string                      `json:"tokenizer_runtime,omitempty"`
+	Frameworks       map[string]string                      `json:"frameworks,omitempty"`
+	Devices          []ExternalDevice                       `json:"devices,omitempty"`
+	Profile          string                                 `json:"profile"`
+	Launcher         string                                 `json:"launcher"`
+	Determinism      string                                 `json:"determinism"`
+	Parameters       map[string]any                         `json:"parameters,omitempty"`
+	Hosts            []string                               `json:"hosts,omitempty"`
+	Batch            ExternalBatch                          `json:"batch"`
+	Environments     map[string]ExternalEnvironmentEvidence `json:"environments,omitempty"`
+	Launches         []ExternalLaunch                       `json:"launches,omitempty"`
 }
 type ExternalDevice struct {
 	Name        string `json:"name"`

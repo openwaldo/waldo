@@ -885,7 +885,7 @@ See the measured examples in [`composes/`](../composes/), the broader
 Schema 1 also decodes optional top-level `trainer` and `tokenizer` application
 blocks (ADR 0092). Single-process training, checkpoint continuation, same-trainer
 external bases and `--evaluate-only` use the native lifecycle records. Tokenizer
-application execution and distributed launch remain planned.
+applications use a long-lived codec; distributed launch remains planned.
 A trainer declares `source: {repository, commit, path}` and a named `environment`.
 The repository is an HTTPS URL without embedded credentials, query or fragment;
 `commit` is a full lowercase Git object hash and `path` is repository-relative.

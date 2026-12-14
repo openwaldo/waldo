@@ -38,15 +38,17 @@ type World struct {
 }
 
 type Request struct {
-	Source        application.ResolvedSource
-	Environment   pythonenv.Result
-	Command       string // Manifest command role: resolve, train, evaluate, or serve.
-	Args          []string
-	Profile       string
-	World         World
-	Scratch       string // Existing run scratch directory, used as HOME.
-	NCCLInterface string
-	NCCLHCA       string
+	Source      application.ResolvedSource
+	Environment pythonenv.Result
+	Command     string // Manifest command role: resolve, train, evaluate, or serve.
+	Args        []string
+	Profile     string
+	World       World
+	Scratch     string // Existing run scratch directory, used as HOME.
+	// SharedEnvironment supplies the verified trainer source when a tokenizer inherits its environment.
+	SharedEnvironment *application.ResolvedSource
+	NCCLInterface     string
+	NCCLHCA           string
 }
 
 // Evidence is run-only provenance. The lifecycle caller must persist it in the
@@ -96,7 +98,14 @@ func Prepare(r Request) (Evidence, error) {
 	if command == "" {
 		return e, fmt.Errorf("manifest does not declare command %q", r.Command)
 	}
-	env, ok := m.Environments[r.Environment.Identity.Name]
+	environmentSource := r.Source
+	if r.SharedEnvironment != nil {
+		if m.Kind != "waldo-tokenizer" || r.SharedEnvironment.Manifest.Kind != "waldo-trainer" {
+			return e, fmt.Errorf("only tokenizers may inherit trainer environments")
+		}
+		environmentSource = *r.SharedEnvironment
+	}
+	env, ok := environmentSource.Manifest.Environments[r.Environment.Identity.Name]
 	if !ok || env.Kind != r.Environment.Identity.Kind || env.Python != r.Environment.Identity.InterpreterVersion || r.Environment.Identity.LockSHA256 == "" {
 		return e, fmt.Errorf("verified environment does not match selected manifest environment")
 	}
@@ -112,7 +121,7 @@ func Prepare(r Request) (Evidence, error) {
 			return e, fmt.Errorf("not a directory: %s", dir)
 		}
 	}
-	lock, err := os.ReadFile(filepath.Join(r.Source.Directory, filepath.FromSlash(env.Lock)))
+	lock, err := os.ReadFile(filepath.Join(environmentSource.Directory, filepath.FromSlash(env.Lock)))
 	if err != nil {
 		return e, fmt.Errorf("read selected environment lock: %w", err)
 	}

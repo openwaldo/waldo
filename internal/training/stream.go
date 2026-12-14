@@ -780,6 +780,9 @@ func newIndexedRecordPartition(ctx context.Context, partition RecordPartition, p
 		_, _ = fmt.Fprintln(hasher, candidate.key)
 		if candidate.record.Conversation == nil && objective == "causal-language-modeling" {
 			tokenTargets += int64(codec.Count(candidate.record.Text))
+			if err := TokenCodecError(codec); err != nil {
+				return RecordPartition{}, err
+			}
 			continue
 		}
 		_, mask, err := tokenizeRecord(candidate.record, codec, objective, conversation)
@@ -1012,6 +1015,9 @@ func readEvaluationRecords(ctx context.Context, inputs []Input, selected []evalu
 			}
 			if record.Conversation == nil && objective == "causal-language-modeling" {
 				tokenTargets += int64(codec.Count(record.Text))
+				if err := TokenCodecError(codec); err != nil {
+					return err
+				}
 				records = append(records, record)
 				return nil
 			}
@@ -1315,6 +1321,9 @@ func addRecordCapacity(packer *sequenceCapacityPacker, record Record, codec Toke
 		tokenCount := record.tokenCount
 		if !record.tokensCounted {
 			tokenCount = codec.Count(record.Text)
+			if err := TokenCodecError(codec); err != nil {
+				return false, false, err
+			}
 		}
 		return true, packer.addFullySupervised(tokenCount, requiredSequences), nil
 	}
@@ -1781,6 +1790,9 @@ func (source *canonicalRecordSource) streamBalancedEpoch(ctx context.Context, ep
 		record := heads[selected].record
 		if !record.tokensCounted {
 			record.tokenCount = source.codec.Count(record.Text)
+			if err := TokenCodecError(source.codec); err != nil {
+				return err
+			}
 			record.tokensCounted = true
 		}
 		if err := consume(record); err != nil {

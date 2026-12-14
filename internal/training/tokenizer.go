@@ -177,3 +177,11 @@ func ResolveTokenizerCodec(name string) (TokenCodec, error) {
 	}
 	return nil, fmt.Errorf("unsupported tokenizer %q", name)
 }
+
+// TokenCodecError propagates failures from process-backed codecs. Native codecs are infallible.
+func TokenCodecError(codec TokenCodec) error {
+	if c, ok := codec.(interface{ Err() error }); ok {
+		return c.Err()
+	}
+	return nil
+}

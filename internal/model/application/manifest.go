@@ -66,6 +66,7 @@ type Schemas struct {
 	Configuration string `json:"configuration,omitempty" yaml:"configuration,omitempty"`
 }
 type Manifest struct {
+	Tokenizer      *TokenizerFacts        `json:"tokenizer,omitempty" yaml:"tokenizer,omitempty"`
 	Kind           string                 `json:"kind" yaml:"kind"`
 	Schema         int                    `json:"schema" yaml:"schema"`
 	Name           string                 `json:"name" yaml:"name"`
@@ -174,12 +175,48 @@ func (m Manifest) Validate(kind string) error {
 	} else if !relativePath(m.Schemas.Configuration) || m.Schemas.Configuration == "." || m.Schemas.Architecture != "" || m.Schemas.Parameters != "" {
 		return fmt.Errorf("tokenizer requires configuration schema path")
 	}
-	if len(m.Environments) == 0 {
+	if kind == "waldo-trainer" && m.Tokenizer != nil {
+		return fmt.Errorf("trainer cannot declare tokenizer facts")
+	}
+	if kind == "waldo-tokenizer" && m.Tokenizer == nil {
+		return fmt.Errorf("tokenizer manifest requires static tokenizer facts")
+	}
+	if m.Tokenizer != nil {
+		if err := m.Tokenizer.Validate(); err != nil {
+			return err
+		}
+	}
+	if kind == "waldo-trainer" && len(m.Environments) == 0 {
 		return fmt.Errorf("named environments are required")
 	}
 	for name, e := range m.Environments {
 		if name == "" || e.Kind != "python-lock" || !relativePath(e.Lock) || e.Lock == "." || !pythonPattern.MatchString(e.Python) {
 			return fmt.Errorf("environment %q requires kind python-lock, a relative lock path and an exact Python 3.x.y version", name)
+		}
+	}
+	return nil
+}
+
+type TokenizerFacts struct {
+	Name           string         `json:"name" yaml:"name"`
+	VocabularySize int            `json:"vocabulary_size" yaml:"vocabulary_size"`
+	SpecialTokens  map[string]int `json:"special_tokens" yaml:"special_tokens"`
+	Deterministic  bool           `json:"deterministic" yaml:"deterministic"`
+}
+
+func (f TokenizerFacts) Validate() error {
+	if f.Name == "" || f.VocabularySize < 3 || !f.Deterministic {
+		return fmt.Errorf("tokenizer requires a name, vocabulary and deterministic encoding")
+	}
+	for _, key := range []string{"pad", "bos", "eos"} {
+		id, ok := f.SpecialTokens[key]
+		if !ok || id < 0 || id >= f.VocabularySize {
+			return fmt.Errorf("tokenizer requires valid %s token", key)
+		}
+	}
+	for _, id := range f.SpecialTokens {
+		if id < 0 || id >= f.VocabularySize {
+			return fmt.Errorf("tokenizer special token outside vocabulary")
 		}
 	}
 	return nil

@@ -36,6 +36,7 @@ name: test
 protocol: 1
 entrypoint: {script: tokenizer.py}
 commands: {serve: serve}
+tokenizer: {name: test, vocabulary_size: 259, special_tokens: {pad: 0, bos: 1, eos: 2}, deterministic: true}
 schemas: {configuration: configuration.json}
 environments:
   cpu: {kind: python-lock, lock: pylock.toml, python: 3.12.3}
@@ -293,5 +294,24 @@ func TestSourceCredentials(t *testing.T) {
 	}
 	if err := (Source{Repository: "https://example.com/repo", Commit: strings.Repeat("a", 40), Path: "."}).Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTokenizerMayInheritEnvironment(t *testing.T) {
+	raw := strings.Split(tokenizerManifest, "environments:")[0]
+	m, _, err := ParseManifest([]byte(raw), "waldo-tokenizer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Environments) != 0 {
+		t.Fatal("unexpected environment")
+	}
+	m.Tokenizer.SpecialTokens["eos"] = 259
+	if err = m.Validate("waldo-tokenizer"); err == nil {
+		t.Fatal("invalid special token accepted")
+	}
+	m.Tokenizer = nil
+	if err = m.Validate("waldo-tokenizer"); err == nil {
+		t.Fatal("missing static facts accepted")
 	}
 }

@@ -874,7 +874,8 @@ Manifests declare `resolve`, `train`, `evaluate` (trainers) or `serve`
 (tokenizers), with no `probe`. `schemas.architecture` and `schemas.parameters`
 name trainer schema files; tokenizers use `schemas.configuration`. Paths must
 be rooted regular files. Trainer `output` defaults to `safetensors` and also
-accepts `huggingface`. Static schema validation and single-process lifecycle execution are implemented;
+accepts `huggingface`. Static schema validation, single-process lifecycle execution and tokenizer
+application codecs are implemented;
 source acquisition does not execute application code.
 
 `internal/model/pythonenv` installs selected PEP 751 `pylock.toml` (or

@@ -1,7 +1,7 @@
 # ADR 0092: Pin external trainers as model identity
 
 Status: accepted
-- Implementation: single-process trainer lifecycle; tokenizer apps and distributed launch planned.
+- Implementation: single-process trainer lifecycle and tokenizer apps; distributed launch planned.
 
 ## Context
 
@@ -41,7 +41,10 @@ the program and environment that define the resulting model.
   never the index or Parquet. Objectives remain causal-language-modeling and
   assistant-response-modeling; this does not add training methods.
 - Optional `waldo-tokenizer.yaml` supplies a long-lived NDJSON `serve` codec;
-  otherwise WALDO uses its native tokenizer. It shares the trainer environment
+  otherwise WALDO uses its native tokenizer. Vocabulary and special-token facts
+  are static manifest fields; handshake runtime versions are run evidence.
+  The configuration schema document and hash travel in the plan for offline checks.
+  It shares the trainer environment
   by default; a separate lock is allowed. Assets are hash-pinned, not vendored.
 - Resume is required: WALDO writes and verifies checkpoint manifests and seeks
   the stream. Pickle is confined to private verified checkpoints loaded with
