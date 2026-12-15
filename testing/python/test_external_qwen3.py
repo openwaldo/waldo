@@ -54,6 +54,17 @@ class TrainerTests(unittest.TestCase):
                     p.wait()
                 p.stdout.close()
 
+    def test_exported_codec_matches_bytes(self):
+        sys.path.insert(0, str(ROOT))
+        from qwen3_hf.tokenizer_cli import save_assets
+        from transformers import AutoTokenizer
+        with tempfile.TemporaryDirectory() as temp:
+            save_assets(Path(temp), 512)
+            tokenizer = AutoTokenizer.from_pretrained(temp, trust_remote_code=False, local_files_only=True)
+            for text in ('', 'hello café', '<pad><bos><eos>', '你好\n🙂'):
+                self.assertEqual(tokenizer.encode(text, add_special_tokens=False), [b + 3 for b in text.encode()])
+                self.assertEqual(tokenizer.decode(tokenizer.encode(text)), text)
+
     def test_resolve_portable(self):
         values = []
         for world in (1, 2):

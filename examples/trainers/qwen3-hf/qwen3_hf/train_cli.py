@@ -274,10 +274,12 @@ def execute(begin, evaluating=False):
         if history['selected']:
             load_model(model, best / 'model.safetensors', strict=True)
         save_weights(model, paths['artifacts'])
+        from .tokenizer_cli import save_assets
+        save_assets(paths['artifacts'], config.max_position_embeddings)
         published = Qwen3ForCausalLM.from_pretrained(paths['artifacts'], local_files_only=True,
             trust_remote_code=False, attn_implementation=params['attn_implementation']).to(device)
         result = dict(steps=data['steps'], consumed_tokens=tokens, artifact_profile='huggingface',
-            artifacts=[declaration(p, paths['artifacts'], 'weights' if p.suffix == '.safetensors' else 'configuration',
+            artifacts=[declaration(p, paths['artifacts'], 'weights' if p.suffix == '.safetensors' else 'tokenizer' if p.name.startswith('tokenizer') else 'configuration',
                        'safetensors' if p.suffix == '.safetensors' else 'json') for p in sorted(paths['artifacts'].iterdir())],
             consumption=[dict(corpus=k, token_targets=v) for k, v in sorted(history['consumption'].items())],
             evaluations=history['evaluations'], selected_checkpoint=selected,

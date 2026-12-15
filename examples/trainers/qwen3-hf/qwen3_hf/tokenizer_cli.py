@@ -5,6 +5,25 @@ import sys
 from .wire import read, frame
 
 
+
+def save_assets(directory, context):
+    """Publish byte-equivalent HF assets, without registering special literals."""
+    from tokenizers import Tokenizer, models, pre_tokenizers, decoders
+    # GPT-2 ByteLevel's reversible byte-to-Unicode alphabet, indexed by byte.
+    visible = list(range(33, 127)) + list(range(161, 173)) + list(range(174, 256))
+    mapping = {b: chr(b) for b in visible}
+    missing = [b for b in range(256) if b not in mapping]
+    mapping.update({b: chr(256 + i) for i, b in enumerate(missing)})
+    vocab = {'<pad>': 0, '<bos>': 1, '<eos>': 2} | {mapping[b]: b + 3 for b in range(256)}
+    tokenizer = Tokenizer(models.BPE(vocab=vocab, merges=[]))
+    tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, use_regex=False)
+    tokenizer.decoder = decoders.ByteLevel()
+    tokenizer.save(str(directory / 'tokenizer.json'))
+    import json
+    (directory / 'tokenizer_config.json').write_text(json.dumps(
+        dict(tokenizer_class='PreTrainedTokenizerFast', model_max_length=context)) + '\n')
+
+
 def main():
     if sys.argv[1:] != ['serve']:
         raise ValueError('expected serve')

@@ -12,8 +12,9 @@ There is no probe. `resolve` preserves the recipe across world shapes; `train`
 uses single-process CPU/CUDA or torchrun/NCCL; `evaluate` scores supplied weights.
 Checkpoints retain optimizer, per-rank RNG, consumption and selection history.
 Published Safetensors/configuration load with `AutoModelForCausalLM` without
-remote code. The byte codec is the WALDO tokenizer application, not a promised
-Hugging Face AutoTokenizer export.
+remote code. Generated Hugging Face tokenizer assets encode the same bytes. Special IDs
+are reserved by WALDO/model configuration; literal special-token spellings
+remain ordinary text, and the codec adds no special tokens automatically.
 
 Select `cpu` or `cuda` on Linux ARM64; `cpu-amd64` or `cuda-amd64` on Linux AMD64.
 All four locks pin Python 3.12.3, PyTorch 2.10.0 and Transformers 5.3.0; CUDA
