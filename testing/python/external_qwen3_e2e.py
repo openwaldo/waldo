@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -14,6 +15,7 @@ import time
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--prepared', action='store_true', help='retry training in a prepared workspace after preflight failure')
     parser.add_argument('--finish', action='store_true', help='finish exports/evaluation after a retained training run')
     parser.add_argument('--binary', required=True)
     parser.add_argument('--output', required=True)
@@ -21,11 +23,13 @@ def main():
     parser.add_argument('--environment', required=True)
     parser.add_argument('--processes', type=int, default=1)
     args = parser.parse_args()
+    if not re.fullmatch(r'[0-9a-f]{40}', args.commit) or args.processes < 1:
+        parser.error('a full lowercase source commit and positive process count are required')
     work = Path(args.output).resolve()
-    work.mkdir(parents=True, exist_ok=args.finish)
+    work.mkdir(parents=True, exist_ok=args.finish or args.prepared)
     binary = str(Path(args.binary).resolve())
     env = os.environ | {'WALDO_CONFIG': str(work / 'config.json')}
-    commands = json.loads((work / 'commands.json').read_text()) if args.finish else []
+    commands = json.loads((work / 'commands.json').read_text()) if args.finish or args.prepared else []
 
     def run(*command):
         commands.append([binary, *command])
@@ -35,40 +39,47 @@ def main():
             subprocess.run([binary, *command], env=env, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=1800)
 
     if not args.finish:
-        run('index', 'init', str(work / 'index'))
-        for key, value in {'index': str(work / 'index'), 'lookaside': 'file://' + str(work / 'lookaside'),
-                           'lookaside.cache': str(work / 'cache'), 'lookaside.scratch': str(work / 'scratch'),
-                           'ingest.staging': str(work / 'staging'), 'model.root': str(work / 'models')}.items():
-            run('config', 'set', key, value)
-        raw = work / 'input/raw'
-        raw.mkdir(parents=True)
-        content = ''.join(json.dumps({'text': f'Story number {i}: A small fox found a book and read a story to its friends. They went home happy.'}) + '\n' for i in range(40)).encode()
-        (raw / 'records.jsonl').write_bytes(content)
-        digest = hashlib.sha256(content).hexdigest()
-        tree = hashlib.sha256(f'{digest}\t{len(content)}\trecords.jsonl\n'.encode()).hexdigest()
-        manifest = dict(kind='waldo-source-directory', schema=1, retrieved_at='2026-12-15T00:00:00Z',
-            corpus=dict(id='qwen-e2e', title='Qwen-E2E', description='Disposable reference qualification fixture.'),
-            sources=[dict(id='qwen-e2e', path='', license='CC0-1.0',
-                source=dict(name='qwen-e2e', version='1', url='https://example.invalid/qwen-e2e', category='public-dataset',
-                            license_evidence={'declaration': 'CC0-1.0'}),
-                input=dict(format='jsonl', type='record-map', fields={'text': ['text']}), artifacts=[])],
-            fetcher={'name': 'qwen-e2e'}, raw=dict(path='raw', file_count=1, byte_count=len(content), tree_sha256=tree))
-        (work / 'input/manifest.json').write_text(json.dumps(manifest))
-        run('index', 'ingest', str(work / 'input'), str(work / 'index/core/qwen-e2e'))
-        overlays = list((work / 'staging').glob('*/contribution'))
-        assert len(overlays) == 1, overlays
-        shutil.copytree(overlays[0], work / 'index', dirs_exist_ok=True)
-        run('index', 'audit', str(work / 'index/core/qwen-e2e'))
-        source = dict(repository='https://github.com/kyleishie/waldo.git', commit=args.commit, path='examples/trainers/qwen3-hf')
-        compose = dict(kind='waldo-model-compose', schema=1, trainer=dict(source=source, environment=args.environment),
-            tokenizer=dict(source=source, configuration={}), architecture={'vocab_size': 259, 'attention_dropout': 0.1},
-            stages=[dict(name='train', type='pre-training', objective='causal-language-modeling', corpora=['core/qwen-e2e'],
-                parameters=dict(steps=12, batch_size=4, sequence_length=16, seed=42, checkpoint_every=1, evaluate_every=2,
-                    evaluation_fraction=0.2, evaluation_max_records=8, evaluation_max_bytes=8192,
-                    artifact_selection='final', external_trainer_parameters={'learning_rate': 0.001}))])
-        compose_path = work / 'compose.json'
-        compose_path.write_text(json.dumps(compose, indent=2))
-        launch = ['--launch-profile', 'distributed', '--processes-per-node', str(args.processes)] if args.processes > 1 else []
+        if not args.prepared:
+            run('index', 'init', str(work / 'index'))
+            for key, value in {'index': str(work / 'index'), 'lookaside': 'file://' + str(work / 'lookaside'),
+                               'lookaside.cache': str(work / 'cache'), 'lookaside.scratch': str(work / 'scratch'),
+                               'ingest.staging': str(work / 'staging'), 'model.root': str(work / 'models')}.items():
+                run('config', 'set', key, value)
+            raw = work / 'input/raw'
+            raw.mkdir(parents=True)
+            content = ''.join(json.dumps({'text': f'Story number {i}: A small fox found a book and read a story to its friends. They went home happy.'}) + '\n' for i in range(40)).encode()
+            (raw / 'records.jsonl').write_bytes(content)
+            digest = hashlib.sha256(content).hexdigest()
+            tree = hashlib.sha256(f'{digest}\t{len(content)}\trecords.jsonl\n'.encode()).hexdigest()
+            manifest = dict(kind='waldo-source-directory', schema=1, retrieved_at='2026-12-15T00:00:00Z',
+                corpus=dict(id='qwen-e2e', title='Qwen-E2E', description='Disposable reference qualification fixture.'),
+                sources=[dict(id='qwen-e2e', path='', license='CC0-1.0',
+                    source=dict(name='qwen-e2e', version='1', url='https://example.invalid/qwen-e2e', category='public-dataset',
+                                license_evidence={'declaration': 'CC0-1.0'}),
+                    input=dict(format='jsonl', type='record-map', fields={'text': ['text']}), artifacts=[])],
+                fetcher={'name': 'qwen-e2e'}, raw=dict(path='raw', file_count=1, byte_count=len(content), tree_sha256=tree))
+            (work / 'input/manifest.json').write_text(json.dumps(manifest))
+            run('index', 'ingest', str(work / 'input'), str(work / 'index/core/qwen-e2e'))
+            overlays = list((work / 'staging').glob('*/contribution'))
+            assert len(overlays) == 1, overlays
+            shutil.copytree(overlays[0], work / 'index', dirs_exist_ok=True)
+            run('index', 'audit', str(work / 'index/core/qwen-e2e'))
+            source = dict(repository='https://github.com/kyleishie/waldo.git', commit=args.commit, path='examples/trainers/qwen3-hf')
+            compose = dict(kind='waldo-model-compose', schema=1, trainer=dict(source=source, environment=args.environment),
+                tokenizer=dict(source=source, configuration={}), architecture={'vocab_size': 259, 'attention_dropout': 0.1},
+                stages=[dict(name='train', type='pre-training', objective='causal-language-modeling', corpora=['core/qwen-e2e'],
+                    parameters=dict(steps=12, batch_size=4, sequence_length=16, seed=42, checkpoint_every=1, evaluate_every=2,
+                        evaluation_fraction=0.2, evaluation_max_records=8, evaluation_max_bytes=8192,
+                        artifact_selection='final', external_trainer_parameters={'learning_rate': 0.001}))])
+            compose_path = work / 'compose.json'
+            compose_path.write_text(json.dumps(compose, indent=2))
+            launch = ['--launch-profile', 'distributed', '--processes-per-node', str(args.processes)] if args.processes > 1 else []
+        else:
+            assert not (work / 'models/resumed').exists(), 'prepared retry requires no interrupted model'
+            compose_path = work / 'compose.json'
+            compose = json.loads(compose_path.read_text())
+            assert compose['trainer']['source']['commit'] == args.commit
+            launch = ['--launch-profile', 'distributed', '--processes-per-node', str(args.processes)] if args.processes > 1 else []
         run('model', 'train', 'control', str(compose_path), *launch)
         # Wait for WALDO's committed RUN.json checkpoint, then interrupt the CLI.
         command = [binary, 'model', 'train', 'resumed', str(compose_path), *launch]
@@ -133,6 +144,9 @@ def main():
     code = 'from transformers import AutoModelForCausalLM; import sys; m=AutoModelForCausalLM.from_pretrained(sys.argv[1], trust_remote_code=False, local_files_only=True); print(type(m).__name__)'
     with (work / 'transformers-load.log').open('w') as log:
         subprocess.run([str(environments[0]), '-E', '-s', '-c', code, str(work / 'resumed-hf')], check=True, stdout=log, stderr=subprocess.STDOUT, timeout=120)
+    attempts = [json.loads(p.read_text())['attempts'] for p in (work / 'models/resumed').rglob('RUN.json')]
+    assert len(attempts) == 1 and len(attempts[0]) == 2
+    assert [a['state'] for a in attempts[0]] == ['interrupted', 'complete']
     for name in ('LINEAGE.json', 'TRAINING-CLOSURE.json'):
         assert (work / 'resumed-hf' / name).is_file(), name
     assert list((work / 'resumed-hf').glob('provenance-*.json'))

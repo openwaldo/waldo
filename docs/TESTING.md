@@ -298,3 +298,26 @@ recipe resolution, interrupted/resumed CPU weights with dropout, and step-zero
 evaluation. It runs through `testing/python.sh` and the shared interpreter helper;
 the numerical tests explicitly skip without torch and transformers. Select the
 reference CPU environment using `WALDO_APPLICATION_PYTHON` to run them.
+
+The opt-in real CLI qualification uses an already built WALDO binary and a
+published full source commit. It creates its own raw manifest, index, lookaside,
+model root and provider fixture under a new output directory:
+
+```bash
+WALDO_E2E_EXTERNAL_QWEN3=1 WALDO_APPLICATION_PYTHON=/path/to/python3.12 \
+  ./testing/e2e/external-qwen3.sh --binary /path/to/waldo \
+  --output /path/to/new-results --commit <full-source-commit> --environment cpu
+```
+
+Use `cuda` on GB10, or `cuda-amd64 --processes 2` on an allocated two-GPU Linux
+AMD64 host with `CUDA_VISIBLE_DEVICES=0,1`. The reference locks require Python
+3.12.3. A host without Go may set `WALDO_TEST_PYTHON_HELPER` to a cross-compiled
+`internal/testpython/cmd` executable; interpreter selection is unchanged.
+The harness checks interrupted/complete attempts, unchanged run BOMs,
+byte-identical control/resume weights, step-zero evaluation without new runs,
+base fine-tuning, native-shaped records, both exports, provenance/closure and
+Transformers loading without remote code. It preserves commands, logs, models
+and a result receipt. `--finish` retries post-training checks in a retained
+workspace. `--prepared` retries training after a preflight failure without
+recreating the fixture or its verified environment. Do not count a partial
+workspace as a qualification pass.

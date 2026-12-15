@@ -98,6 +98,13 @@ byte for byte with PyTorch 2.10.0 and Python 3.12.16. Finite epoch streams pad o
 sequences and zero consumption, preserving native step rounding. Trainers must
 ignore those targets and normalize by actual supervised targets. An entirely
 missing step fails before training. Token-budget streams repeat deterministically.
+The Qwen3 reference also passed byte-identical committed-step resume through the
+real CLI on ARM64 CPU, one GB10, and two RTX 3090 GPUs on one AMD64 host:
+Python 3.12.3, PyTorch 2.10.0 (CPU/cu128), Transformers 5.3.0, FP32 eager
+attention, dropout 0.1, global batch four, sequence length 16 and twelve steps.
+These claims apply to that tiny fixture at unchanged topology and runtime.
+See [Testing](TESTING.md#qwen3-reference-protocol-tests) for the harness.
+
 Checks detect faulty trainers, not malicious code running as the operator.
 Environment allowlisting and read-only source files do not create a sandbox.
 

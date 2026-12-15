@@ -75,14 +75,23 @@ class TrainerTests(unittest.TestCase):
         self.assertEqual(values[1]['batch']['accumulation_steps'], 2)
 
     def test_resume_and_evaluate(self):
+        self.check_resume('final', 0.0003)
+
+    def test_resume_preserves_earliest_best_and_padding(self):
+        self.check_resume('best', 0.0)
+
+    def check_resume(self, selection, rate):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             params = self.invoke('resolve', [dict(kind='resolve', architecture={}, parameters={'external_trainer_parameters': {}},
                 data={'batch_size': 2}, world={'world_size': 1})])[0]['parameters']
-            begin = dict(parameters=params, data=dict(batch_size=2, steps=4, checkpoint_every=1, evaluate_every=1, artifact_selection='final'),
+            params['external_trainer_parameters']['learning_rate'] = rate
+            begin = dict(parameters=params, data=dict(batch_size=2, steps=4, checkpoint_every=1, evaluate_every=1, artifact_selection=selection),
                 architecture={'attention_dropout': 0.1}, tokenizer={'vocabulary_size': 259}, world={'world_size': 1},
                 determinism='required', initialization=None, resume=None)
             records = [dict(kind='record', record=dict(ordinal=i, tokens=[1, 3+i, 5, 7, 2], loss_mask=[True]*4, consumption={'test': 4})) for i in range(8)]
+            records[-1]['record']['loss_mask'] = [False] * 4
+            records[-1]['record']['consumption'] = {}
             evaluation = dict(kind='evaluation_record', record=dict(tokens=[1, 5, 7, 2], loss_mask=[True]*3, text_bytes=3))
             def frames(name, start=0):
                 begin['paths'] = {k: str(root / name / k) for k in ('artifacts', 'checkpoints', 'scratch')}
@@ -96,6 +105,8 @@ class TrainerTests(unittest.TestCase):
             resumed = self.invoke('train', frames('resume', 4))[-1]['complete']
             self.assertEqual((root / 'control/artifacts/model.safetensors').read_bytes(), (root / 'resume/artifacts/model.safetensors').read_bytes())
             self.assertEqual(control['evaluations'], resumed['evaluations'])
+            self.assertEqual(resumed['consumed_tokens'], 28)
+            self.assertEqual(resumed['selected_checkpoint']['step'], 1 if rate == 0 else 4)
             begin['resume'] = None
             begin['initialization'] = {'path': str(root / 'resume/artifacts/model.safetensors')}
             result = self.invoke('evaluate', [dict(kind='begin', begin=begin), evaluation, dict(kind='end')])[0]['evaluation']
