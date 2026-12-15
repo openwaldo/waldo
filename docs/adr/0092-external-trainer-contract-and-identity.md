@@ -1,7 +1,7 @@
 # ADR 0092: Pin external trainers as model identity
 
 Status: accepted
-- Implementation: single-process trainer lifecycle and tokenizer apps; distributed launch planned.
+- Implementation: trainer lifecycle, tokenizer apps and distributed launch.
 
 ## Context
 

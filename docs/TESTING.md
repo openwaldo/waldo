@@ -278,3 +278,15 @@ remaining independent cells to run. Launch, checkpoint-interruption, or worker
 cleanup errors still stop the matrix. The verifier recomputes each positive or
 negative verdict; numerical thresholds and the bitwise resume requirement are
 unchanged.
+
+### External distributed qualification
+
+The opt-in `TestExternalDistributedGPU` lifecycle test requires two visible CUDA
+GPUs and a Python 3.11+ environment with pip, venv and PyTorch. Select it with
+`WALDO_EXTERNAL_GPU_TEST=1 WALDO_APPLICATION_PYTHON=/path/to/env/bin/python
+CUDA_VISIBLE_DEVICES=0,1 go test ./internal/model -run '^TestExternalDistributedGPU$'
+-v -count=1`. It runs real torchrun/NCCL FP64 updates and compares interrupted/
+resumed artifacts with an uninterrupted control. Its source/environment providers
+are fixtures; application acquisition is covered separately. It does not qualify
+arbitrary trainer architectures or multi-host hardware. Run hostfile regressions
+with `go test ./internal/cli -run TestHostfile -count=30`.

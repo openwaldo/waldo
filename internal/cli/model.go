@@ -767,6 +767,13 @@ func runModelTrainWithCluster(context Context, args []string, cluster training.C
 		}
 		return runModelComposeTrainingWithHandoff(context, name, composePath, cluster, handoff, stdout, stderr)
 	}
+	if context.Command != nil {
+		for _, flag := range []string{"launch-profile", "processes-per-node"} {
+			if context.Command.Flags().Lookup(flag) != nil && context.Command.Flags().Changed(flag) {
+				return fmt.Errorf("--%s requires an external trainer compose", flag)
+			}
+		}
+	}
 	epochs := int64Option(context, "epochs")
 	if epochs < 1 || epochs > 1_000_000 {
 		return fmt.Errorf("--epochs must be an integer in 1..1000000")
@@ -920,7 +927,12 @@ func runModelTrainWorker(commandContext Context, _ []string, stdout, stderr io.W
 	if planWait <= 0 {
 		return fmt.Errorf("--plan-wait %q must be a positive duration such as 30m", planWaitValue)
 	}
-	capabilities, err := training.InspectTorchTitanHost(commandContext.Execution)
+	var capabilities training.TorchTitanHost
+	if raw := stringOption(commandContext, "external-compose-json"); raw != "" {
+		capabilities, err = inspectExternalHost(commandContext.Execution, raw, stringOption(commandContext, "application-python"))
+	} else {
+		capabilities, err = training.InspectTorchTitanHost(commandContext.Execution)
+	}
 	if err != nil {
 		return fmt.Errorf("secondary training preflight: %w", err)
 	}
@@ -930,6 +942,13 @@ func runModelTrainWorker(commandContext Context, _ []string, stdout, stderr io.W
 	if boolOption(commandContext, "check") {
 		if err := checkTrainingRendezvous(commandContext.Execution, cluster.Rendezvous); err != nil {
 			return fmt.Errorf("secondary training preflight: %w", err)
+		}
+		if stringOption(commandContext, "external-compose-json") != "" {
+			report, err := externalHostLaunchReport(commandContext, capabilities, cluster)
+			if err != nil {
+				return err
+			}
+			return writeJSON(stdout, report)
 		}
 		return writeJSON(stdout, capabilities)
 	}
@@ -1077,6 +1096,17 @@ func runSecondaryStreamPlansWithRunner(commandContext Context, cluster training.
 		if err := os.MkdirAll(stageScratch, 0o700); err != nil {
 			return err
 		}
+		if plan.External != nil {
+			if err := runExternalSecondaryPlan(commandContext, cluster, plan, cache, stageScratch, stdout, stderr); err != nil {
+				return err
+			}
+			_ = os.RemoveAll(stageScratch)
+			lastRunID = plan.RunID
+			if plan.StageOrdinal == plan.StageCount {
+				return nil
+			}
+			continue
+		}
 		var request training.Request
 		var err error
 		if plan.Parallelism.DataPlane == training.DataPlaneNodeLocal {
@@ -1118,8 +1148,11 @@ func runSecondaryStreamPlansWithRunner(commandContext Context, cluster training.
 }
 
 func validateStreamedMultiNodePlan(plan model.MultiNodePlan, cluster training.Cluster, previousRunID string) error {
-	if plan.Kind != model.MultiNodePlanKind || plan.Schema != model.MultiNodePlanSchema {
+	if (plan.Kind != model.MultiNodePlanKind && plan.Kind != model.ExternalMultiNodePlanKind) || plan.Schema != model.MultiNodePlanSchema {
 		return fmt.Errorf("launcher sent unsupported multi-node plan %q schema %d", plan.Kind, plan.Schema)
+	}
+	if (plan.Kind == model.ExternalMultiNodePlanKind) != (plan.External != nil) {
+		return fmt.Errorf("launcher external kind/payload mismatch")
 	}
 	if plan.Nodes != cluster.Nodes {
 		return fmt.Errorf("launcher plan declares %d nodes, worker expects %d", plan.Nodes, cluster.Nodes)
@@ -1456,11 +1489,18 @@ func runModelComposeTrainingWithHandoff(context Context, name, path string, clus
 		return err
 	}
 	if compose.Trainer != nil {
-		if cluster.WorldSize > 1 {
-			return fmt.Errorf("distributed external launch is not implemented yet")
+		if err := configureExternalLaunch(context, &builder, cluster); err != nil {
+			return err
 		}
 		if err := builder.CheckExternalCompose(context.Execution, compose); err != nil {
 			return err
+		}
+	}
+	if compose.Trainer == nil && context.Command != nil {
+		for _, flag := range []string{"launch-profile", "processes-per-node"} {
+			if context.Command.Flags().Lookup(flag) != nil && context.Command.Flags().Changed(flag) {
+				return fmt.Errorf("--%s requires an external trainer compose", flag)
+			}
 		}
 	}
 	requestedCompose := compose

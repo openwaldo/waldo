@@ -1,7 +1,8 @@
 # ADR 0094: Launch external trainers through the shared host policy
 
 Status: accepted
-- Implementation: planned.
+- Implementation: shared launch policy, hostfile/Fuzzball handoff and two-GPU qualification.
+- External observed-transport reporting remains a follow-up.
 
 ## Context
 
@@ -19,6 +20,7 @@ application code, so it needs the same environment restrictions as training.
   uses WALDO's hostfile/Fuzzball orchestration, stage acknowledgements,
   verified staging, cleanup and resume handoff, with node-local token streams.
   Hostnames and world shape are run evidence, never portable plan identity.
+  Private handoffs use `openwaldo-external-multinode-plan` so older launchers refuse them.
 - Every environment-code invocation, including distributed host checks, uses
   the same environment allowlist and controlled cwd. Checking readiness
   is not permission to inherit WALDO's credentials or Python search paths.

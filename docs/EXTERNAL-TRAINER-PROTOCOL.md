@@ -1,12 +1,12 @@
 # External trainer protocol 1
 
-Single-process external trainers use `waldo-trainer.yaml` (ADR 0092).
+External trainers use `waldo-trainer.yaml` (ADR 0092).
 The manifest declares schema/protocol 1, a module or script entrypoint,
 `commands: {resolve, train, evaluate}`, objectives, launch profiles, an output
 profile and named `python-lock` environments. `schemas.architecture` and
 `schemas.parameters` name self-contained JSON Schema 2020-12 documents.
 WALDO reads them without running application code; remote/file references are
-refused. There is no probe command. Tokenizer applications use the codec below; distributed launch remains planned.
+refused. There is no probe command. Tokenizer applications use the codec below.
 
 Every stdout line is one JSON object with `kind` and `protocol: 1`. Diagnostics
 belong on stderr. Unknown fields, missing required values, extra responses and
@@ -63,11 +63,38 @@ held-out record frames and `end`. It returns one `evaluate` frame with an
 `evaluation` payload at step zero and consumed tokens zero. The same NLL/count
 checks apply. Evaluation creates no training run.
 
+## Distributed launch
+
+`distributed` uses torchrun with a pinned interpreter and isolation flags for
+both launcher and ranks. `--launch-profile distributed --processes-per-node 2`
+selects two local ranks; hostfile/Fuzzball orchestration discovers homogeneous
+host topology and reuses the native stage acknowledgements and verified staging.
+Manual shared-plan multi-node external launches are refused. Evaluate-only
+uses one process and never joins a training rendezvous.
+
+Each node's local rank zero receives its node-local stream. A record belongs
+to rank `ordinal % world_size`. After each global micro-batch, WALDO sends
+`micro_batch_end` with the next global ordinal, including on nodes with padding.
+The trainer distributes local records to ranks, performs collectives and reports
+global consumption. Only global rank zero may emit result frames and publish
+artifacts. Each coordinator checks the same full consumption ledger.
+
+Source, environment, resolved data/parameter and checkpoint pins are verified
+before a secondary acknowledges readiness. Readiness runs environment code
+with the same explicit environment and verified source cwd as training.
+Native and external launchers share the HCA/DMA-BUF/GDR/channel policy (ADR 0094).
+The native observed-transport report depends on worker-side barriers, per-rank
+log parsing and collectives; arbitrary external trainers do not execute that
+worker. External launch records therefore describe requested policy, not
+confirmed transport. Shared external diagnostic reporting remains a follow-up.
+
 ## Limits and qualification
 
 The CPU stdlib conformance fixture and CLI lifecycle fixture compare resumed
 and uninterrupted weight files byte for byte. This is a claim about those
-fixtures, not arbitrary frameworks or accelerators. Finite epoch streams pad only the partial final batch with all-masked PAD
+fixtures, not arbitrary frameworks or accelerators. The opt-in two-RTX-3090
+CUDA FP64 autograd/NCCL fixture also compares resumed and uninterrupted weights
+byte for byte with PyTorch 2.10.0 and Python 3.12.16. Finite epoch streams pad only the partial final batch with all-masked PAD
 sequences and zero consumption, preserving native step rounding. Trainers must
 ignore those targets and normalize by actual supervised targets. An entirely
 missing step fails before training. Token-budget streams repeat deterministically.
