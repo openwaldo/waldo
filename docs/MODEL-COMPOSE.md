@@ -914,3 +914,7 @@ and architecture hash. Without a tokenizer application, the opaque architecture
 includes the native `tokenizer` declaration and `vocabulary_size`; WALDO owns
 its tokenization and packing. Static schema validation never launches trainer
 code. See [the trainer protocol](EXTERNAL-TRAINER-PROTOCOL.md).
+
+The [Qwen3 reference](../examples/trainers/qwen3-hf/README.md) supplies static
+schemas and named CPU/CUDA locks. Its byte codec is an optional tokenizer app
+in the same environment; its optimizer settings belong only in the nested map.

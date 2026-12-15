@@ -901,3 +901,8 @@ records verified checkpoint-manifest references and evaluation history under
 `external`. Bundles and the consumption ledger are outside the trainer HOME.
 Resume revalidates every checkpoint file, parameters, environment and execution
 fact before handing off state; a mismatch never creates a replacement run.
+
+Reference applications must qualify checkpoint continuation and selected-artifact
+reload independently of the fixture lifecycle tests. See the
+[trainer-writing guide](WRITING-EXTERNAL-TRAINERS.md); a fixture pass does not
+qualify arbitrary frameworks or accelerator configurations.

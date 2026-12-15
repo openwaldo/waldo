@@ -290,3 +290,11 @@ resumed artifacts with an uninterrupted control. Its source/environment provider
 are fixtures; application acquisition is covered separately. It does not qualify
 arbitrary trainer architectures or multi-host hardware. Run hostfile regressions
 with `go test ./internal/cli -run TestHostfile -count=30`.
+
+### Qwen3 reference protocol tests
+
+`testing/python/test_external_qwen3.py` checks codec round trips, world-independent
+recipe resolution, interrupted/resumed CPU weights with dropout, and step-zero
+evaluation. It runs through `testing/python.sh` and the shared interpreter helper;
+the numerical tests explicitly skip without torch and transformers. Select the
+reference CPU environment using `WALDO_APPLICATION_PYTHON` to run them.

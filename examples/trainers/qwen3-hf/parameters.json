@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "learning_rate": {
+      "type": "number",
+      "default": 0.0003,
+      "minimum": 0
+    },
+    "weight_decay": {
+      "type": "number",
+      "default": 0.1,
+      "minimum": 0
+    },
+    "adam_beta1": {
+      "type": "number",
+      "default": 0.9,
+      "minimum": 0,
+      "exclusiveMaximum": 1
+    },
+    "adam_beta2": {
+      "type": "number",
+      "default": 0.999,
+      "minimum": 0,
+      "exclusiveMaximum": 1
+    },
+    "adam_epsilon": {
+      "type": "number",
+      "default": 1e-08,
+      "minimum": 0
+    },
+    "max_grad_norm": {
+      "type": "number",
+      "default": 1.0,
+      "minimum": 0
+    },
+    "init_seed": {
+      "type": "integer",
+      "default": 42,
+      "minimum": 0
+    },
+    "attn_implementation": {
+      "type": "string",
+      "default": "eager",
+      "const": "eager"
+    }
+  }
+}
