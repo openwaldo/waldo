@@ -15,6 +15,7 @@ import time
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--qwen-assets', action='store_true', help='use explicitly cached Qwen3 assets and BF16/cosine')
     parser.add_argument('--prepared', action='store_true', help='retry training in a prepared workspace after preflight failure')
     parser.add_argument('--finish', action='store_true', help='finish exports/evaluation after a retained training run')
     parser.add_argument('--binary', required=True)
@@ -71,6 +72,12 @@ def main():
                     parameters=dict(steps=12, batch_size=4, sequence_length=16, seed=42, checkpoint_every=1, evaluate_every=2,
                         evaluation_fraction=0.2, evaluation_max_records=8, evaluation_max_bytes=8192,
                         artifact_selection='final', external_trainer_parameters={'learning_rate': 0.001}))])
+            if args.qwen_assets:
+                lock = json.loads((Path(__file__).resolve().parents[2] / 'examples/trainers/qwen3-hf/qwen3_hf/qwen_tokenizer/assets.lock.json').read_text())
+                compose['tokenizer'] = dict(source=source | {'path': source['path'] + '/qwen3_hf/qwen_tokenizer'},
+                    configuration={name: entry['sha256'] for name, entry in lock['files'].items()})
+                compose['architecture'].update(vocab_size=151936, pad_token_id=151643, bos_token_id=151643, eos_token_id=151645)
+                compose['stages'][0]['parameters']['external_trainer_parameters'].update(precision='bf16', lr_schedule='cosine', warmup_steps=2)
             compose_path = work / 'compose.json'
             compose_path.write_text(json.dumps(compose, indent=2))
             launch = ['--launch-profile', 'distributed', '--processes-per-node', str(args.processes)] if args.processes > 1 else []
@@ -141,9 +148,14 @@ def main():
     # Import Transformers from WALDO's own verified environment in a fresh process.
     environments = list((Path(env.get('WALDO_APPLICATION_CACHE', work / 'models/.applications')) / 'environments').rglob('bin/python'))
     assert environments, 'application interpreter missing'
-    code = 'from transformers import AutoModelForCausalLM; import sys; m=AutoModelForCausalLM.from_pretrained(sys.argv[1], trust_remote_code=False, local_files_only=True); print(type(m).__name__)'
+    code = 'from transformers import AutoModelForCausalLM, AutoTokenizer; import sys; m=AutoModelForCausalLM.from_pretrained(sys.argv[1], trust_remote_code=False, local_files_only=True); t=AutoTokenizer.from_pretrained(sys.argv[1], trust_remote_code=False, local_files_only=True); print(type(m).__name__, type(t).__name__)'
     with (work / 'transformers-load.log').open('w') as log:
         subprocess.run([str(environments[0]), '-E', '-s', '-c', code, str(work / 'resumed-hf')], check=True, stdout=log, stderr=subprocess.STDOUT, timeout=120)
+    if args.qwen_assets:
+        lock = json.loads((Path(__file__).resolve().parents[2] / 'examples/trainers/qwen3-hf/qwen3_hf/qwen_tokenizer/assets.lock.json').read_text())
+        for name, entry in lock['files'].items():
+            data = (work / 'resumed-hf' / name).read_bytes()
+            assert len(data) == entry['bytes'] and hashlib.sha256(data).hexdigest() == entry['sha256']
     attempts = [json.loads(p.read_text())['attempts'] for p in (work / 'models/resumed').rglob('RUN.json')]
     assert len(attempts) == 1 and len(attempts[0]) == 2
     assert [a['state'] for a in attempts[0]] == ['interrupted', 'complete']

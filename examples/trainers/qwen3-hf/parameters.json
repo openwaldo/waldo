@@ -44,6 +44,27 @@
       "type": "string",
       "default": "eager",
       "const": "eager"
+    },
+    "precision": {
+      "type": "string",
+      "enum": [
+        "float32",
+        "bf16"
+      ],
+      "default": "float32"
+    },
+    "lr_schedule": {
+      "type": "string",
+      "enum": [
+        "constant",
+        "cosine"
+      ],
+      "default": "constant"
+    },
+    "warmup_steps": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
     }
   }
 }

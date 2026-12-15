@@ -37,3 +37,41 @@ Re-pinning those files alone would falsely imply the same experiment. A new
 TinyStories experiment must explicitly select its tokenizer and architecture
 and resolve fresh corpus/model identities; the old branch remains historical
 reference.
+
+## Pinned Qwen3 tokenizer
+
+The byte codec remains the default. For the Qwen3 tokenizer, explicitly run
+`python3 qwen3_hf/qwen_tokenizer/setup.py` from this directory before training.
+The script verifies the locked sizes and SHA-256 values, then atomically places
+files under the operator account's `.cache/waldo-qwen3-tokenizer/sha256` directory
+(outside the checkout). Each host needs setup. Runtime uses the account database
+home, because WALDO gives applications a private scratch HOME. No environment
+variable, cache path, network fallback or automatic setup enters the compose.
+A corrupt entry fails closed; remove that entry explicitly before repeating setup.
+
+Pin tokenizer source path `examples/trainers/qwen3-hf/qwen3_hf/qwen_tokenizer`
+at the same repository/commit as the trainer. Supply this configuration:
+
+```yaml
+configuration:
+  tokenizer.json: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
+  tokenizer_config.json: d5d09f07b48c3086c508b30d1c9114bd1189145b74e982a265350c923acd8101
+```
+
+Set architecture `vocab_size: 151936`, `pad_token_id: 151643`,
+`bos_token_id: 151643`, and `eos_token_id: 151645`. The model has 151,936 embedding
+rows; the pinned codec defines 151,669 IDs (0–151668). Remaining rows are padding,
+not additional tokenizer entries. BOS follows Qwen3's model configuration
+(endoftext); the codec itself never inserts BOS/EOS. WALDO owns those boundaries.
+Local Rust tokenizer loading executes no remote code. Asset hashes and static
+facts enter identity; machine cache locations do not. Published Hugging Face
+exports carry the exact verified assets, including upstream metadata. No chat
+template is applied by this codec. See the asset directory's LICENSE and NOTICE.
+
+Optional trainer parameters are `precision: bf16` (CUDA BF16 autocast with FP32
+master weights and optimizer), `lr_schedule: cosine`, and `warmup_steps: N`.
+Defaults remain float32, constant learning rate and zero warmup. Warmup applies
+linear rates `(completed_steps + 1) / N`; cosine runs from full rate at its first
+step to zero at its last step when at least two decay steps remain. The schedule
+is computed from WALDO's committed step and total budget, including on resume.
+BF16 is refused on unsupported devices; evaluation uses the same precision.

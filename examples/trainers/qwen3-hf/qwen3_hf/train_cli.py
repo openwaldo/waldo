@@ -84,16 +84,17 @@ def encoded(record, device):
     return ids, labels
 
 
-def nll(model, record, device):
+def nll(model, record, device, precision='float32'):
     ids, labels = encoded(record, device)
-    logits = model(input_ids=ids).logits[:, :-1].float()
+    with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=precision == 'bf16'):
+        logits = model(input_ids=ids).logits[:, :-1].float()
     return torch.nn.functional.cross_entropy(logits.reshape(-1, logits.shape[-1]), labels.flatten(), ignore_index=-100, reduction='sum')
 
 
 @torch.no_grad()
-def evaluate(model, records, device, step, tokens):
+def evaluate(model, records, device, step, tokens, precision='float32'):
     model.eval()
-    loss = sum(nll(model, r, device).item() for r in records)
+    loss = sum(nll(model, r, device, precision).item() for r in records)
     targets = sum(sum(r['loss_mask']) for r in records)
     size = sum(r['text_bytes'] for r in records)
     model.train()
@@ -127,8 +128,37 @@ def save_weights(model, directory):
     path.write_text(json.dumps(config, indent=2) + '\n')
 
 
+def validate_tokenizer(config, tokenizer):
+    if config.vocab_size != tokenizer['vocabulary_size']:
+        raise ValueError('architecture/tokenizer vocabulary mismatch')
+    for name, field in [('pad', 'pad_id'), ('bos', 'bos_id'), ('eos', 'eos_id')]:
+        if field in tokenizer and getattr(config, name + '_token_id') != tokenizer[field]:
+            raise ValueError('architecture/tokenizer special-token ID mismatch')
+    if tokenizer.get('name') == 'qwen3-pinned':
+        from .qwen_tokenizer.assets import CONFIGURATION, VOCABULARY_SIZE, SPECIAL_TOKENS, load
+        if config.vocab_size != VOCABULARY_SIZE or any(
+                getattr(config, name + '_token_id') != value for name, value in SPECIAL_TOKENS.items()):
+            raise ValueError('architecture/Qwen3 tokenizer mismatch')
+        load(CONFIGURATION)
+    elif config.vocab_size != 259:
+        raise ValueError('reference byte tokenizer requires vocabulary 259')
+
+
+def learning_rate(params, completed, steps):
+    warmup = params['warmup_steps']
+    if completed < warmup:
+        factor = (completed + 1) / warmup
+    elif params['lr_schedule'] == 'cosine':
+        progress = (completed - warmup) / max(1, steps - warmup - 1)
+        factor = 0.5 * (1 + math.cos(math.pi * progress))
+    else:
+        factor = 1.0
+    return params['learning_rate'] * factor
+
+
 def execute(begin, evaluating=False):
-    params = begin['parameters']['external_trainer_parameters']
+    params = defaults('parameters', begin['parameters']['external_trainer_parameters'])
+    precision = params['precision']
     data = begin['data']
     world = begin['world']['world_size']
     distributed = world > 1 and not evaluating
@@ -149,6 +179,11 @@ def execute(begin, evaluating=False):
     config._attn_implementation = params['attn_implementation']
     if config.vocab_size != begin['tokenizer']['vocabulary_size']:
         raise ValueError('architecture/tokenizer vocabulary mismatch')
+    validate_tokenizer(config, begin['tokenizer'])
+    if precision == 'bf16' and (device.type != 'cuda' or not torch.cuda.is_bf16_supported()):
+        raise ValueError('bf16 requires a supported CUDA device')
+    if params['warmup_steps'] > data['steps']:
+        raise ValueError('warmup_steps exceeds training steps')
     model = Qwen3ForCausalLM(config).to(device)
     if begin.get('initialization'):
         load_model(model, begin['initialization']['path'], strict=True)
@@ -182,7 +217,7 @@ def execute(begin, evaluating=False):
     if evaluating:
         if value['kind'] != 'end':
             raise ValueError('unexpected evaluation record')
-        emit('evaluate', evaluation=evaluate(model, records, device, 0, 0))
+        emit('evaluate', evaluation=evaluate(model, records, device, 0, 0, precision))
         return
     ordinal = history['step'] * data['batch_size']
     while history['step'] < data['steps']:
@@ -221,12 +256,14 @@ def execute(begin, evaluating=False):
                     counts[corpus] = counts.get(corpus, 0) + count
         if denominator.item() <= 0:
             raise ValueError('empty supervised step')
+        for group in optimizer.param_groups:
+            group['lr'] = learning_rate(params, history['step'], data['steps'])
         optimizer.zero_grad(set_to_none=True)
         observed = torch.zeros((), device=device)
         for i, record in enumerate(batch):
             context = wrapped.no_sync() if distributed and i + 1 < len(batch) else contextlib.nullcontext()
             with context:
-                loss = nll(wrapped, record, device) / denominator
+                loss = nll(wrapped, record, device, precision) / denominator
                 observed += loss.detach()
                 (loss * world).backward()
         if distributed:
@@ -239,7 +276,7 @@ def execute(begin, evaluating=False):
         step, tokens = history['step'], sum(history['consumption'].values())
         emit('event', event=dict(kind='progress', step=step, tokens=tokens, loss=observed.item()))
         due = step == 1 or step == data['steps'] or (data['evaluate_every'] > 0 and step % data['evaluate_every'] == 0)
-        metric = evaluate(model, records, device, step, tokens) if records and due else None
+        metric = evaluate(model, records, device, step, tokens, precision) if records and due else None
         if metric:
             history['evaluations'].append(metric)
             if history['selected'] is None or metric['loss'] < history['selected']['value'] or data['artifact_selection'] == 'final':
@@ -274,8 +311,12 @@ def execute(begin, evaluating=False):
         if history['selected']:
             load_model(model, best / 'model.safetensors', strict=True)
         save_weights(model, paths['artifacts'])
-        from .tokenizer_cli import save_assets
-        save_assets(paths['artifacts'], config.max_position_embeddings)
+        if begin['tokenizer'].get('name') == 'qwen3-pinned':
+            from .qwen_tokenizer.assets import save_assets
+            save_assets(paths['artifacts'])
+        else:
+            from .tokenizer_cli import save_assets
+            save_assets(paths['artifacts'], config.max_position_embeddings)
         published = Qwen3ForCausalLM.from_pretrained(paths['artifacts'], local_files_only=True,
             trust_remote_code=False, attn_implementation=params['attn_implementation']).to(device)
         result = dict(steps=data['steps'], consumed_tokens=tokens, artifact_profile='huggingface',
@@ -285,7 +326,7 @@ def execute(begin, evaluating=False):
             evaluations=history['evaluations'], selected_checkpoint=selected,
             environment={'torch': torch.__version__, 'transformers': transformers.__version__, 'device': str(device)})
         if records:
-            result['artifact_evaluation'] = evaluate(published, records, device, selected['step'], selected['tokens'])
+            result['artifact_evaluation'] = evaluate(published, records, device, selected['step'], selected['tokens'], precision)
         emit('complete', complete=result)
     if distributed:
         torch.distributed.barrier()
