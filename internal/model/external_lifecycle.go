@@ -137,6 +137,10 @@ func (b Builder) openExternal(ctx context.Context, c Compose, scratch string) (e
 		}
 		te := environment
 		tr := request
+		// The coordinator tokenizes before rank partitioning. The codec is one
+		// local service, even when the trainer uses a distributed world.
+		tr.Profile = "single-process"
+		tr.World = applaunch.World{Nodes: 1, ProcessesPerNode: 1, WorldSize: 1}
 		tr.Source = ts
 		tr.SharedEnvironment = &source
 		var identityEnvironment *ApplicationEnvironment

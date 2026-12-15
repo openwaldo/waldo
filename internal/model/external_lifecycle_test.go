@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/openwaldo/waldo/internal/model/applaunch"
 	"github.com/openwaldo/waldo/internal/model/application"
 	"github.com/openwaldo/waldo/internal/model/pythonenv"
 	"github.com/openwaldo/waldo/internal/testpython"
@@ -305,5 +306,37 @@ func TestTokenizerStaticValidation(t *testing.T) {
 	c.Tokenizer.Configuration["unknown"] = true
 	if err := b.CheckExternalCompose(context.Background(), c); err == nil {
 		t.Fatal("invalid configuration accepted")
+	}
+}
+
+func TestDistributedTrainerKeepsTokenizerSingleProcess(t *testing.T) {
+	for _, separate := range []bool{false, true} {
+		t.Run(fmt.Sprint(separate), func(t *testing.T) {
+			b, c, _ := tokenizerLifecycleFixture(t, separate, false)
+			resolve := b.External.ResolveSource
+			b.External.ResolveSource = func(ctx context.Context, cache string, source application.Source, kind, environment string) (application.ResolvedSource, error) {
+				resolved, err := resolve(ctx, cache, source, kind, environment)
+				if kind == "waldo-trainer" {
+					resolved.Manifest.LaunchProfiles = []string{"single-process", "distributed"}
+				}
+				return resolved, err
+			}
+			b.External.Profile = "distributed"
+			b.External.World = applaunch.World{Nodes: 1, ProcessesPerNode: 2, WorldSize: 2}
+			session, err := b.openExternal(context.Background(), c, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.close()
+			if session.request.Profile != "distributed" || session.request.World.WorldSize != 2 {
+				t.Fatal("trainer topology changed")
+			}
+			if session.tokenizerRequest.Profile != "single-process" || session.tokenizerRequest.World != (applaunch.World{Nodes: 1, ProcessesPerNode: 1, WorldSize: 1}) {
+				t.Fatal("tokenizer inherited trainer topology")
+			}
+			if got := session.codec.Count("hello"); got != 5 {
+				t.Fatalf("codec count = %d", got)
+			}
+		})
 	}
 }
