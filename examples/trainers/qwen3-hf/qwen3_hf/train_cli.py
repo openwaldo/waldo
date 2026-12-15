@@ -50,8 +50,8 @@ def runtime():
                for i in range(torch.cuda.device_count())] if cuda else [
                    dict(name='CPU', kind='cpu', memory_bytes=os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES'))]
     driver = 'unavailable'
-    if cuda:
-        driver = subprocess.check_output(['nvidia-smi', '--query-gpu=driver_version', '--format=csv,noheader'], text=True).strip()
+    if cuda and Path('/usr/bin/nvidia-smi').is_file():
+        driver = subprocess.check_output(['/usr/bin/nvidia-smi', '--query-gpu=driver_version', '--format=csv,noheader'], text=True).strip()
     return dict(frameworks={'torch': torch.__version__, 'transformers': transformers.__version__},
                 devices=devices, driver=driver, cuda=torch.version.cuda or 'unavailable')
 
