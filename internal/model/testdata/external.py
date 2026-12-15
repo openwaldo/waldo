@@ -30,7 +30,7 @@ def save(directory, path, raw, role, fmt):
 request = json.loads(sys.stdin.readline())
 command = sys.argv[1]
 if command == 'resolve':
-    parameters = dict(rate=0.1, **request['parameters']['external_trainer_parameters'])
+    parameters = {'rate': 0.1, **request['parameters']['external_trainer_parameters']}
     emit('resolve', parameters=dict(external_trainer_parameters=parameters),
          batch=dict(micro_batch_sequences=request['data']['batch_size'], accumulation_steps=1, world_size=1),
          runtime=dict(frameworks={'stdlib-fixture': '1'}, devices=[dict(name='cpu', kind='cpu', memory_bytes=1024)], driver='unavailable', cuda='unavailable'))

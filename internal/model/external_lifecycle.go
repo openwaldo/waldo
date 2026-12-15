@@ -25,8 +25,14 @@ import (
 
 // ExternalOptions contains local acquisition policy. It never enters identity.
 type ExternalOptions struct {
-	Cache  string
-	Python string
+	Profile       string
+	World         applaunch.World
+	NCCLInterface string
+	NCCLHCA       string
+	NCCLGDRLevel  string
+	Hosts         []string
+	Cache         string
+	Python        string
 	// ResolveSource and EnsureEnvironment permit offline embeddings and fixtures.
 	ResolveSource     func(context.Context, string, application.Source, string, string) (application.ResolvedSource, error)
 	EnsureEnvironment func(context.Context, application.ResolvedSource, string, string, string) (pythonenv.Result, error)
@@ -107,7 +113,14 @@ func (b Builder) openExternal(ctx context.Context, c Compose, scratch string) (e
 	if err = os.MkdirAll(scratch, 0700); err != nil {
 		return out, err
 	}
-	request := applaunch.Request{Source: source, Environment: environment, Scratch: scratch, Profile: "single-process", World: applaunch.World{Nodes: 1, WorldSize: 1, ProcessesPerNode: 1}}
+	profile, world := b.External.Profile, b.External.World
+	if profile == "" {
+		profile = "single-process"
+	}
+	if world == (applaunch.World{}) {
+		world = applaunch.World{Nodes: 1, WorldSize: 1, ProcessesPerNode: 1}
+	}
+	request := applaunch.Request{Source: source, Environment: environment, Scratch: scratch, Profile: profile, World: world, NCCLInterface: b.External.NCCLInterface, NCCLHCA: b.External.NCCLHCA, NCCLGDRLevel: b.External.NCCLGDRLevel}
 	var objectives []string
 	for _, s := range c.Stages {
 		objectives = append(objectives, s.Objective)
@@ -263,6 +276,9 @@ func (s externalSession) prepare(ctx context.Context, prepared PreparedStage) (e
 func (b Builder) composeExternal(ctx context.Context, name string, c Compose, prepared []PreparedStage, base *Inspection) (Inspection, error) {
 	if err := ValidateName(name); err != nil {
 		return Inspection{}, err
+	}
+	if b.External.World.Nodes > 1 && b.MultiNode.Publish == nil {
+		return Inspection{}, fmt.Errorf("external multi-node training requires hostfile/Fuzzball orchestration")
 	}
 	if len(prepared) != len(c.Stages) {
 		return Inspection{}, fmt.Errorf("prepared external stages do not match compose")
@@ -438,7 +454,7 @@ func externalExecution(s externalSession, r trainerapp.Resolved) (training.Execu
 			}
 			for _, entry := range e.Environment {
 				key, value, ok := strings.Cut(entry, "=")
-				if ok && (key == "CUDA_VISIBLE_DEVICES" || key == "CUBLAS_WORKSPACE_CONFIG" || key == "LANG" || key == "LC_ALL" || key == "WALDO_PROTOCOL") {
+				if ok && key != "HOME" && key != "PATH" {
 					launch.Environment[key] = value
 				}
 			}
@@ -457,7 +473,7 @@ func externalExecution(s externalSession, r trainerapp.Resolved) (training.Execu
 	if s.tokenizerRequest != nil {
 		environments["tokenizer"] = s.tokenizerRequest.Environment.Run.ExternalEnvironmentEvidence
 	}
-	return training.Execution{Backend: training.Identity{Name: "external", Revision: s.source.ManifestSHA256}, Framework: "external", Runtime: "Python " + s.environment.Identity.InterpreterVersion, Host: training.Host{OS: runtime.GOOS, Architecture: runtime.GOARCH}, Nodes: 1, WorldSize: 1, External: &training.ExternalExecution{Frameworks: r.Runtime.Frameworks, Devices: r.Runtime.Devices, Launches: launches, Profile: "single-process", Launcher: "python", Determinism: "required", Batch: training.ExternalBatch{MicroBatchSequences: r.Batch.MicroBatchSequences, AccumulationSteps: r.Batch.AccumulationSteps}, Environments: environments, TokenizerRuntime: tokenizerRuntime}}, nil
+	return training.Execution{Backend: training.Identity{Name: "external", Revision: s.source.ManifestSHA256}, Framework: "external", Runtime: "Python " + s.environment.Identity.InterpreterVersion, Host: training.Host{OS: runtime.GOOS, Architecture: runtime.GOARCH}, Nodes: s.request.World.Nodes, WorldSize: s.request.World.WorldSize, External: &training.ExternalExecution{Frameworks: r.Runtime.Frameworks, Devices: r.Runtime.Devices, Launches: launches, Profile: s.request.Profile, Launcher: externalLauncher(s.request.Profile), Determinism: "required", Batch: training.ExternalBatch{MicroBatchSequences: r.Batch.MicroBatchSequences, AccumulationSteps: r.Batch.AccumulationSteps}, Environments: environments, TokenizerRuntime: tokenizerRuntime}}, nil
 }
 func (b Builder) runExternal(ctx context.Context, inspection Inspection, c Compose, p externalStage, s externalSession) error {
 	stage := p.prepared.Stage
@@ -465,6 +481,8 @@ func (b Builder) runExternal(ctx context.Context, inspection Inspection, c Compo
 	if err != nil {
 		return err
 	}
+	execution.External.Hosts = append([]string(nil), b.External.Hosts...)
+	execution.External.Launches = append(execution.External.Launches, b.MultiNode.ExternalLaunches...)
 	if err = execution.External.Validate(execution.WorldSize, p.parameters.BatchSize); err != nil {
 		return err
 	}
@@ -534,7 +552,7 @@ func (b Builder) runExternal(ctx context.Context, inspection Inspection, c Compo
 	if err != nil {
 		return err
 	}
-	begin := trainerapp.Begin{Paths: trainerapp.Paths{Artifacts: filepath.Join(directory, "artifacts"), Checkpoints: filepath.Join(home, "checkpoints"), Scratch: home}, ModelID: inspection.Model.ID, RunID: run.ID, Stage: stage.Name, Objective: stage.Objective, Data: externalData(p.parameters), Architecture: c.Architecture.External.Values, ArchitectureSHA256: inspection.Model.ArchitectureSHA256, Parameters: p.resolved.Parameters, ParametersSHA256: p.resolved.ParametersSHA256, Batch: p.resolved.Batch, Tokenizer: s.tokenizer, EvaluationSet: p.partition.Evaluation, Determinism: "required", World: request.World, CheckpointDirectory: filepath.Join(directory, "bundles"), ExecutionConfig: trainerapp.ExecutionConfig{Profile: "single-process", Launcher: "python", TrainerEnvironment: s.environment.Run.ExternalEnvironmentEvidence}}
+	begin := trainerapp.Begin{Paths: trainerapp.Paths{Artifacts: filepath.Join(directory, "artifacts"), Checkpoints: filepath.Join(home, "checkpoints"), Scratch: home}, ModelID: inspection.Model.ID, RunID: run.ID, Stage: stage.Name, Objective: stage.Objective, Data: externalData(p.parameters), Architecture: c.Architecture.External.Values, ArchitectureSHA256: inspection.Model.ArchitectureSHA256, Parameters: p.resolved.Parameters, ParametersSHA256: p.resolved.ParametersSHA256, Batch: p.resolved.Batch, Tokenizer: s.tokenizer, EvaluationSet: p.partition.Evaluation, Determinism: "required", World: request.World, CheckpointDirectory: filepath.Join(directory, "bundles"), ExecutionConfig: trainerapp.ExecutionConfig{Profile: request.Profile, Launcher: externalLauncher(request.Profile), TrainerEnvironment: s.environment.Run.ExternalEnvironmentEvidence}}
 	for _, d := range []string{begin.Paths.Artifacts, begin.Paths.Checkpoints, begin.CheckpointDirectory} {
 		if err = os.MkdirAll(d, 0700); err != nil {
 			return err
@@ -593,17 +611,39 @@ func (b Builder) runExternal(ctx context.Context, inspection Inspection, c Compo
 	if err = persist(); err != nil {
 		return err
 	}
-	complete, trainErr := client.Train(ctx, begin, p.evaluations, source, func(e trainerapp.Event) error {
-		if e.DurableCheckpoint != nil {
-			run.External.Checkpoints = append(run.External.Checkpoints, *e.DurableCheckpoint)
+	complete, trainErr := func() (trainerapp.Complete, error) {
+		if request.World.Nodes > 1 {
+			if b.MultiNode.Publish == nil {
+				return trainerapp.Complete{}, fmt.Errorf("external multi-node training requires hostfile/Fuzzball orchestration")
+			}
+			node := ExternalNodePlan{Compose: c, Plan: inspection.Plan, BOM: bom, Begin: begin, ExecutionConfig: begin.ExecutionConfig, CheckpointIdentity: begin.CheckpointIdentity, CheckpointDirectory: begin.CheckpointDirectory, Python: b.External.Python}
+			node.Begin.Resume = nil
+			if len(run.External.Checkpoints) > 0 {
+				ref := run.External.Checkpoints[len(run.External.Checkpoints)-1]
+				node.Checkpoint = &ref
+			}
+			ordinal := 0
+			for i, st := range c.Stages {
+				if st.Name == stage.Name {
+					ordinal = i + 1
+				}
+			}
+			if err := b.MultiNode.Publish(MultiNodePlan{Kind: ExternalMultiNodePlanKind, Schema: MultiNodePlanSchema, RunID: run.ID, Stage: stage.Name, StageOrdinal: ordinal, StageCount: len(c.Stages), Nodes: request.World.Nodes, External: &node}); err != nil {
+				return trainerapp.Complete{}, err
+			}
 		}
-		if e.Evaluation != nil {
-			run.External.Evaluations = append(run.External.Evaluations, *e.Evaluation)
-		}
-		telemetry := e.Telemetry()
-		b.report(Progress{Phase: "training", Stage: stage.Name, RunID: run.ID, Training: &telemetry})
-		return errors.Join(persist(), ctx.Err())
-	})
+		return client.Train(ctx, begin, p.evaluations, source, func(e trainerapp.Event) error {
+			if e.DurableCheckpoint != nil {
+				run.External.Checkpoints = append(run.External.Checkpoints, *e.DurableCheckpoint)
+			}
+			if e.Evaluation != nil {
+				run.External.Evaluations = append(run.External.Evaluations, *e.Evaluation)
+			}
+			telemetry := e.Telemetry()
+			b.report(Progress{Phase: "training", Stage: stage.Name, RunID: run.ID, Training: &telemetry})
+			return errors.Join(persist(), ctx.Err())
+		})
+	}()
 	run.Finished = formatTime(b.clock()())
 	run.State = RunComplete
 	if trainErr != nil {
@@ -640,6 +680,9 @@ func (b Builder) CheckExternalCompose(ctx context.Context, c Compose) error {
 	return err
 }
 func (b Builder) evaluateExternal(ctx context.Context, inspection Inspection, prepared PreparedStage) (Evaluation, error) {
+	// Evaluate-only is a standalone scoring command, not a training rendezvous.
+	b.External.Profile = "single-process"
+	b.External.World = applaunch.World{Nodes: 1, ProcessesPerNode: 1, WorldSize: 1}
 	var c Compose
 	if err := readJSON(filepath.Join(inspection.Path, "COMPOSE.json"), &c); err != nil {
 		return Evaluation{}, err

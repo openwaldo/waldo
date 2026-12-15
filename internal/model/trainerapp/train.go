@@ -690,3 +690,22 @@ func (b Begin) MarshalJSON() ([]byte, error) {
 	}
 	return json.Marshal(fields)
 }
+
+// UnmarshalJSON decodes the private coordinator handoff using the wire shape.
+func (b *Begin) UnmarshalJSON(raw []byte) error {
+	type plain Begin
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	var parameters Parameters
+	if err := json.Unmarshal(fields["parameters"], &parameters); err != nil {
+		return err
+	}
+	fields["parameters"], _ = json.Marshal(parameters.ExternalTrainerParameters)
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, (*plain)(b))
+}

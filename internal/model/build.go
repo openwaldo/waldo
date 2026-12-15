@@ -64,13 +64,15 @@ type Builder struct {
 }
 
 type MultiNodeHandoff struct {
-	RendezvousID  string
-	Nodes         int
-	StageOrdinal  int
-	StageCount    int
-	PrepareResume func(string, *training.ResumePoint) error
-	Publish       func(MultiNodePlan) error
-	Cleanup       func()
+	ExternalLaunches []training.ExternalLaunch
+	Hosts            []string
+	RendezvousID     string
+	Nodes            int
+	StageOrdinal     int
+	StageCount       int
+	PrepareResume    func(string, *training.ResumePoint) error
+	Publish          func(MultiNodePlan) error
+	Cleanup          func()
 }
 
 // ResolveBackend selects and validates the same training harness used by a
