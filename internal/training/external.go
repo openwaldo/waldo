@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -176,6 +177,22 @@ func (e ExternalExecution) Validate(worldSize int, batchSize int64) error {
 			case "CUDA_VISIBLE_DEVICES":
 				if !regexp.MustCompile(`^[A-Za-z0-9,._-]*$`).MatchString(value) {
 					return fmt.Errorf("invalid CUDA device selection")
+				}
+			case "NCCL_IB_DISABLE", "NCCL_DMABUF_ENABLE":
+				if value != "0" && value != "1" {
+					return fmt.Errorf("invalid NCCL boolean")
+				}
+			case "NCCL_MIN_NCHANNELS":
+				if value != "8" {
+					return fmt.Errorf("invalid NCCL channel policy")
+				}
+			case "NCCL_NET_GDR_LEVEL":
+				if !slices.Contains([]string{"LOC", "PIX", "PXB", "PHB", "SYS"}, value) {
+					return fmt.Errorf("invalid NCCL GDR level")
+				}
+			case "NCCL_SOCKET_IFNAME", "NCCL_IB_HCA":
+				if !regexp.MustCompile(`^[A-Za-z0-9_=^,.:/-]+$`).MatchString(value) {
+					return fmt.Errorf("invalid NCCL device selection")
 				}
 			case "CUBLAS_WORKSPACE_CONFIG":
 				if value != ":4096:8" && value != ":16:8" {

@@ -9,10 +9,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/openwaldo/waldo/internal/model/application"
 	"github.com/openwaldo/waldo/internal/model/pythonenv"
+	"github.com/openwaldo/waldo/internal/training"
 )
 
 const StderrLimit = 64 * 1024
@@ -49,6 +52,7 @@ type Request struct {
 	SharedEnvironment *application.ResolvedSource
 	NCCLInterface     string
 	NCCLHCA           string
+	NCCLGDRLevel      string
 }
 
 // Evidence is run-only provenance. The lifecycle caller must persist it in the
@@ -139,6 +143,11 @@ func Prepare(r Request) (Evidence, error) {
 			argv = append(argv, fmt.Sprintf("--nnodes=%d", r.World.Nodes), fmt.Sprintf("--node-rank=%d", r.World.NodeRank), "--master-addr="+r.World.MasterAddress, fmt.Sprintf("--master-port=%d", r.World.MasterPort))
 		}
 	}
+	if launcher == "torchrun" {
+		// torchrun's default child command omits interpreter isolation flags.
+		// Supply the pinned Python explicitly for every rank as well as the launcher.
+		argv = append(argv, "--no-python", filepath.Join(r.Environment.Run.CachePath, "bin", "python"), "-E", "-s", "-B")
+	}
 	if m.Entrypoint.Module != "" {
 		argv = append(argv, "-m", m.Entrypoint.Module)
 	} else {
@@ -146,9 +155,13 @@ func Prepare(r Request) (Evidence, error) {
 	}
 	argv = append(argv, command)
 	argv = append(argv, r.Args...)
-	environment := []string{"WALDO_PROTOCOL=1", "PATH=" + filepath.Join(r.Environment.Run.CachePath, "bin"), "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "HOME=" + r.Scratch}
+	environment := []string{"WALDO_PROTOCOL=1", "PATH=" + filepath.Join(r.Environment.Run.CachePath, "bin"), "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "HOME=" + r.Scratch, "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1"}
 	if launcher == "torchrun" {
-		return e, fmt.Errorf("distributed external launch is not implemented yet")
+		var err error
+		environment, err = training.NCCLEnvironment(environment, r.World.Nodes, net.JoinHostPort(r.World.MasterAddress, strconv.Itoa(r.World.MasterPort)), r.NCCLInterface, r.NCCLHCA, r.NCCLGDRLevel)
+		if err != nil {
+			return e, err
+		}
 	}
 	for _, name := range []string{"CUDA_VISIBLE_DEVICES", "CUBLAS_WORKSPACE_CONFIG"} {
 		if value, ok := os.LookupEnv(name); ok {
