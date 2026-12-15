@@ -20,7 +20,6 @@ import tempfile
 import tomllib
 import urllib.parse
 import urllib.request
-import venv
 import zipfile
 
 # pip is host tooling, never implicitly added to the target environment.
@@ -158,7 +157,7 @@ def verify_packages(root, expected, baseline):
     if cfg.get("include-system-site-packages") != "false":
         fail("pyvenv.cfg must have include-system-site-packages = false")
     site = site_path(root)
-    installed, owned = {}, set()
+    installed, owned = {}, {}
     for dist in sorted(site.glob("*.dist-info")):
         if dist.is_symlink():
             fail(f"symlink distribution: {dist.name}")
@@ -186,9 +185,12 @@ def verify_packages(root, expected, baseline):
             value, hash_value, size = row
             path = safe_record_path(root, site, value)
             rel = path.relative_to(root).as_posix()
-            if rel in owned or rel in baseline:
+            evidence = (hash_value, size)
+            # CUDA wheels share namespace __init__.py files. Every owner must
+            # attest exactly the same bytes; missing/conflicting hashes fail.
+            if rel in baseline or (rel in owned and (not hash_value or owned[rel] != evidence)):
                 fail(f"overlapping installed file: {rel}")
-            owned.add(rel)
+            owned[rel] = evidence
             if path == record:
                 if hash_value or size:
                     fail(f"RECORD must not hash itself: {name}")
@@ -215,7 +217,7 @@ def verify_packages(root, expected, baseline):
     for rel, evidence in baseline.items():
         if current.get(rel) != evidence:
             fail(f"modified venv baseline file: {rel}")
-    extra = set(current) - owned - set(baseline)
+    extra = set(current) - set(owned) - set(baseline)
     if extra:
         fail("unattested extra file: " + sorted(extra)[0])
     return current
@@ -264,7 +266,7 @@ def check_wheel(path, baseline):
 
 
 def run(args):
-    completed = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    completed = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, umask=0o077,
                                env={"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/"), "LANG": "C.UTF-8", "PIP_CONFIG_FILE": os.devnull})
     if completed.returncode:
         fail(f"environment command failed ({args[0]}): {completed.stderr[-8192:]}")
@@ -407,7 +409,9 @@ def ensure_locked(request, action="ensure"):
     temp = Path(tempfile.mkdtemp(prefix=".python-env-", dir=cache))
     env = Path(tempfile.mkdtemp(prefix=".python-venv-", dir=cache))
     try:
-        venv.EnvBuilder(with_pip=False, system_site_packages=False, symlinks=True).create(env)
+        # A private subprocess umask covers venv directories and wheel data
+        # without changing process-global state in concurrent callers.
+        run([sys.executable, "-I", "-m", "venv", "--without-pip", "--symlinks", str(env)])
         baseline = inventory(env)
         wheelhouse = temp / "wheels"
         wheelhouse.mkdir()
@@ -432,6 +436,7 @@ def ensure_locked(request, action="ensure"):
         receipt = {"kind": "waldo-python-environment", "schema": 1, "identity": {k: v for k, v in identity.items() if k != "name"},
                    "installer_version": pip_version, "baseline": baseline, "files": files}
         (env / RECEIPT).write_text(json.dumps(receipt, sort_keys=True) + "\n")
+        (env / RECEIPT).chmod(0o600)
         receipt_digest = digest(env / RECEIPT)
         verify(env, identity, expected, receipt_digest)
         freeze(env)

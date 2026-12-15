@@ -23,7 +23,7 @@ env = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(env)
 
 
-def make_wheel(extra=None):
+def make_wheel(extra=None, name="sample"):
     files = {
         'sample/__init__.py': b'def main():\n    print("working")\n',
         'sample-1.0.dist-info/METADATA': b'Metadata-Version: 2.1\nName: sample\nVersion: 1.0\n',
@@ -31,12 +31,13 @@ def make_wheel(extra=None):
         'sample-1.0.dist-info/entry_points.txt': b'[console_scripts]\nsample-cli = sample:main\n',
     }
     files.update(extra or {})
+    files = {key.replace('sample', name): data.replace(b'sample', name.encode()) for key, data in files.items()}
     record = io.StringIO()
     writer = csv.writer(record)
-    for name, data in files.items():
-        writer.writerow([name, 'sha256=' + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b'=').decode(), len(data)])
-    writer.writerow(['sample-1.0.dist-info/RECORD', '', ''])
-    files['sample-1.0.dist-info/RECORD'] = record.getvalue().encode()
+    for member, data in files.items():
+        writer.writerow([member, 'sha256=' + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b'=').decode(), len(data)])
+    writer.writerow([f'{name}-1.0.dist-info/RECORD', '', ''])
+    files[f'{name}-1.0.dist-info/RECORD'] = record.getvalue().encode()
     output = io.BytesIO()
     with zipfile.ZipFile(output, 'w') as z:
         for name, data in files.items():
@@ -83,6 +84,35 @@ hashes = {{sha256 = "{hashlib.sha256(self.wheel).hexdigest()}"}}
                 p = Path(base, name)
                 if not p.is_symlink():
                     p.chmod(p.stat().st_mode | 0o200)
+
+    def test_shared_namespace_requires_identical_attestations(self):
+        for identical in (True, False):
+            with self.subTest(identical=identical):
+                self.request['cache'] = str(self.temp / str(identical))
+                self.wheel = make_wheel({'shared/__init__.py': b''})
+                first = self.lock_text()
+                other = make_wheel({'shared/__init__.py': b'' if identical else b'# conflicting'}, name='other')
+                second = first[first.index('[[packages]]'):].replace('sample', 'other').replace(
+                    hashlib.sha256(self.wheel).hexdigest(), hashlib.sha256(other).hexdigest())
+                self.lock.write_text(first + second)
+                self.download.side_effect = lambda url, **kw: Response(other if 'other-' in url else self.wheel)
+                if identical:
+                    result, _, _ = self.create()
+                    self.assertEqual(env.ensure(self.request), result)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'RECORD mismatch|overlapping'):
+                        self.create()
+
+    def test_shared_data_with_permissive_caller_umask(self):
+        self.wheel = make_wheel({'sample-1.0.data/data/share/sample/readme.txt': b'reference'})
+        self.lock.write_text(self.lock_text())
+        previous = env.os.umask(0o002)
+        try:
+            result, root, _ = self.create()
+        finally:
+            env.os.umask(previous)
+        self.assertEqual((root / 'share/sample/readme.txt').read_bytes(), b'reference')
+        self.assertEqual(env.ensure(self.request), result)
 
     def test_matching_cache_reverify_without_install(self):
         result, root, site = self.create()
