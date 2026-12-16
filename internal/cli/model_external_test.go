@@ -60,7 +60,12 @@ environments:
 `, python.Version)
 	if len(output) > 0 && output[0] == "huggingface" {
 		manifest = strings.Replace(manifest, "output: safetensors", "output: huggingface", 1)
-		code = []byte(strings.ReplaceAll(string(code), "artifacts=[artifact], artifact_profile='safetensors'", "artifacts=[artifact, save(begin['paths']['artifacts'], 'config.json', b'{\"model_type\":\"qwen3\"}', 'configuration', 'json'), save(begin['paths']['artifacts'], 'tokenizer.json', b'{}', 'tokenizer', 'json'), save(begin['paths']['artifacts'], 'tokenizer_config.json', b'{\"tokenizer_class\":\"PreTrainedTokenizerFast\"}', 'tokenizer', 'json')], artifact_profile='huggingface'"))
+		// An optional second argument replaces the published Python artifact list.
+		published := "artifact, save(begin['paths']['artifacts'], 'config.json', b'{\"model_type\":\"qwen3\"}', 'configuration', 'json'), save(begin['paths']['artifacts'], 'tokenizer.json', b'{}', 'tokenizer', 'json'), save(begin['paths']['artifacts'], 'tokenizer_config.json', b'{\"tokenizer_class\":\"PreTrainedTokenizerFast\"}', 'tokenizer', 'json')"
+		if len(output) > 1 {
+			published = output[1]
+		}
+		code = []byte(strings.ReplaceAll(string(code), "artifacts=[artifact], artifact_profile='safetensors'", "artifacts=["+published+"], artifact_profile='huggingface'"))
 	}
 	files := map[string][]byte{"app.py": code, "waldo-trainer.yaml": []byte(manifest), "architecture.json": []byte(`{"type":"object"}`), "parameters.json": []byte(`{"type":"object","properties":{"rate":{"type":"number"}},"additionalProperties":false}`), "pylock.toml": []byte("lock-version = \"1.0\"\ncreated-by = \"waldo-test\"\npackages = []\n")}
 	repoPath := filepath.Join(root, "repo")
