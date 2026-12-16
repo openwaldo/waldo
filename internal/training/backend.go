@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/openwaldo/waldo/internal/corpus"
@@ -416,25 +417,68 @@ type Progress struct {
 	Evaluations    []Evaluation `json:"evaluations,omitempty"`
 }
 
+// RoutingTelemetry carries first-class Sparse-MoE routing health observations
+// per ADR 0092. Aggregate loss alone does not prove healthy MoE utilization.
+type RoutingTelemetry struct {
+	ExpertUtilization     *float64 `json:"expert_utilization,omitempty"`
+	RouterEntropy         *float64 `json:"router_entropy,omitempty"`
+	MinLayerRouterEntropy *float64 `json:"min_layer_router_entropy,omitempty"`
+	LoadBalanceCV         *float64 `json:"load_balance_cv,omitempty"`
+	RouterAuxLoss         *float64 `json:"router_aux_loss,omitempty"`
+	DroppedTokenFraction  *float64 `json:"dropped_token_fraction,omitempty"`
+}
+
+func (routing RoutingTelemetry) Validate() error {
+	checkUnit := func(name string, value *float64) error {
+		if value != nil && (*value < 0 || *value > 1 || math.IsNaN(*value) || math.IsInf(*value, 0)) {
+			return fmt.Errorf("routing %s must be finite and in 0..1", name)
+		}
+		return nil
+	}
+	checkNonNeg := func(name string, value *float64) error {
+		if value != nil && (*value < 0 || math.IsNaN(*value) || math.IsInf(*value, 0)) {
+			return fmt.Errorf("routing %s must be finite and non-negative", name)
+		}
+		return nil
+	}
+	for _, check := range []error{
+		checkUnit("expert_utilization", routing.ExpertUtilization),
+		checkUnit("router_entropy", routing.RouterEntropy),
+		checkUnit("min_layer_router_entropy", routing.MinLayerRouterEntropy),
+		checkNonNeg("load_balance_cv", routing.LoadBalanceCV),
+		checkNonNeg("router_aux_loss", routing.RouterAuxLoss),
+		checkUnit("dropped_token_fraction", routing.DroppedTokenFraction),
+	} {
+		if check != nil {
+			return check
+		}
+	}
+	if routing.RouterEntropy != nil && routing.MinLayerRouterEntropy != nil && *routing.MinLayerRouterEntropy > *routing.RouterEntropy+1e-9 {
+		return fmt.Errorf("routing min_layer_router_entropy %.6f cannot exceed mean router_entropy %.6f", *routing.MinLayerRouterEntropy, *routing.RouterEntropy)
+	}
+	return nil
+}
+
 type Event struct {
-	Kind                 string      `json:"kind"`
-	Message              string      `json:"message,omitempty"`
-	Step                 int64       `json:"step,omitempty"`
-	Tokens               int64       `json:"tokens,omitempty"`
-	Loss                 *float64    `json:"loss,omitempty"`
-	GradientNorm         *float64    `json:"gradient_norm,omitempty"`
-	LearningRate         float64     `json:"learning_rate,omitempty"`
-	TokensPerSecond      float64     `json:"tokens_per_second,omitempty"`
-	DurationSeconds      float64     `json:"duration_seconds,omitempty"`
-	DataWaitSeconds      float64     `json:"data_wait_seconds,omitempty"`
-	PeakMemoryBytes      uint64      `json:"peak_memory_bytes,omitempty"`
-	TrainingFLOPs        float64     `json:"training_flops,omitempty"`
-	AchievedTFLOPS       float64     `json:"achieved_tflops,omitempty"`
-	ModelFLOPUtilization float64     `json:"model_flop_utilization,omitempty"`
-	SkippedSteps         int64       `json:"skipped_steps,omitempty"`
-	ETASeconds           int64       `json:"eta_seconds,omitempty"`
-	Checkpoint           *Checkpoint `json:"checkpoint,omitempty"`
-	Evaluation           *Evaluation `json:"evaluation,omitempty"`
+	Kind                 string            `json:"kind"`
+	Message              string            `json:"message,omitempty"`
+	Step                 int64             `json:"step,omitempty"`
+	Tokens               int64             `json:"tokens,omitempty"`
+	Loss                 *float64          `json:"loss,omitempty"`
+	GradientNorm         *float64          `json:"gradient_norm,omitempty"`
+	LearningRate         float64           `json:"learning_rate,omitempty"`
+	TokensPerSecond      float64           `json:"tokens_per_second,omitempty"`
+	DurationSeconds      float64           `json:"duration_seconds,omitempty"`
+	DataWaitSeconds      float64           `json:"data_wait_seconds,omitempty"`
+	PeakMemoryBytes      uint64            `json:"peak_memory_bytes,omitempty"`
+	TrainingFLOPs        float64           `json:"training_flops,omitempty"`
+	AchievedTFLOPS       float64           `json:"achieved_tflops,omitempty"`
+	ModelFLOPUtilization float64           `json:"model_flop_utilization,omitempty"`
+	SkippedSteps         int64             `json:"skipped_steps,omitempty"`
+	ETASeconds           int64             `json:"eta_seconds,omitempty"`
+	Routing              *RoutingTelemetry `json:"routing,omitempty"`
+	Checkpoint           *Checkpoint       `json:"checkpoint,omitempty"`
+	Evaluation           *Evaluation       `json:"evaluation,omitempty"`
 }
 
 type Artifact struct {
@@ -448,6 +492,7 @@ type Observation struct {
 	Steps              int64                `json:"steps"`
 	ConsumedTokens     int64                `json:"consumed_tokens"`
 	FinalLoss          *float64             `json:"final_loss,omitempty"`
+	Routing            *RoutingTelemetry    `json:"routing,omitempty"`
 	Checkpoints        []Checkpoint         `json:"checkpoints,omitempty"`
 	Evaluations        []Evaluation         `json:"evaluations,omitempty"`
 	SelectedCheckpoint *CheckpointSelection `json:"selected_checkpoint,omitempty"`

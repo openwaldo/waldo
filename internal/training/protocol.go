@@ -406,6 +406,11 @@ func (event Event) Validate() error {
 	if event.GradientNorm != nil && (*event.GradientNorm < 0 || math.IsNaN(*event.GradientNorm) || math.IsInf(*event.GradientNorm, 0)) {
 		return fmt.Errorf("worker event %q contains invalid gradient norm", event.Kind)
 	}
+	if event.Routing != nil {
+		if err := event.Routing.Validate(); err != nil {
+			return fmt.Errorf("worker event %q: %w", event.Kind, err)
+		}
+	}
 	for _, value := range []float64{event.LearningRate, event.TokensPerSecond, event.DurationSeconds, event.DataWaitSeconds, event.TrainingFLOPs, event.AchievedTFLOPS, event.ModelFLOPUtilization} {
 		if math.IsNaN(value) || math.IsInf(value, 0) {
 			return fmt.Errorf("worker event %q contains invalid telemetry", event.Kind)

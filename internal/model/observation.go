@@ -35,6 +35,11 @@ func validateBackendObservation(runDirectory string, planned PlannedStage, obser
 	if observation.FinalLoss != nil && (*observation.FinalLoss < 0 || math.IsNaN(*observation.FinalLoss) || math.IsInf(*observation.FinalLoss, 0)) {
 		return fmt.Errorf("reported final loss is not finite and non-negative")
 	}
+	if observation.Routing != nil {
+		if err := observation.Routing.Validate(); err != nil {
+			return fmt.Errorf("reported observation: %w", err)
+		}
+	}
 	seen := make(map[string]bool)
 	validateArtifact := func(artifact training.Artifact) error {
 		if artifact.Path == "" || filepath.IsAbs(filepath.FromSlash(artifact.Path)) {

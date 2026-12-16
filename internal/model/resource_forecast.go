@@ -18,16 +18,18 @@ const (
 )
 
 type ResourceForecast struct {
-	Catalog               string                  `json:"catalog"`
-	CatalogNote           string                  `json:"catalog_note,omitempty"`
-	Formula               string                  `json:"formula"`
-	ApproximateParameters uint64                  `json:"approximate_parameters"`
-	PlannedTokens         int64                   `json:"planned_tokens"`
-	EpochDerivedStages    []string                `json:"epoch_derived_stages,omitempty"`
-	TrainingFLOPs         float64                 `json:"training_flops"`
-	Fitness               FitnessAnalysis         `json:"fitness"`
-	Calibrations          []ForecastCalibration   `json:"calibrations,omitempty"`
-	Configurations        []HardwareConfiguration `json:"configurations,omitempty"`
+	Catalog                  string                  `json:"catalog"`
+	CatalogNote              string                  `json:"catalog_note,omitempty"`
+	Formula                  string                  `json:"formula"`
+	ApproximateParameters    uint64                  `json:"approximate_parameters"`
+	ActiveParametersPerToken uint64                  `json:"active_parameters_per_token,omitempty"`
+	TrainableParameters      uint64                  `json:"trainable_parameters,omitempty"`
+	PlannedTokens            int64                   `json:"planned_tokens"`
+	EpochDerivedStages       []string                `json:"epoch_derived_stages,omitempty"`
+	TrainingFLOPs            float64                 `json:"training_flops"`
+	Fitness                  FitnessAnalysis         `json:"fitness"`
+	Calibrations             []ForecastCalibration   `json:"calibrations,omitempty"`
+	Configurations           []HardwareConfiguration `json:"configurations,omitempty"`
 }
 
 // ForecastCalibration is aggregate, reproducible evidence from completed
@@ -115,14 +117,23 @@ func forecastPlanWithCalibration(plan Plan, calibrations []ForecastCalibration) 
 		plannedTokens += stage.PlannedTokens
 	}
 	parameters := plan.Forecast.ApproximateParameters
-	trainingFLOPs := 6 * float64(parameters) * float64(plannedTokens)
+	computeParameters := parameters
+	formula := forecastFormula
+	if plan.Forecast.ActiveParametersPerToken > 0 {
+		computeParameters = plan.Forecast.ActiveParametersPerToken
+		formula = "6 * active_parameters_per_token * planned_tokens / effective_throughput; memory uses total parameters; catalog estimates include 8% run overhead"
+	}
+	trainingFLOPs := 6 * float64(computeParameters) * float64(plannedTokens)
 	if math.IsInf(trainingFLOPs, 0) || math.IsNaN(trainingFLOPs) {
 		return ResourceForecast{}, fmt.Errorf("training workload is too large to forecast")
 	}
 	report := ResourceForecast{
-		Catalog: forecastCatalog, Formula: forecastFormula,
-		ApproximateParameters: parameters, PlannedTokens: plannedTokens,
-		TrainingFLOPs: trainingFLOPs,
+		Catalog: forecastCatalog, Formula: formula,
+		ApproximateParameters:    parameters,
+		ActiveParametersPerToken: plan.Forecast.ActiveParametersPerToken,
+		TrainableParameters:      plan.Forecast.TrainableParameters,
+		PlannedTokens:            plannedTokens,
+		TrainingFLOPs:            trainingFLOPs,
 	}
 	fitness, err := analyzeFitness(plan, plannedTokens, trainingFLOPs)
 	if err != nil {
