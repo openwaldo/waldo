@@ -347,7 +347,7 @@ func TestManifestCapabilityRefusals(t *testing.T) {
 }
 
 func TestSourceRepositoryForms(t *testing.T) {
-	for _, repository := range []string{"http://example.com/repo", "https:///repo", "https:repo", "https://example.com\\repo", "git@example.com:org/repo.git", "file:///srv/repo"} {
+	for _, repository := range []string{"http://example.com/repo", "https:///repo", "https:repo", "https://example.com\\repo", "https://example.com/org\\repo", "git@example.com:org/repo.git", "file:///srv/repo"} {
 		if err := (Source{Repository: repository, Commit: strings.Repeat("a", 40), Path: "."}).Validate(); err == nil || !strings.Contains(err.Error(), "HTTPS URL without credentials") {
 			t.Fatalf("accepted %q: %v", repository, err)
 		}
