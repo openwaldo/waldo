@@ -355,6 +355,168 @@ class DecoderBlock(nn.Module):
         return value + self.residual_dropout(self.feed_forward(self.ffn_norm(value)))
 
 
+RESIDUAL_OUT_SUFFIXES = (
+    "o_proj.weight",
+    "out_proj.weight",
+    "feed_forward.down.weight",
+    "down_proj.weight",
+    "experts_down",
+)
+DEPTH_SCALED_INITS = ("depth-scaled", "stiefel-depth-scaled", "axial-crystal")
+
+
+def is_residual_output_param(name):
+    return any(name.endswith(suffix) for suffix in RESIDUAL_OUT_SUFFIXES)
+
+
+def resolve_residual_lr_scale(architecture, optimizer_parameters):
+    """Return residual-output LR multiplier curing depth_scale x AdamW rank collapse."""
+    mode = (optimizer_parameters or {}).get("residual_lr_scale", "")
+    if mode == "none":
+        return 1.0
+    num_layers = max(int(architecture.get("layers", 1)), 1)
+    if mode == "depth-matched":
+        return 1.0 / math.sqrt(2.0 * num_layers)
+    if architecture.get("initialization", "normal") in DEPTH_SCALED_INITS:
+        return 1.0 / math.sqrt(2.0 * num_layers)
+    return 1.0
+
+
+@torch.no_grad()
+def stiefel_matrix(out_dim, in_dim, target_std):
+    """Draw a Haar-uniform semi-orthogonal matrix scaled to exact target RMS."""
+    rows, cols = int(out_dim), int(in_dim)
+    if rows >= cols:
+        sample = torch.randn((rows, cols), dtype=torch.float32)
+        q, r = torch.linalg.qr(sample, mode="reduced")
+        diag = torch.diagonal(r, 0)
+        q = q * torch.where(diag >= 0, torch.ones_like(diag), -torch.ones_like(diag)).unsqueeze(0)
+    else:
+        sample = torch.randn((cols, rows), dtype=torch.float32)
+        q, r = torch.linalg.qr(sample, mode="reduced")
+        diag = torch.diagonal(r, 0)
+        q = (q * torch.where(diag >= 0, torch.ones_like(diag), -torch.ones_like(diag)).unsqueeze(0)).T
+    rms = float(q.pow(2).mean().sqrt().item())
+    return q * (target_std / max(rms, 1e-12))
+
+
+@torch.no_grad()
+def orthogonalize_swiglu_up_vs_gate(w_up, w_gate, eps=1e-12):
+    """Row-wise Gram-Schmidt projection making SwiGLU up rows orthogonal to gate rows."""
+    g = w_gate.float()
+    u = w_up.float()
+    dot = (u * g).sum(dim=-1, keepdim=True)
+    gnorm2 = (g * g).sum(dim=-1, keepdim=True).clamp_min(eps)
+    u_orth = u - (dot / gnorm2) * g
+    orig_norm = u.norm(dim=-1, keepdim=True)
+    new_norm = u_orth.norm(dim=-1, keepdim=True).clamp_min(eps)
+    return (u_orth * (orig_norm / new_norm)).to(dtype=w_up.dtype)
+
+
+@torch.no_grad()
+def lowdin_decorrelate_experts(experts_3d, ridge=1e-5):
+    """Symmetric Lowdin G^{-1/2} X decorrelation across [E, out, in] expert tensors."""
+    count = experts_3d.shape[0]
+    if count <= 1:
+        return experts_3d
+    orig_rms = float(experts_3d.float().pow(2).mean().sqrt().item())
+    flat = experts_3d.float().reshape(count, -1)
+    normed = flat / flat.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+    gram = normed @ normed.T
+    evals, evecs = torch.linalg.eigh(gram)
+    inv_sqrt = evals.clamp_min(ridge).rsqrt()
+    g_inv_sqrt = (evecs * inv_sqrt.unsqueeze(0)) @ evecs.T
+    out = (g_inv_sqrt @ normed).reshape_as(experts_3d)
+    new_rms = float(out.pow(2).mean().sqrt().item())
+    return (out * (orig_rms / max(new_rms, 1e-12))).to(dtype=experts_3d.dtype)
+
+
+@torch.no_grad()
+def effective_spectral_rank(weight):
+    """Energy-entropy effective spectral rank exp(H(s^2 / sum s^2)) / min(m, n) in (0, 1]."""
+    if weight.ndim != 2:
+        raise ValueError("effective_spectral_rank requires a 2D matrix")
+    sv = torch.linalg.svdvals(weight.detach().float().cpu())
+    energy = sv.pow(2)
+    total = float(energy.sum().item())
+    if not math.isfinite(total) or total <= 0.0:
+        return None
+    probs = (energy / total).clamp_min(1e-12)
+    entropy = float(-(probs * probs.log()).sum().item())
+    rank = math.exp(entropy) / max(min(weight.shape), 1)
+    return max(min(rank, 1.0), 1e-12)
+
+
+@torch.no_grad()
+def mean_o_proj_effective_rank(named_tensors):
+    """Mean energy-entropy effective spectral rank across attention o_proj matrices."""
+    ranks = []
+    for name, tensor in named_tensors:
+        if name.endswith("o_proj.weight") and tensor.ndim == 2:
+            value = effective_spectral_rank(tensor)
+            if value is not None:
+                ranks.append(value)
+    if not ranks:
+        return None
+    return sum(ranks) / len(ranks)
+
+
+def build_optimizer_param_groups(named_parameters, base_lr, optimizer_parameters, residual_lr_scale):
+    """Split parameters cleanly so residual-output projections receive depth-matched LR."""
+    name_kind = optimizer_parameters["name"]
+    betas = (optimizer_parameters["beta1"], optimizer_parameters["beta2"])
+    eps = optimizer_parameters["epsilon"]
+    weight_decay = optimizer_parameters["weight_decay"]
+    if name_kind == "muon-adamw":
+        buckets = {
+            ("muon", 1.0): [],
+            ("muon", residual_lr_scale): [],
+            ("adamw", 1.0): [],
+            ("adamw", residual_lr_scale): [],
+        }
+        for name, parameter in named_parameters:
+            scale = residual_lr_scale if (residual_lr_scale != 1.0 and is_residual_output_param(name)) else 1.0
+            kind = "muon" if (parameter.ndim == 2 and "embedding" not in name and "output" not in name) else "adamw"
+            buckets[(kind, scale)].append(parameter)
+        groups = []
+        for (kind, scale), params in buckets.items():
+            if not params:
+                continue
+            if kind == "muon":
+                groups.append({
+                    "params": params,
+                    "optimizer_kind": "muon",
+                    "lr": base_lr * scale,
+                    "lr_scale": scale,
+                    "momentum": 0.95,
+                    "weight_decay": weight_decay,
+                })
+            else:
+                groups.append({
+                    "params": params,
+                    "optimizer_kind": "adamw",
+                    "lr": base_lr * scale,
+                    "lr_scale": scale,
+                    "betas": betas,
+                    "eps": eps,
+                    "weight_decay": weight_decay,
+                })
+        return groups
+    base_params = []
+    residual_params = []
+    for name, parameter in named_parameters:
+        if residual_lr_scale != 1.0 and is_residual_output_param(name):
+            residual_params.append(parameter)
+        else:
+            base_params.append(parameter)
+    groups = []
+    if base_params:
+        groups.append({"params": base_params, "lr": base_lr, "lr_scale": 1.0, "weight_decay": weight_decay})
+    if residual_params:
+        groups.append({"params": residual_params, "lr": base_lr * residual_lr_scale, "lr_scale": residual_lr_scale, "weight_decay": weight_decay})
+    return groups
+
+
 class DecoderLM(nn.Module):
     def __init__(self, architecture):
         super().__init__()
@@ -380,16 +542,38 @@ class DecoderLM(nn.Module):
             self.output = nn.Linear(hidden, vocabulary, bias=False)
 
     def initialize(self):
+        init_mode = self.architecture.get("initialization", "normal")
+        residual_std = 0.02 / math.sqrt(2 * max(len(self.layers), 1))
         for module in self.modules():
             if isinstance(module, (nn.Embedding, nn.Linear)):
                 nn.init.normal_(module.weight, mean=0.0, std=0.02)
             elif isinstance(module, RMSNorm):
                 nn.init.ones_(module.weight)
-        if self.architecture.get("initialization", "normal") == "depth-scaled":
-            residual_std = 0.02 / math.sqrt(2 * len(self.layers))
+        if init_mode == "depth-scaled":
             for layer in self.layers:
                 nn.init.normal_(layer.attention.o_proj.weight, mean=0.0, std=residual_std)
                 nn.init.normal_(layer.feed_forward.down.weight, mean=0.0, std=residual_std)
+        elif init_mode in ("stiefel-depth-scaled", "axial-crystal"):
+            with torch.no_grad():
+                for layer in self.layers:
+                    for proj, std in (
+                        (layer.attention.q_proj, 0.02),
+                        (layer.attention.k_proj, 0.02),
+                        (layer.attention.v_proj, 0.02),
+                        (layer.attention.o_proj, residual_std),
+                        (layer.feed_forward.gate, 0.02),
+                        (layer.feed_forward.up, 0.02),
+                        (layer.feed_forward.down, residual_std),
+                    ):
+                        proj.weight.copy_(stiefel_matrix(proj.weight.shape[0], proj.weight.shape[1], std).to(dtype=proj.weight.dtype, device=proj.weight.device))
+                    if init_mode == "axial-crystal":
+                        layer.feed_forward.up.weight.copy_(
+                            orthogonalize_swiglu_up_vs_gate(layer.feed_forward.up.weight, layer.feed_forward.gate.weight)
+                        )
+                if init_mode == "axial-crystal":
+                    for name, param in self.named_parameters():
+                        if param.ndim == 3 and ("experts_" in name):
+                            param.copy_(lowdin_decorrelate_experts(param))
 
     def forward(self, tokens):
         value = self.embedding(tokens)
@@ -436,12 +620,15 @@ def zeropower_via_newton_schulz5(gradient, steps=5):
 
 class MuonAdamW(torch.optim.Optimizer):
     """Muon for hidden matrices and AdamW for embeddings, heads, and vectors."""
-    def __init__(self, matrix_parameters, adam_parameters, lr, betas, eps, weight_decay):
-        groups = []
-        if matrix_parameters:
-            groups.append({"params": matrix_parameters, "optimizer_kind": "muon", "lr": lr, "momentum": 0.95, "weight_decay": weight_decay})
-        if adam_parameters:
-            groups.append({"params": adam_parameters, "optimizer_kind": "adamw", "lr": lr, "betas": betas, "eps": eps, "weight_decay": weight_decay})
+    def __init__(self, matrix_parameters, adam_parameters=None, lr=1e-3, betas=(0.9, 0.95), eps=1e-8, weight_decay=0.1, param_groups=None):
+        if param_groups is not None:
+            groups = param_groups
+        else:
+            groups = []
+            if matrix_parameters:
+                groups.append({"params": matrix_parameters, "optimizer_kind": "muon", "lr": lr, "lr_scale": 1.0, "momentum": 0.95, "weight_decay": weight_decay})
+            if adam_parameters:
+                groups.append({"params": adam_parameters, "optimizer_kind": "adamw", "lr": lr, "lr_scale": 1.0, "betas": betas, "eps": eps, "weight_decay": weight_decay})
         super().__init__(groups, {})
 
     @torch.no_grad()
@@ -596,6 +783,7 @@ class Trainer:
             missing, unexpected = self.model.load_state_dict(load_safetensors(self.resume_paths["model.safetensors"]), strict=False)
             if missing or unexpected:
                 raise ValueError(f"resume weights do not match architecture: missing={missing}, unexpected={unexpected}")
+        self.step0_o_proj_effective_rank = mean_o_proj_effective_rank(self.model.named_parameters()) if (not self.distributed or self.rank == 0) else None
         self.parameter_dtype = {"float32": torch.float32, "float16": torch.float16, "bfloat16": torch.bfloat16}[self.architecture["parameter_dtype"]]
         compute_name = self.parameters.get("compute_precision", "auto")
         if compute_name == "auto":
@@ -652,27 +840,20 @@ class Trainer:
                 fully_shard(self.model, mesh=fsdp_mesh)
         self.compiled_model = torch.compile(self.model, dynamic=False) if self.parameters.get("compile", False) else self.model
         optimizer_parameters = self.parameters["optimizer"]
+        self.residual_lr_scale_factor = resolve_residual_lr_scale(self.architecture, optimizer_parameters)
+        param_groups = build_optimizer_param_groups(
+            list(self.model.named_parameters()),
+            self.parameters["learning_rate"],
+            optimizer_parameters,
+            self.residual_lr_scale_factor,
+        )
         if optimizer_parameters["name"] == "muon-adamw":
             if self.distributed and self.parallelism_strategy != "data-parallel":
                 raise ValueError("muon-adamw currently requires data-parallel placement; sharded Muon is not yet implemented")
-            matrix_parameters = []
-            adam_parameters = []
-            for name, parameter in self.model.named_parameters():
-                if parameter.ndim == 2 and "embedding" not in name and "output" not in name:
-                    matrix_parameters.append(parameter)
-                else:
-                    adam_parameters.append(parameter)
-            self.optimizer = MuonAdamW(
-                matrix_parameters,
-                adam_parameters,
-                lr=self.parameters["learning_rate"],
-                betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
-                eps=optimizer_parameters["epsilon"],
-                weight_decay=optimizer_parameters["weight_decay"],
-            )
+            self.optimizer = MuonAdamW(None, param_groups=param_groups)
         else:
             self.optimizer = torch.optim.AdamW(
-                self.model.parameters(),
+                param_groups,
                 lr=self.parameters["learning_rate"],
                 betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
                 eps=optimizer_parameters["epsilon"],
@@ -922,7 +1103,7 @@ class Trainer:
         should_report = next_step == 1 or next_step == self.target_steps or next_step % report_every == 0
         current_learning_rate = self.learning_rate(next_step)
         for group in self.optimizer.param_groups:
-            group["lr"] = current_learning_rate
+            group["lr"] = current_learning_rate * group.get("lr_scale", 1.0)
         final_accumulation = self.accumulation_number + 1 >= self.gradient_accumulation_steps or final
         synchronize_gradients = not (
             self.distributed and self.parallelism_strategy == "data-parallel" and not final_accumulation
@@ -1377,10 +1558,8 @@ class Trainer:
             )
         if unpublished_checkpoint:
             self.report_checkpoint(checkpoint)
-        item = {
-            "step": self.step_number,
-            "tokens": self.consumed_tokens,
-            "metrics": {
+        o_proj_rank = mean_o_proj_effective_rank(load_safetensors(checkpoint_path).items()) if IS_PRIMARY else None
+        eval_metrics = {
                 "heldout_loss": artifact_loss,
                 "heldout_perplexity": math.exp(min(artifact_loss, 80.0)),
                 "heldout_nll_sum": artifact_loss * self.evaluation_token_targets,
@@ -1399,19 +1578,25 @@ class Trainer:
                 "artifact_loss_delta": artifact_loss - eager_float32_loss,
                 "compile_loss_delta": compiled_loss - eager_compute_loss,
                 "compute_precision_loss_delta": eager_compute_loss - eager_float32_loss,
-            },
+            }
+        if o_proj_rank is not None:
+            eval_metrics["o_proj_effective_rank"] = o_proj_rank
+        item = {
+            "step": self.step_number,
+            "tokens": self.consumed_tokens,
+            "metrics": eval_metrics,
         }
         self.evaluations.append(item)
-        emit(
-            "event",
-            event={
-                "kind": "evaluation",
-                "message": f"step {self.step_number} publishable FP32-inference held-out loss {artifact_loss:.4f} (master FP32 {eager_float32_loss:.4f}, eager compute {eager_compute_loss:.4f}, compiled compute {compiled_loss:.4f})",
-                "step": self.step_number,
-                "tokens": self.consumed_tokens,
-                "evaluation": item,
-            },
-        )
+        eval_event = {
+            "kind": "evaluation",
+            "message": f"step {self.step_number} publishable FP32-inference held-out loss {artifact_loss:.4f} (master FP32 {eager_float32_loss:.4f}, eager compute {eager_compute_loss:.4f}, compiled compute {compiled_loss:.4f})",
+            "step": self.step_number,
+            "tokens": self.consumed_tokens,
+            "evaluation": item,
+        }
+        if o_proj_rank is not None:
+            eval_event["o_proj_effective_rank"] = o_proj_rank
+        emit("event", event=eval_event)
 
     def verify_evaluation_stream(self):
         evaluation_set = self.begin["evaluation_set"]
@@ -1614,23 +1799,26 @@ class Trainer:
                 artifact(config_path, self.logical(config_name)),
                 artifact(tokenizer_path, self.logical(tokenizer_name)),
             ]
-        emit(
-            "complete",
-            observation={
-                "simulated": False,
-                "steps": self.step_number,
-                "consumed_tokens": self.consumed_tokens,
-                "final_loss": self.final_loss,
-                "checkpoints": self.checkpoints,
-                "evaluations": self.evaluations,
-                "selected_checkpoint": selection,
-                "artifacts": outputs,
-                "consumption": [
-                    {"corpus": corpus, "token_targets": targets}
-                    for corpus, targets in sorted(final_consumption.items())
-                ],
-            },
-        )
+        final_o_proj_rank = mean_o_proj_effective_rank(load_safetensors(weights_path).items()) if IS_PRIMARY else None
+        observation_payload = {
+            "simulated": False,
+            "steps": self.step_number,
+            "consumed_tokens": self.consumed_tokens,
+            "final_loss": self.final_loss,
+            "checkpoints": self.checkpoints,
+            "evaluations": self.evaluations,
+            "selected_checkpoint": selection,
+            "artifacts": outputs,
+            "consumption": [
+                {"corpus": corpus, "token_targets": targets}
+                for corpus, targets in sorted(final_consumption.items())
+            ],
+        }
+        if self.step0_o_proj_effective_rank is not None:
+            observation_payload["step0_o_proj_effective_rank"] = self.step0_o_proj_effective_rank
+        if final_o_proj_rank is not None:
+            observation_payload["final_o_proj_effective_rank"] = final_o_proj_rank
+        emit("complete", observation=observation_payload)
 
 
 def receive_exact(connection, size):

@@ -88,3 +88,4 @@ Superseded and historical ADRs are removed. Missing numbers are intentional.
 - [0089: Publish training provenance across a model's lineage](0089-publish-training-provenance-across-lineage.md)
 - [0090: Default explicit TorchTitan RDMA to verified GPUDirect](0090-torchtitan-gpudirect-default.md)
 - [0091: Size multi-node DDP buckets for large FP32 gradients](0091-size-multinode-ddp-buckets.md)
+- [0093: Depth-matched residual learning rates, Seed Crystal Step-0 initialization, and spectral-rank telemetry](0093-seed-crystal-step0-and-depth-matched-lr.md)

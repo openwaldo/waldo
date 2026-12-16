@@ -35,6 +35,12 @@ func validateBackendObservation(runDirectory string, planned PlannedStage, obser
 	if observation.FinalLoss != nil && (*observation.FinalLoss < 0 || math.IsNaN(*observation.FinalLoss) || math.IsInf(*observation.FinalLoss, 0)) {
 		return fmt.Errorf("reported final loss is not finite and non-negative")
 	}
+	if observation.Step0OProjEffectiveRank != nil && (*observation.Step0OProjEffectiveRank <= 0 || *observation.Step0OProjEffectiveRank > 1 || math.IsNaN(*observation.Step0OProjEffectiveRank) || math.IsInf(*observation.Step0OProjEffectiveRank, 0)) {
+		return fmt.Errorf("reported step0_o_proj_effective_rank must be finite and in (0, 1]")
+	}
+	if observation.FinalOProjEffectiveRank != nil && (*observation.FinalOProjEffectiveRank <= 0 || *observation.FinalOProjEffectiveRank > 1 || math.IsNaN(*observation.FinalOProjEffectiveRank) || math.IsInf(*observation.FinalOProjEffectiveRank, 0)) {
+		return fmt.Errorf("reported final_o_proj_effective_rank must be finite and in (0, 1]")
+	}
 	seen := make(map[string]bool)
 	validateArtifact := func(artifact training.Artifact) error {
 		if artifact.Path == "" || filepath.IsAbs(filepath.FromSlash(artifact.Path)) {
