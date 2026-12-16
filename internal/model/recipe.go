@@ -146,21 +146,71 @@ type ComposeMergeParent struct {
 	Weight float64 `json:"weight,omitempty" yaml:"weight,omitempty"`
 }
 
+type MoEArchitecture struct {
+	FirstKDenseReplace           uint64  `json:"first_k_dense_replace,omitempty" yaml:"first_k_dense_replace,omitempty"`
+	NumExperts                   uint64  `json:"num_experts" yaml:"num_experts"`
+	ExpertsPerTok                uint64  `json:"experts_per_tok" yaml:"experts_per_tok"`
+	MoEIntermediateSize          uint64  `json:"moe_intermediate_size" yaml:"moe_intermediate_size"`
+	SharedExperts                uint64  `json:"shared_experts,omitempty" yaml:"shared_experts,omitempty"`
+	SharedExpertIntermediateSize uint64  `json:"shared_expert_intermediate_size,omitempty" yaml:"shared_expert_intermediate_size,omitempty"`
+	RouterActivation             string  `json:"router_activation,omitempty" yaml:"router_activation,omitempty"`
+	RouterRenorm                 bool    `json:"router_renorm,omitempty" yaml:"router_renorm,omitempty"`
+	RouterUseBias                bool    `json:"router_use_bias,omitempty" yaml:"router_use_bias,omitempty"`
+	RouterAuxLossCoef            float64 `json:"router_aux_loss_coef,omitempty" yaml:"router_aux_loss_coef,omitempty"`
+	RouterZLossCoef              float64 `json:"router_z_loss_coef,omitempty" yaml:"router_z_loss_coef,omitempty"`
+	CapacityFactor               float64 `json:"capacity_factor,omitempty" yaml:"capacity_factor,omitempty"`
+}
+
+func (moe MoEArchitecture) Validate(layers uint64) error {
+	if moe.NumExperts < 2 {
+		return fmt.Errorf("architecture.moe.num_experts must be at least 2")
+	}
+	if moe.ExpertsPerTok == 0 || moe.ExpertsPerTok > moe.NumExperts {
+		return fmt.Errorf("architecture.moe.experts_per_tok must be in 1..num_experts")
+	}
+	if moe.MoEIntermediateSize == 0 {
+		return fmt.Errorf("architecture.moe.moe_intermediate_size must be positive")
+	}
+	if moe.FirstKDenseReplace >= layers {
+		return fmt.Errorf("architecture.moe.first_k_dense_replace must be less than layers")
+	}
+	if moe.SharedExperts > 0 && moe.SharedExpertIntermediateSize == 0 {
+		return fmt.Errorf("architecture.moe.shared_expert_intermediate_size must be positive when shared_experts > 0")
+	}
+	if moe.SharedExperts == 0 && moe.SharedExpertIntermediateSize != 0 {
+		return fmt.Errorf("architecture.moe.shared_expert_intermediate_size requires shared_experts > 0")
+	}
+	if moe.RouterActivation != "" && moe.RouterActivation != "softmax" && moe.RouterActivation != "sigmoid" {
+		return fmt.Errorf("unsupported architecture.moe.router_activation %q; use softmax or sigmoid", moe.RouterActivation)
+	}
+	for name, value := range map[string]float64{
+		"router_aux_loss_coef": moe.RouterAuxLossCoef,
+		"router_z_loss_coef":   moe.RouterZLossCoef,
+		"capacity_factor":      moe.CapacityFactor,
+	} {
+		if value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+			return fmt.Errorf("architecture.moe.%s must be finite and non-negative", name)
+		}
+	}
+	return nil
+}
+
 type Architecture struct {
-	Family           string    `json:"family" yaml:"family"`
-	ContextTokens    uint64    `json:"context_tokens" yaml:"context_tokens"`
-	VocabularySize   uint64    `json:"vocabulary_size" yaml:"vocabulary_size"`
-	HiddenSize       uint64    `json:"hidden_size" yaml:"hidden_size"`
-	IntermediateSize uint64    `json:"intermediate_size" yaml:"intermediate_size"`
-	Layers           uint64    `json:"layers" yaml:"layers"`
-	AttentionHeads   uint64    `json:"attention_heads" yaml:"attention_heads"`
-	KeyValueHeads    uint64    `json:"key_value_heads" yaml:"key_value_heads"`
-	Dropout          float64   `json:"dropout,omitempty" yaml:"dropout,omitempty"`
-	TieEmbeddings    bool      `json:"tie_embeddings" yaml:"tie_embeddings"`
-	QKNormalization  bool      `json:"qk_normalization,omitempty" yaml:"qk_normalization,omitempty"`
-	Initialization   string    `json:"initialization,omitempty" yaml:"initialization,omitempty"`
-	ParameterDType   string    `json:"parameter_dtype" yaml:"parameter_dtype"`
-	Tokenizer        Tokenizer `json:"tokenizer" yaml:"tokenizer"`
+	Family           string           `json:"family" yaml:"family"`
+	ContextTokens    uint64           `json:"context_tokens" yaml:"context_tokens"`
+	VocabularySize   uint64           `json:"vocabulary_size" yaml:"vocabulary_size"`
+	HiddenSize       uint64           `json:"hidden_size" yaml:"hidden_size"`
+	IntermediateSize uint64           `json:"intermediate_size" yaml:"intermediate_size"`
+	Layers           uint64           `json:"layers" yaml:"layers"`
+	AttentionHeads   uint64           `json:"attention_heads" yaml:"attention_heads"`
+	KeyValueHeads    uint64           `json:"key_value_heads" yaml:"key_value_heads"`
+	Dropout          float64          `json:"dropout,omitempty" yaml:"dropout,omitempty"`
+	TieEmbeddings    bool             `json:"tie_embeddings" yaml:"tie_embeddings"`
+	QKNormalization  bool             `json:"qk_normalization,omitempty" yaml:"qk_normalization,omitempty"`
+	Initialization   string           `json:"initialization,omitempty" yaml:"initialization,omitempty"`
+	ParameterDType   string           `json:"parameter_dtype" yaml:"parameter_dtype"`
+	Tokenizer        Tokenizer        `json:"tokenizer" yaml:"tokenizer"`
+	MoE              *MoEArchitecture `json:"moe,omitempty" yaml:"moe,omitempty"`
 }
 
 type Tokenizer struct {
@@ -477,9 +527,11 @@ func selectedPath(declared string, paths []string) (string, int) {
 }
 
 type ArchitectureForecast struct {
-	ApproximateParameters uint64 `json:"approximate_parameters"`
-	ParameterBytes        uint64 `json:"parameter_bytes"`
-	Formula               string `json:"formula"`
+	ApproximateParameters    uint64 `json:"approximate_parameters"`
+	ActiveParametersPerToken uint64 `json:"active_parameters_per_token,omitempty"`
+	TrainableParameters      uint64 `json:"trainable_parameters,omitempty"`
+	ParameterBytes           uint64 `json:"parameter_bytes"`
+	Formula                  string `json:"formula"`
 }
 
 func LoadCompose(path string) (Compose, string, error) {
@@ -801,6 +853,11 @@ func (architecture Architecture) Validate() error {
 	if architecture.Initialization != "" && architecture.Initialization != "normal" && architecture.Initialization != "depth-scaled" {
 		return fmt.Errorf("unsupported architecture initialization %q", architecture.Initialization)
 	}
+	if architecture.MoE != nil {
+		if err := architecture.MoE.Validate(architecture.Layers); err != nil {
+			return err
+		}
+	}
 	if err := architecture.Tokenizer.validate(architecture.VocabularySize); err != nil {
 		return err
 	}
@@ -951,22 +1008,6 @@ func (architecture Architecture) Forecast() (ArchitectureForecast, error) {
 	if err != nil {
 		return ArchitectureForecast{}, err
 	}
-	mlp, err := multiply(architecture.HiddenSize, architecture.IntermediateSize)
-	if err != nil {
-		return ArchitectureForecast{}, err
-	}
-	mlp, err = multiply(3, mlp)
-	if err != nil {
-		return ArchitectureForecast{}, err
-	}
-	block, err := add(attention, mlp)
-	if err != nil {
-		return ArchitectureForecast{}, err
-	}
-	blocks, err := multiply(architecture.Layers, block)
-	if err != nil {
-		return ArchitectureForecast{}, err
-	}
 	normCount, err := multiply(2, architecture.Layers)
 	if err != nil {
 		return ArchitectureForecast{}, err
@@ -979,12 +1020,128 @@ func (architecture Architecture) Forecast() (ArchitectureForecast, error) {
 	if err != nil {
 		return ArchitectureForecast{}, err
 	}
-	parameters, err := add(embedding, blocks, norms)
+	if architecture.MoE == nil {
+		mlp, err := multiply(architecture.HiddenSize, architecture.IntermediateSize)
+		if err != nil {
+			return ArchitectureForecast{}, err
+		}
+		mlp, err = multiply(3, mlp)
+		if err != nil {
+			return ArchitectureForecast{}, err
+		}
+		block, err := add(attention, mlp)
+		if err != nil {
+			return ArchitectureForecast{}, err
+		}
+		blocks, err := multiply(architecture.Layers, block)
+		if err != nil {
+			return ArchitectureForecast{}, err
+		}
+		parameters, err := add(embedding, blocks, norms)
+		if err != nil {
+			return ArchitectureForecast{}, err
+		}
+		if !architecture.TieEmbeddings {
+			parameters, err = add(parameters, embedding)
+			if err != nil {
+				return ArchitectureForecast{}, err
+			}
+		}
+		bytesPerParameter := uint64(4)
+		if architecture.ParameterDType != "float32" {
+			bytesPerParameter = 2
+		}
+		parameterBytes, err := multiply(parameters, bytesPerParameter)
+		if err != nil {
+			return ArchitectureForecast{}, err
+		}
+		return ArchitectureForecast{ApproximateParameters: parameters, ParameterBytes: parameterBytes, Formula: "embedding + decoder projections + gated MLP + norms; biases excluded"}, nil
+	}
+
+	moe := architecture.MoE
+	denseLayers := moe.FirstKDenseReplace
+	moeLayers := architecture.Layers - denseLayers
+	totalAttention, err := multiply(architecture.Layers, attention)
+	if err != nil {
+		return ArchitectureForecast{}, err
+	}
+	denseMLPPerLayer, err := multiply(3, architecture.HiddenSize)
+	if err != nil {
+		return ArchitectureForecast{}, err
+	}
+	denseMLPPerLayer, err = multiply(denseMLPPerLayer, architecture.IntermediateSize)
+	if err != nil {
+		return ArchitectureForecast{}, err
+	}
+	denseMLP, err := multiply(denseLayers, denseMLPPerLayer)
+	if err != nil {
+		return ArchitectureForecast{}, err
+	}
+	routerPerLayer, err := multiply(architecture.HiddenSize, moe.NumExperts)
+	if err != nil {
+		return ArchitectureForecast{}, err
+	}
+	routerTotal, err := multiply(moeLayers, routerPerLayer)
+	if err != nil {
+		return ArchitectureForecast{}, err
+	}
+	expertMLP, err := multiply(3, architecture.HiddenSize)
+	if err != nil {
+		return ArchitectureForecast{}, err
+	}
+	expertMLP, err = multiply(expertMLP, moe.MoEIntermediateSize)
+	if err != nil {
+		return ArchitectureForecast{}, err
+	}
+	routedPerLayerTotal, err := multiply(moe.NumExperts, expertMLP)
+	if err != nil {
+		return ArchitectureForecast{}, err
+	}
+	routedTotal, err := multiply(moeLayers, routedPerLayerTotal)
+	if err != nil {
+		return ArchitectureForecast{}, err
+	}
+	routedPerLayerActive, err := multiply(moe.ExpertsPerTok, expertMLP)
+	if err != nil {
+		return ArchitectureForecast{}, err
+	}
+	routedActive, err := multiply(moeLayers, routedPerLayerActive)
+	if err != nil {
+		return ArchitectureForecast{}, err
+	}
+	sharedPerLayer := uint64(0)
+	if moe.SharedExperts > 0 {
+		sharedExpertMLP, err := multiply(3, architecture.HiddenSize)
+		if err != nil {
+			return ArchitectureForecast{}, err
+		}
+		sharedExpertMLP, err = multiply(sharedExpertMLP, moe.SharedExpertIntermediateSize)
+		if err != nil {
+			return ArchitectureForecast{}, err
+		}
+		sharedPerLayer, err = multiply(moe.SharedExperts, sharedExpertMLP)
+		if err != nil {
+			return ArchitectureForecast{}, err
+		}
+	}
+	sharedTotal, err := multiply(moeLayers, sharedPerLayer)
+	if err != nil {
+		return ArchitectureForecast{}, err
+	}
+	totalParams, err := add(embedding, totalAttention, denseMLP, routerTotal, routedTotal, sharedTotal, norms)
+	if err != nil {
+		return ArchitectureForecast{}, err
+	}
+	activeParams, err := add(embedding, totalAttention, denseMLP, routerTotal, routedActive, sharedTotal, norms)
 	if err != nil {
 		return ArchitectureForecast{}, err
 	}
 	if !architecture.TieEmbeddings {
-		parameters, err = add(parameters, embedding)
+		totalParams, err = add(totalParams, embedding)
+		if err != nil {
+			return ArchitectureForecast{}, err
+		}
+		activeParams, err = add(activeParams, embedding)
 		if err != nil {
 			return ArchitectureForecast{}, err
 		}
@@ -993,11 +1150,17 @@ func (architecture Architecture) Forecast() (ArchitectureForecast, error) {
 	if architecture.ParameterDType != "float32" {
 		bytesPerParameter = 2
 	}
-	parameterBytes, err := multiply(parameters, bytesPerParameter)
+	parameterBytes, err := multiply(totalParams, bytesPerParameter)
 	if err != nil {
 		return ArchitectureForecast{}, err
 	}
-	return ArchitectureForecast{ApproximateParameters: parameters, ParameterBytes: parameterBytes, Formula: "embedding + decoder projections + gated MLP + norms; biases excluded"}, nil
+	return ArchitectureForecast{
+		ApproximateParameters:    totalParams,
+		ActiveParametersPerToken: activeParams,
+		TrainableParameters:      totalParams,
+		ParameterBytes:           parameterBytes,
+		Formula:                  "embedding + decoder projections + leading dense MLP + MoE router weights + routed and shared gated experts + norms; biases excluded",
+	}, nil
 }
 
 func multiply(left, right uint64) (uint64, error) {

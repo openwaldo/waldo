@@ -44,10 +44,15 @@ type ArchitectureFitness struct {
 	MLPUpParametersPerLayer           uint64  `json:"mlp_up_parameters_per_layer"`
 	MLPDownParametersPerLayer         uint64  `json:"mlp_down_parameters_per_layer"`
 	MLPParameters                     uint64  `json:"mlp_parameters"`
+	RouterParameters                  uint64  `json:"router_parameters,omitempty"`
+	RoutedExpertParameters            uint64  `json:"routed_expert_parameters,omitempty"`
+	SharedExpertParameters            uint64  `json:"shared_expert_parameters,omitempty"`
 	NormalizationParameters           uint64  `json:"normalization_parameters"`
 	BiasParameters                    uint64  `json:"bias_parameters"`
 	OtherParameters                   uint64  `json:"other_parameters"`
 	TotalParameters                   uint64  `json:"total_parameters"`
+	ActiveParametersPerToken          uint64  `json:"active_parameters_per_token,omitempty"`
+	TrainableParameters               uint64  `json:"trainable_parameters,omitempty"`
 	NonEmbeddingParameters            uint64  `json:"non_embedding_parameters"`
 	TokenIOPercent                    float64 `json:"token_io_percent"`
 	AttentionPercent                  float64 `json:"attention_percent"`
@@ -238,12 +243,18 @@ func analyzeFitness(plan Plan, plannedTokens int64, conventionalFLOPs float64) (
 	if err != nil {
 		return FitnessAnalysis{}, err
 	}
+	conventionalFormula := "approximately 6 * total_parameters * planned_tokens"
+	awareFormula := "3 * forward FLOPs: GQA Q/K/V/O projections + SwiGLU gate/up/down + causal attention score/value work + vocabulary projection; embedding lookup excluded"
+	if plan.Architecture.MoE != nil {
+		conventionalFormula = "approximately 6 * active_parameters_per_token * planned_tokens"
+		awareFormula = "3 * forward FLOPs: GQA Q/K/V/O projections + leading dense MLP + MoE router + top-k active routed experts + shared experts + causal attention score/value work + vocabulary projection; embedding lookup excluded"
+	}
 	return FitnessAnalysis{
 		Schema: fitnessSchema, Architecture: a, Context: context, Stages: stages,
 		Compute: ComputeFitness{
-			ConventionalTrainingFLOPs: conventionalFLOPs, ConventionalFormula: "approximately 6 * total_parameters * planned_tokens",
+			ConventionalTrainingFLOPs: conventionalFLOPs, ConventionalFormula: conventionalFormula,
 			ArchitectureAwareFLOPsPerToken: awarePerToken, ArchitectureAwareTrainingFLOPs: architectureAwareTotal,
-			ArchitectureAwareFormula: "3 * forward FLOPs: GQA Q/K/V/O projections + SwiGLU gate/up/down + causal attention score/value work + vocabulary projection; embedding lookup excluded",
+			ArchitectureAwareFormula: awareFormula,
 			ApproximationNote:        "FLOP counts assume multiply-add is two FLOPs, backward is approximately twice forward, full declared sequence length, and omit elementwise operations, normalization, RoPE, optimizer updates, recomputation, padding, and hardware effects",
 		},
 		Memory: MemoryFitness{
@@ -274,25 +285,59 @@ func architectureFitness(architecture Architecture, total uint64) (ArchitectureF
 	q, k, v, o := h*h, h*kvWidth, h*kvWidth, h*h
 	attention := architecture.Layers * (q + k + v + o)
 	gate, up, down := h*architecture.IntermediateSize, h*architecture.IntermediateSize, architecture.IntermediateSize*h
-	mlp := architecture.Layers * (gate + up + down)
 	norms := (2*architecture.Layers + 1) * h
 	tokenIO := embedding + output
-	calculated := tokenIO + attention + mlp + norms
+	if architecture.MoE == nil {
+		mlp := architecture.Layers * (gate + up + down)
+		calculated := tokenIO + attention + mlp + norms
+		if calculated != total {
+			return ArchitectureFitness{}, fmt.Errorf("architecture decomposition %d does not match WALDO forecast %d", calculated, total)
+		}
+		return ArchitectureFitness{
+			VocabularySize: architecture.VocabularySize, TiedEmbeddings: architecture.TieEmbeddings,
+			TokenEmbeddingParameters: embedding, OutputProjectionParameters: output, TokenIOParameters: tokenIO,
+			PositionalEmbeddingParameters: 0, QueryParametersPerLayer: q, KeyParametersPerLayer: k, ValueParametersPerLayer: v,
+			AttentionOutputParametersPerLayer: o, AttentionParameters: attention,
+			MLPGateParametersPerLayer: gate, MLPUpParametersPerLayer: up, MLPDownParametersPerLayer: down, MLPParameters: mlp,
+			NormalizationParameters: norms, BiasParameters: 0, OtherParameters: norms,
+			TotalParameters: total, NonEmbeddingParameters: total - tokenIO,
+			TokenIOPercent: percent(tokenIO, total), AttentionPercent: percent(attention, total), MLPPercent: percent(mlp, total),
+			EmbeddingPercent: percent(tokenIO, total), OtherPercent: percent(norms, total),
+			GQAQueryHeads: architecture.AttentionHeads, GQAKeyValueHeads: architecture.KeyValueHeads, GQAKVWidth: kvWidth,
+			Formula: "token embedding + optional untied output + layers * (Q + K + V + O + SwiGLU gate + up + down) + two RMSNorm vectors per layer + final RMSNorm; RoPE, QK normalization, and all projections are parameter-free/bias-free where applicable",
+		}, nil
+	}
+
+	moe := architecture.MoE
+	denseLayers := moe.FirstKDenseReplace
+	moeLayers := architecture.Layers - denseLayers
+	denseMLP := denseLayers * (gate + up + down)
+	routerParams := moeLayers * h * moe.NumExperts
+	expertUnit := 3 * h * moe.MoEIntermediateSize
+	routedTotal := moeLayers * moe.NumExperts * expertUnit
+	routedActive := moeLayers * moe.ExpertsPerTok * expertUnit
+	sharedTotal := moeLayers * moe.SharedExperts * 3 * h * moe.SharedExpertIntermediateSize
+	mlpTotal := denseMLP + routedTotal + sharedTotal
+	otherParams := norms + routerParams
+	calculated := tokenIO + attention + mlpTotal + otherParams
 	if calculated != total {
 		return ArchitectureFitness{}, fmt.Errorf("architecture decomposition %d does not match WALDO forecast %d", calculated, total)
 	}
+	activeTotal := tokenIO + attention + denseMLP + routedActive + sharedTotal + otherParams
 	return ArchitectureFitness{
 		VocabularySize: architecture.VocabularySize, TiedEmbeddings: architecture.TieEmbeddings,
 		TokenEmbeddingParameters: embedding, OutputProjectionParameters: output, TokenIOParameters: tokenIO,
 		PositionalEmbeddingParameters: 0, QueryParametersPerLayer: q, KeyParametersPerLayer: k, ValueParametersPerLayer: v,
 		AttentionOutputParametersPerLayer: o, AttentionParameters: attention,
-		MLPGateParametersPerLayer: gate, MLPUpParametersPerLayer: up, MLPDownParametersPerLayer: down, MLPParameters: mlp,
-		NormalizationParameters: norms, BiasParameters: 0, OtherParameters: norms,
-		TotalParameters: total, NonEmbeddingParameters: total - tokenIO,
-		TokenIOPercent: percent(tokenIO, total), AttentionPercent: percent(attention, total), MLPPercent: percent(mlp, total),
-		EmbeddingPercent: percent(tokenIO, total), OtherPercent: percent(norms, total),
+		MLPGateParametersPerLayer: gate, MLPUpParametersPerLayer: up, MLPDownParametersPerLayer: down, MLPParameters: mlpTotal,
+		RouterParameters: routerParams, RoutedExpertParameters: routedTotal, SharedExpertParameters: sharedTotal,
+		NormalizationParameters: norms, BiasParameters: 0, OtherParameters: otherParams,
+		TotalParameters: total, ActiveParametersPerToken: activeTotal, TrainableParameters: total,
+		NonEmbeddingParameters: total - tokenIO,
+		TokenIOPercent:         percent(tokenIO, total), AttentionPercent: percent(attention, total), MLPPercent: percent(mlpTotal, total),
+		EmbeddingPercent: percent(tokenIO, total), OtherPercent: percent(otherParams, total),
 		GQAQueryHeads: architecture.AttentionHeads, GQAKeyValueHeads: architecture.KeyValueHeads, GQAKVWidth: kvWidth,
-		Formula: "token embedding + optional untied output + layers * (Q + K + V + O + SwiGLU gate + up + down) + two RMSNorm vectors per layer + final RMSNorm; RoPE, QK normalization, and all projections are parameter-free/bias-free where applicable",
+		Formula: "token embedding + optional untied output + layers * attention + leading dense SwiGLU + MoE layers * (router + routed experts + shared experts) + RMSNorm vectors; compute uses active_parameters_per_token while memory uses total_parameters",
 	}, nil
 }
 
@@ -309,8 +354,20 @@ func AnalyzeArchitecture(architecture Architecture) (ArchitectureFitness, error)
 func architectureTrainingFLOPsPerToken(a Architecture, sequenceLength uint64) float64 {
 	h, i, s, v := float64(a.HiddenSize), float64(a.IntermediateSize), float64(sequenceLength), float64(a.VocabularySize)
 	kv := h / float64(a.AttentionHeads) * float64(a.KeyValueHeads)
-	forwardLayer := 4*h*h + 4*h*kv + 6*h*i + 4*h*s
-	return 3 * (float64(a.Layers)*forwardLayer + 2*h*v)
+	attnForward := 4*h*h + 4*h*kv + 4*h*s
+	if a.MoE == nil {
+		forwardLayer := attnForward + 6*h*i
+		return 3 * (float64(a.Layers)*forwardLayer + 2*h*v)
+	}
+	moe := a.MoE
+	denseLayers := float64(moe.FirstKDenseReplace)
+	moeLayers := float64(a.Layers - moe.FirstKDenseReplace)
+	denseForward := attnForward + 6*h*i
+	routerForward := 2 * h * float64(moe.NumExperts)
+	activeRoutedForward := 6 * h * float64(moe.MoEIntermediateSize) * float64(moe.ExpertsPerTok)
+	sharedForward := 6 * h * float64(moe.SharedExpertIntermediateSize) * float64(moe.SharedExperts)
+	moeForward := attnForward + routerForward + activeRoutedForward + sharedForward
+	return 3 * (denseLayers*denseForward + moeLayers*moeForward + 2*h*v)
 }
 
 func architectureWarnings(a ArchitectureFitness) []FitnessWarning {

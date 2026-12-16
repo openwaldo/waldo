@@ -398,6 +398,7 @@ boundary.
 | `tie_embeddings` | no | boolean; default `false` | Reuses input embeddings as the output projection when true. False adds a separate output matrix. Reference composes set it explicitly. |
 | `qk_normalization` | no | boolean; default `false` | RMS-normalizes rotary query and key vectors before attention. |
 | `initialization` | no | `normal` or `depth-scaled`; default `normal` | Weight initialization recipe. `depth-scaled` reduces residual output projection variance by model depth. |
+| `moe` | no | object | Optional Sparse-MoE specification ([ADR 0092](adr/0092-sparse-moe-compose-and-routing-telemetry.md)): `first_k_dense_replace`, `num_experts`, `experts_per_tok`, `moe_intermediate_size`, `shared_experts`, `shared_expert_intermediate_size`, `router_activation` (`softmax` or `sigmoid`), `router_renorm`, `router_use_bias`, `router_aux_loss_coef`, `router_z_loss_coef`, and `capacity_factor`. Enables MoE-aware total vs. active parameter forecasting; built-in PyTorch/TorchTitan MoE execution is planned in follow-up W3. |
 | `parameter_dtype` | yes | `float32`, `float16`, or `bfloat16` | Portable parameter and mixed-precision artifact declaration. Backend support is checked before training. |
 | `tokenizer.name` | yes for built-ins | supported name | Selects WALDO's offline tokenizer implementation. It is populated from a trained artifact when `artifact_path` is used. |
 | `tokenizer.revision` | yes for built-ins | immutable revision | Pins exact tokenizer behavior. It is populated from a trained artifact when `artifact_path` is used. |
