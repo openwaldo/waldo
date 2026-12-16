@@ -198,3 +198,180 @@ func TestExternalSecondaryVerifiesPinsBeforeAcknowledging(t *testing.T) {
 		t.Fatal("secondary never ready")
 	}
 }
+
+// Every pin a secondary checks must be rejected on its own, with the reason
+// naming that pin, before the node acknowledges its stage.
+func TestExternalSecondaryRejectsEachTamperedPin(t *testing.T) {
+	b, c, p := distributedFixture(t, false)
+	b.External.World = applaunch.World{Nodes: 2, ProcessesPerNode: 1, WorldSize: 2, MasterAddress: "127.0.0.1", MasterPort: 29500}
+	b.External.NCCLInterface = "lo"
+	stop := fmt.Errorf("stop after readiness")
+	ran := 0
+	b.MultiNode.Publish = func(plan MultiNodePlan) error {
+		raw, err := json.Marshal(plan.External)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh := func() ExternalNodePlan {
+			var node ExternalNodePlan
+			if err := json.Unmarshal(raw, &node); err != nil {
+				t.Fatal(err)
+			}
+			return node
+		}
+		rehash := func(node *ExternalNodePlan) {
+			hash, err := hashJSON(node.BOM)
+			if err != nil {
+				t.Fatal(err)
+			}
+			node.CheckpointIdentity.RunBOMSHA256 = hash
+		}
+		other := strings.Repeat("f", 64)
+		secondary := b
+		secondary.External.World.NodeRank = 1
+		scratch := filepath.Join(t.TempDir(), "scratch")
+		if err := os.Mkdir(scratch, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := secondary.RunExternalSecondary(context.Background(), fresh(), p.Inputs, scratch, func() error {
+			// The consumption ledger and bundles stay outside application HOME.
+			if info, err := os.Stat(scratch + "-bundles"); err != nil || !info.IsDir() {
+				t.Fatalf("secondary checkpoint directory outside scratch: %v", err)
+			}
+			return stop
+		}); err != stop {
+			t.Fatalf("untampered secondary: %v", err)
+		}
+		for _, tc := range []struct {
+			name   string
+			mutate func(*ExternalNodePlan)
+			want   string
+		}{
+			{"native run BOM kind", func(n *ExternalNodePlan) { n.BOM.Kind = "openwaldo-bom" }, "invalid external secondary pins"},
+			{"native plan kind", func(n *ExternalNodePlan) { n.Plan.Kind = "waldo-model-plan" }, "invalid external secondary pins"},
+			{"run BOM hash", func(n *ExternalNodePlan) { n.BOM.CorpusBOMSHA256 = other }, "secondary run BOM hash mismatch"},
+			{"environment pin", func(n *ExternalNodePlan) { n.Plan.Environment.LockSHA256 = other }, "secondary application identity mismatch"},
+			{"trainer parameter hash", func(n *ExternalNodePlan) { n.BOM.ExternalTrainerParametersSHA256 = other; rehash(n) }, "secondary resolved data/parameters mismatch"},
+			{"begin architecture hash", func(n *ExternalNodePlan) { n.Begin.ArchitectureSHA256 = other }, "secondary begin differs from immutable pins"},
+			{"begin stage", func(n *ExternalNodePlan) { n.Begin.Stage = "other" }, "secondary begin differs from immutable pins"},
+			{"checkpoint environment hash", func(n *ExternalNodePlan) { n.CheckpointIdentity.EnvironmentSHA256 = other }, "secondary begin differs from immutable pins"},
+			{"launcher", func(n *ExternalNodePlan) { n.ExecutionConfig.Launcher = "python" }, "secondary execution policy differs from run BOM"},
+			{"profile", func(n *ExternalNodePlan) { n.ExecutionConfig.Profile = "single-process" }, "secondary execution policy differs from run BOM"},
+			{"environment evidence", func(n *ExternalNodePlan) { n.ExecutionConfig.TrainerEnvironment.InterpreterSHA256 = other }, "external resume execution config changed: trainer_environment.interpreter_sha256"},
+		} {
+			node := fresh()
+			tc.mutate(&node)
+			err := secondary.RunExternalSecondary(context.Background(), node, p.Inputs, scratch, func() error {
+				t.Fatalf("%s: acknowledged a tampered stage", tc.name)
+				return nil
+			})
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("%s: error = %v, want %q", tc.name, err, tc.want)
+			}
+			ran++
+		}
+		return stop
+	}
+	if _, err := b.Compose(context.Background(), "multi", c, []PreparedStage{p}); !errors.Is(err, stop) {
+		t.Fatalf("publish: %v", err)
+	}
+	if ran != 11 {
+		t.Fatalf("ran %d tamper cases", ran)
+	}
+}
+
+// torchProbeStub lets the external host check run without PyTorch. It reports
+// leaked launch environment through the torch version so the probe's
+// allowlist and cwd are observable.
+const torchProbeStub = `import os
+__version__ = 'stub' + ''.join('+' + k for k in ('AWS_SECRET_ACCESS_KEY', 'PYTHONPATH', 'NCCL_IB_DISABLE', 'NCCL_SOCKET_IFNAME') if k in os.environ)
+class _Version:
+    hip = None
+version = _Version()
+class _Properties:
+    name = 'stub-gpu'
+    total_memory = 7
+class _CUDA:
+    def is_available(self): return True
+    def device_count(self): return 2
+    def get_device_properties(self, index): return _Properties()
+    def can_device_access_peer(self, left, right): return False
+cuda = _CUDA()
+class _Tensor:
+    def item(self): return 1.0
+def tensor(value, device=None): return _Tensor()
+def sum(value): return _Tensor()
+from . import distributed
+`
+
+func TestExternalHostCheckRunsOneIsolatedProcess(t *testing.T) {
+	b, c, _ := distributedFixture(t, false)
+	resolve := b.External.ResolveSource
+	src, err := resolve(context.Background(), "", application.Source{}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chmod(filepath.Join(src.Directory, "torch"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chmod(filepath.Join(src.Directory, "torch", "distributed"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, code := range map[string]string{"torch/__init__.py": torchProbeStub, "torch/distributed/__init__.py": "def is_nccl_available():\n    return True\n"} {
+		path := filepath.Join(src.Directory, name)
+		if err = os.Chmod(path, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, []byte(code), 0444); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "sentinel")
+	t.Setenv("PYTHONPATH", "/untrusted")
+	// The requested training world must not shape the one-process readiness probe.
+	b.External.World = applaunch.World{Nodes: 2, NodeRank: 1, ProcessesPerNode: 4, WorldSize: 8}
+	host, err := b.InspectExternalHost(context.Background(), c, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.TorchVersion != "stub" || host.TorchTitanVersion != "external" || len(host.Accelerators) != 2 || host.Accelerators[0].Model != "stub-gpu" || host.LocalInterconnect != "pcie" {
+		t.Fatalf("host check = %+v", host)
+	}
+}
+
+// Hostnames and per-node launch evidence collected by the hostfile launcher
+// belong to the run BOM only; they never change portable plan identity.
+func TestExternalRunBOMRecordsHostsAndNodeLaunches(t *testing.T) {
+	b, c, p := distributedFixture(t, false)
+	node := training.ExternalLaunch{Profile: "distributed", Launcher: "torchrun", Directory: "$SOURCE", Argv: []string{"$ENV/bin/python", "-E", "-s", "-B", "-m", "torch.distributed.run", "--node-rank=1"}, Environment: map[string]string{"HOME": "$HOME", "PATH": "$ENV/bin", "NCCL_IB_DISABLE": "1"}}
+	b.External.Hosts = []string{"gpu-0", "gpu-1"}
+	b.MultiNode.ExternalLaunches = []training.ExternalLaunch{node}
+	if _, err := b.Compose(context.Background(), "hosts", c, []PreparedStage{p}); err != nil {
+		t.Fatal(err)
+	}
+	trained, err := Inspect(b.Root, "hosts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := trained.RunBOMs[0].Execution.External
+	if strings.Join(e.Hosts, ",") != "gpu-0,gpu-1" {
+		t.Fatalf("run BOM hosts = %q", e.Hosts)
+	}
+	if last := e.Launches[len(e.Launches)-1]; !sameExternalJSON(last, node) {
+		t.Fatalf("run BOM omitted node launch evidence: %+v", e.Launches)
+	}
+	plain, _, _ := distributedFixture(t, false)
+	plain.Root = t.TempDir()
+	control, err := plain.Compose(context.Background(), "hosts", c, []PreparedStage{p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if control.Model.ID != trained.Model.ID {
+		t.Fatal("hostnames or node launch evidence changed plan identity")
+	}
+	b.MultiNode.ExternalLaunches = []training.ExternalLaunch{{Profile: "distributed", Launcher: "torchrun", Directory: "/home/operator/source"}}
+	b.Root = t.TempDir()
+	if _, err := b.Compose(context.Background(), "hosts", c, []PreparedStage{p}); err == nil || !strings.Contains(err.Error(), "external launch cwd must use $SOURCE") {
+		t.Fatalf("unpublishable node evidence: %v", err)
+	}
+}

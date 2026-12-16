@@ -58,6 +58,9 @@ schemas: {architecture: architecture.json, parameters: parameters.json}
 environments:
   cpu: {kind: python-lock, lock: pylock.toml, python: %q}
 `, python.Version)
+	if len(output) > 0 && output[0] == "distributed" {
+		manifest = strings.Replace(manifest, "launch_profiles: [single-process]", "launch_profiles: [single-process, distributed]", 1)
+	}
 	if len(output) > 0 && output[0] == "huggingface" {
 		manifest = strings.Replace(manifest, "output: safetensors", "output: huggingface", 1)
 		// An optional second argument replaces the published Python artifact list.
