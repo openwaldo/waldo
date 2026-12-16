@@ -301,3 +301,44 @@ func TestRejectPublishedRemoteCodeHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Each published-file refusal names its own reason, so a later check cannot
+// mask a missing one.
+func TestPublishedVerificationReasons(t *testing.T) {
+	large := append(append([]byte(`"`), make([]byte, 16<<20)...), '"')
+	for i := 1; i < len(large)-1; i++ {
+		large[i] = 'a'
+	}
+	for _, test := range []struct {
+		name, path, role, format string
+		content                  []byte
+		want                     string
+	}{
+		{"misnamed-weights", "weights.safetensors", "weights", "safetensors", nil, "exactly one model.safetensors"},
+		{"unknown-role", "state.json", "resume-state", "json", []byte(`{}`), `unsupported published role "resume-state"`},
+		{"oversized-json", "tokenizer.json", "tokenizer", "json", large, "exceeds 16 MiB"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir, a := publishedFixture(t)
+			content := test.content
+			if content == nil {
+				raw, err := os.ReadFile(filepath.Join(dir, "model.safetensors"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				content = raw
+			}
+			if err := os.WriteFile(filepath.Join(dir, test.path), content, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if test.role == "weights" {
+				a = nil // the misnamed file is the only weights declaration
+			}
+			a = append(a, Artifact{Artifact: training.Artifact{Path: test.path, SHA256: application.Digest(content), Bytes: int64(len(content))}, Role: test.role, Format: test.format})
+			err := VerifyPublished(dir, a)
+			if !training.IsNonRetryableWorkerError(err) || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("want %q, got %v", test.want, err)
+			}
+		})
+	}
+}

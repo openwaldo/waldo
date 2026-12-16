@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -119,4 +120,36 @@ func TestVerifyFiniteRejectsPayloadGaps(t *testing.T) {
 	if err := VerifyFinite(tensorFixture(t, ok, make([]byte, 8))); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Header strictness reasons are distinct so a relaxed bound cannot hide behind
+// a later size or decode failure.
+func TestVerifyFiniteHeaderStrictness(t *testing.T) {
+	for _, test := range []struct{ name, header, want string }{
+		{"missing-shape", `{"x":{"dtype":"F32","data_offsets":[0,4]}}`, "invalid data offsets"},
+		{"leading-whitespace", ` {"x":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}`, "must be an object"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := VerifyFinite(tensorFixture(t, test.header, make([]byte, 4))); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("want %q, got %v", test.want, err)
+			}
+		})
+	}
+	t.Run("header-length-bound", func(t *testing.T) {
+		raw := make([]byte, 8, 8+64)
+		binary.LittleEndian.PutUint64(raw, 100_000_001)
+		raw = append(raw, make([]byte, 64)...)
+		path := filepath.Join(t.TempDir(), "tensor.safetensors")
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := VerifyFinite(f); err == nil || !strings.Contains(err.Error(), "invalid Safetensors header length 100000001") {
+			t.Fatalf("header length bound: %v", err)
+		}
+	})
 }
