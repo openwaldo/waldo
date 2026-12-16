@@ -73,6 +73,11 @@ else:
     checkpoint = dict(step=1, tokens=tokens, artifacts=[artifact])
     if MODE == 'checkpoint-step': checkpoint['step'] = 0
     evaluation = dict(step=1, tokens=tokens, nll_sum=2., target_tokens=2, text_bytes=2, loss=1., bits_per_byte=1 / math.log(2))
+    if MODE == 'protocol-2-valid': print(json.dumps(dict(kind='event', protocol=2, event=log)), flush=True)
+    if MODE == 'negative-loss': emit('event', event=dict(kind='progress', step=1, tokens=tokens, loss=-1.))
+    if MODE == 'checkpoint-regress':
+        emit('event', event=dict(kind='checkpoint', step=1, tokens=tokens, checkpoint=checkpoint))
+        emit('event', event=dict(kind='progress', step=0, tokens=0, loss=1.))
     emit('event', event=dict(kind='log', step=0, tokens=0, message='hello'))
     emit('event', event=dict(kind='progress', step=1, tokens=tokens, loss=1.))
     emit('event', event=dict(kind='checkpoint', step=1, tokens=tokens, checkpoint=checkpoint))
@@ -96,3 +101,4 @@ else:
         print('trainer-stderr-marker', file=sys.stderr, flush=True)
         sys.exit(3)
     if MODE == 'after-complete': emit('event', event=dict(kind='log', message='late'))
+    if MODE == 'after-complete-valid': emit('event', event=log)
