@@ -3,9 +3,11 @@
 package testpython
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -72,5 +74,68 @@ func TestProbeRequirements(t *testing.T) {
 	output, err := exec.Command(python.Path, "-I", "-B", "-c", "import sys; sys.version_info = (3, 9, 0)\n"+probe).CombinedOutput()
 	if err == nil || !strings.Contains(string(output), "Python >= 3.11 required") {
 		t.Fatalf("old version accepted: %s %v", output, err)
+	}
+}
+
+// The minimum is exactly 3.11, independently of the stubs above.
+func TestProbeVersionBoundary(t *testing.T) {
+	python := Require(t)
+	for _, tc := range []struct {
+		version string
+		good    bool
+	}{{"(3, 10, 99)", false}, {"(3, 11, 0)", true}, {"(4, 0, 0)", true}} {
+		output, err := exec.Command(python.Path, "-I", "-B", "-c", "import sys; sys.version_info = "+tc.version+"\n"+probe).CombinedOutput()
+		if (err == nil) != tc.good {
+			t.Fatalf("%s: accepted=%v output=%s", tc.version, err == nil, output)
+		}
+	}
+}
+
+// recordingTB observes Require without failing or skipping the real test.
+type recordingTB struct {
+	testing.TB
+	logs, skips []string
+}
+
+func (r *recordingTB) Helper() {}
+func (r *recordingTB) Logf(format string, args ...any) {
+	r.logs = append(r.logs, fmt.Sprintf(format, args...))
+}
+func (r *recordingTB) Skip(args ...any) {
+	r.skips = append(r.skips, fmt.Sprint(args...))
+	runtime.Goexit()
+}
+
+func require() (*recordingTB, Interpreter) {
+	r := &recordingTB{}
+	var found Interpreter
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		found = Require(r)
+	}()
+	<-done
+	return r, found
+}
+
+func TestRequireRecordsVersionOrSkipsWithReason(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good")
+	old := filepath.Join(dir, "old")
+	if err := os.WriteFile(good, []byte("#!/bin/sh\necho 3.12.9\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(old, []byte("#!/bin/sh\necho 'Python >= 3.11 required; found 3.9.21'\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WALDO_APPLICATION_PYTHON", good)
+	r, found := require()
+	if found.Path != good || len(r.skips) != 0 || len(r.logs) != 1 || !strings.Contains(r.logs[0], good) || !strings.Contains(r.logs[0], "3.12.9") {
+		t.Fatalf("override not used or version not recorded: %+v %+v", found, r)
+	}
+	t.Setenv("WALDO_APPLICATION_PYTHON", old)
+	r, found = require()
+	if found != (Interpreter{}) || len(r.skips) != 1 || !strings.Contains(r.skips[0], "found 3.9.21") || !strings.Contains(r.skips[0], "Python >= 3.11 with pip and venv unavailable") {
+		t.Fatalf("unsuitable override did not skip with its reason: %+v %+v", found, r)
 	}
 }
