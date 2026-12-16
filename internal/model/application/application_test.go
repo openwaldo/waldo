@@ -315,3 +315,158 @@ func TestTokenizerMayInheritEnvironment(t *testing.T) {
 		t.Fatal("missing static facts accepted")
 	}
 }
+
+// Each refusal must hold on its own; assert the specific reason.
+func TestManifestCapabilityRefusals(t *testing.T) {
+	for name, tc := range map[string]struct{ kind, data, reason string }{
+		"trainer serve":            {"waldo-trainer", strings.Replace(trainerManifest, "evaluate: evaluate}", "evaluate: evaluate, serve: serve}", 1), "resolve, train and evaluate only"},
+		"option command":           {"waldo-trainer", strings.Replace(trainerManifest, "train: train", "train: --train", 1), "resolve, train and evaluate only"},
+		"unknown launch profile":   {"waldo-trainer", strings.Replace(trainerManifest, "[single-process]", "[single-process, mpi]", 1), "unsupported launch profile"},
+		"unknown objective":        {"waldo-trainer", strings.Replace(trainerManifest, "[causal-language-modeling]", "[preference-optimization]", 1), "unsupported objective"},
+		"trainer configuration":    {"waldo-trainer", strings.Replace(trainerManifest, "parameters: parameters.json}", "parameters: parameters.json, configuration: configuration.json}", 1), "architecture and parameters schema paths"},
+		"trainer tokenizer facts":  {"waldo-trainer", trainerManifest + "tokenizer: {name: test, vocabulary_size: 259, special_tokens: {pad: 0, bos: 1, eos: 2}, deterministic: true}\n", "trainer cannot declare tokenizer facts"},
+		"inexact python":           {"waldo-trainer", strings.Replace(trainerManifest, "python: 3.12.3", "python: \"3.12\"", 1), "exact Python 3.x.y"},
+		"tokenizer launch profile": {"waldo-tokenizer", tokenizerManifest + "launch_profiles: [single-process]\n", "serve only"},
+		"tokenizer objective":      {"waldo-tokenizer", tokenizerManifest + "objectives: [causal-language-modeling]\n", "serve only"},
+		"tokenizer output":         {"waldo-tokenizer", tokenizerManifest + "output: safetensors\n", "serve only"},
+		"tokenizer train":          {"waldo-tokenizer", strings.Replace(tokenizerManifest, "{serve: serve}", "{serve: serve, train: train}", 1), "serve only"},
+		"tiny vocabulary":          {"waldo-tokenizer", strings.Replace(tokenizerManifest, "vocabulary_size: 259, special_tokens: {pad: 0, bos: 1, eos: 2}", "vocabulary_size: 2, special_tokens: {pad: 0, bos: 1, eos: 1}", 1), "name, vocabulary and deterministic"},
+		"eos outside vocabulary":   {"waldo-tokenizer", strings.Replace(tokenizerManifest, "eos: 2}", "eos: 259}", 1), "valid eos token"},
+		"nondeterministic":         {"waldo-tokenizer", strings.Replace(tokenizerManifest, "deterministic: true", "deterministic: false", 1), "deterministic encoding"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, _, err := ParseManifest([]byte(tc.data), tc.kind); err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("want %q, got %v", tc.reason, err)
+			}
+		})
+	}
+	m, _, err := ParseManifest([]byte(strings.Replace(trainerManifest, "output: huggingface\n", "", 1)), "waldo-trainer")
+	if err != nil || m.Output != "safetensors" {
+		t.Fatalf("default output profile: %q %v", m.Output, err)
+	}
+}
+
+func TestSourceRepositoryForms(t *testing.T) {
+	for _, repository := range []string{"http://example.com/repo", "https:///repo", "https:repo", "https://example.com\\repo", "git@example.com:org/repo.git", "file:///srv/repo"} {
+		if err := (Source{Repository: repository, Commit: strings.Repeat("a", 40), Path: "."}).Validate(); err == nil || !strings.Contains(err.Error(), "HTTPS URL without credentials") {
+			t.Fatalf("accepted %q: %v", repository, err)
+		}
+	}
+	// Source pins accept SHA-256 object names, but acquisition is SHA-1 only.
+	_, err := resolveSource(context.Background(), t.TempDir(), Source{Repository: "https://example.com/repo", Commit: strings.Repeat("a", 64), Path: "."}, "waldo-trainer", "cpu", func(context.Context, string, bool, *git.CloneOptions) (*git.Repository, error) {
+		t.Fatal("fetched an unsupported object format")
+		return nil, nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "SHA-1") {
+		t.Fatalf("SHA-256 commit: %v", err)
+	}
+}
+
+// Cached sources must stay read-only and link-free, independently of content.
+func TestSourceCacheRejectsPermissionAndLinkChanges(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, entry, directory string)
+		reason string
+	}{
+		"writable file": {func(t *testing.T, _, directory string) {
+			if err := os.Chmod(filepath.Join(directory, "pylock.toml"), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}, "not read-only"},
+		"writable directory": {func(t *testing.T, _, directory string) {
+			if err := os.Chmod(directory, 0755); err != nil {
+				t.Fatal(err)
+			}
+		}, "writable source cache path"},
+		"link in repository store": {func(t *testing.T, entry, _ string) {
+			git := filepath.Join(entry, "git")
+			if err := os.Chmod(git, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("/etc", filepath.Join(git, "planted")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(git, 0555); err != nil {
+				t.Fatal(err)
+			}
+		}, "symlink in source cache"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo, commit := fixtureRepo(t)
+			cache := t.TempDir()
+			t.Cleanup(func() { removeTemporarySource(cache) })
+			source := Source{Repository: "https://example.invalid/trainer.git", Commit: commit, Path: "app"}
+			first, err := fixtureResolve(t, repo, cache, source, "waldo-trainer", "cpu")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.change(t, filepath.Dir(filepath.Dir(first.Directory)), first.Directory)
+			if _, err := fixtureResolve(t, repo, cache, source, "waldo-trainer", "cpu"); err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("want %q, got %v", tc.reason, err)
+			}
+		})
+	}
+}
+
+// A file the manifest names must be a regular file in the pinned tree.
+func TestSourceRequiresRegularApplicationFiles(t *testing.T) {
+	root := t.TempDir()
+	repo, err := git.PlainInit(root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{"app/waldo-trainer.yaml": trainerManifest, "app/architecture.json": "{}", "app/parameters.json": "{}", "app/pylock.toml/nested": "lock"}
+	for name, data := range files {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wt, err := repo.Worktree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wt.Add("."); err != nil {
+		t.Fatal(err)
+	}
+	hash, err := wt.Commit("directory lock", &git.CommitOptions{Author: &object.Signature{Name: "Test", Email: "test@example.invalid", When: time.Unix(3, 0)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := t.TempDir()
+	t.Cleanup(func() { removeTemporarySource(cache) })
+	_, err = fixtureResolve(t, root, cache, Source{Repository: "https://example.invalid/trainer.git", Commit: hash.String(), Path: "app"}, "waldo-trainer", "cpu")
+	if err == nil || !strings.Contains(err.Error(), "is not regular") {
+		t.Fatalf("directory lock: %v", err)
+	}
+}
+
+// Schema loading and environment materialization re-check the checkout for
+// links, and environment materialization requires a python-lock declaration.
+func TestResolvedSourceUseRefusals(t *testing.T) {
+	dir := t.TempDir()
+	for name, data := range map[string]string{"architecture.json": "{}", "pylock.toml": "lock"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source := ResolvedSource{Directory: dir, Manifest: Manifest{Environments: map[string]Environment{"cpu": {Kind: "python-lock", Lock: "pylock.toml", Python: "3.12.3"}, "venv": {Kind: "venv", Lock: "pylock.toml", Python: "3.12.3"}}}}
+	if _, err := source.EnsureEnvironment(context.Background(), "venv", "python3", t.TempDir()); err == nil || !strings.Contains(err.Error(), "invalid or missing python-lock environment") {
+		t.Fatalf("non python-lock environment: %v", err)
+	}
+	if _, err := source.LoadSchema("architecture.json", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/passwd", filepath.Join(dir, "planted")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.LoadSchema("architecture.json", true); err == nil || !strings.Contains(err.Error(), "symlink in source cache") {
+		t.Fatalf("schema load with link: %v", err)
+	}
+	if _, err := source.EnsureEnvironment(context.Background(), "cpu", "python3", t.TempDir()); err == nil || !strings.Contains(err.Error(), "symlink in source cache") {
+		t.Fatalf("environment with link: %v", err)
+	}
+}
