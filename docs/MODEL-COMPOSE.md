@@ -397,7 +397,7 @@ boundary.
 | `dropout` | no | `0 <= value < 1`; default `0` | Residual dropout applied during training and disabled during evaluation and inference. |
 | `tie_embeddings` | no | boolean; default `false` | Reuses input embeddings as the output projection when true. False adds a separate output matrix. Reference composes set it explicitly. |
 | `qk_normalization` | no | boolean; default `false` | RMS-normalizes rotary query and key vectors before attention. |
-| `initialization` | no | `normal` or `depth-scaled`; default `normal` | Weight initialization recipe. `depth-scaled` reduces residual output projection variance by model depth. |
+| `initialization` | no | `normal`, `depth-scaled`, `stiefel-depth-scaled`, or `axial-crystal`; default `normal` | Weight initialization recipe. `depth-scaled` reduces residual output projection variance by `1/sqrt(2L)`. `stiefel-depth-scaled` uses Haar-uniform Stiefel orthogonal frames at the same RMS, and `axial-crystal` adds row-wise SwiGLU `up ⊥ gate` orthogonalization (plus symmetric Löwdin MoE expert decorrelation when MoE is present). |
 | `parameter_dtype` | yes | `float32`, `float16`, or `bfloat16` | Portable parameter and mixed-precision artifact declaration. Backend support is checked before training. |
 | `tokenizer.name` | yes for built-ins | supported name | Selects WALDO's offline tokenizer implementation. It is populated from a trained artifact when `artifact_path` is used. |
 | `tokenizer.revision` | yes for built-ins | immutable revision | Pins exact tokenizer behavior. It is populated from a trained artifact when `artifact_path` is used. |
@@ -637,6 +637,7 @@ must use one representation or the other, never both.
 | `sequence_length` | yes | positive integer, at most `context_tokens` | Number of predicted token targets per packed sequence. |
 | `learning_rate` | yes | finite positive number | Peak optimizer learning rate. |
 | `optimizer` | no | `adamw` or `muon-adamw`; default `adamw` | Optimizer recipe. Muon applies orthogonalized momentum updates to hidden matrices and AdamW to embeddings, output heads, and vectors; it currently requires PyTorch data-parallel placement. |
+| `residual_lr_scale` | no | `depth-matched` or `none`; defaults to `depth-matched` for depth-scaled initializations and `none` for `normal` | Scales learning rate on residual output projections (`o_proj`, `feed_forward.down`, `experts_down`) by `1/sqrt(2L)` to prevent AdamW spectral rank collapse under `1/sqrt(2L)` initialization scaling ([ADR 0093](adr/0093-seed-crystal-step0-and-depth-matched-lr.md)). |
 | `schedule` | no | `cosine` or `warmup-stable-warmdown`; default `cosine` | Learning-rate schedule. |
 | `seed` | no | default `0` | Controls deterministic shuffling, evaluation selection (unless `evaluation_seed` is set), initialization, and training randomness. Reference composes set it explicitly. |
 | `weight_decay` | no | default `0.1`; `0..1` | AdamW weight decay. Explicit zero disables it. |

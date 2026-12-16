@@ -93,6 +93,55 @@ class DecoderBlock(nn.Module):
         return value + self.residual_dropout(self.feed_forward(self.ffn_norm(value)))
 
 
+@torch.no_grad()
+def stiefel_matrix(out_dim, in_dim, target_std):
+    """Draw a Haar-uniform semi-orthogonal matrix scaled to exact target RMS."""
+    rows, cols = int(out_dim), int(in_dim)
+    if rows >= cols:
+        sample = torch.randn((rows, cols), dtype=torch.float32)
+        q, r = torch.linalg.qr(sample, mode="reduced")
+        diag = torch.diagonal(r, 0)
+        q = q * torch.where(diag >= 0, torch.ones_like(diag), -torch.ones_like(diag)).unsqueeze(0)
+    else:
+        sample = torch.randn((cols, rows), dtype=torch.float32)
+        q, r = torch.linalg.qr(sample, mode="reduced")
+        diag = torch.diagonal(r, 0)
+        q = (q * torch.where(diag >= 0, torch.ones_like(diag), -torch.ones_like(diag)).unsqueeze(0)).T
+    rms = float(q.pow(2).mean().sqrt().item())
+    return q * (target_std / max(rms, 1e-12))
+
+
+@torch.no_grad()
+def orthogonalize_swiglu_up_vs_gate(w_up, w_gate, eps=1e-12):
+    """Row-wise Gram-Schmidt projection making SwiGLU up rows orthogonal to gate rows."""
+    g = w_gate.float()
+    u = w_up.float()
+    dot = (u * g).sum(dim=-1, keepdim=True)
+    gnorm2 = (g * g).sum(dim=-1, keepdim=True).clamp_min(eps)
+    u_orth = u - (dot / gnorm2) * g
+    orig_norm = u.norm(dim=-1, keepdim=True)
+    new_norm = u_orth.norm(dim=-1, keepdim=True).clamp_min(eps)
+    return (u_orth * (orig_norm / new_norm)).to(dtype=w_up.dtype)
+
+
+@torch.no_grad()
+def lowdin_decorrelate_experts(experts_3d, ridge=1e-5):
+    """Symmetric Lowdin G^{-1/2} X decorrelation across [E, out, in] expert tensors."""
+    count = experts_3d.shape[0]
+    if count <= 1:
+        return experts_3d
+    orig_rms = float(experts_3d.float().pow(2).mean().sqrt().item())
+    flat = experts_3d.float().reshape(count, -1)
+    normed = flat / flat.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+    gram = normed @ normed.T
+    evals, evecs = torch.linalg.eigh(gram)
+    inv_sqrt = evals.clamp_min(ridge).rsqrt()
+    g_inv_sqrt = (evecs * inv_sqrt.unsqueeze(0)) @ evecs.T
+    out = (g_inv_sqrt @ normed).reshape_as(experts_3d)
+    new_rms = float(out.pow(2).mean().sqrt().item())
+    return (out * (orig_rms / max(new_rms, 1e-12))).to(dtype=experts_3d.dtype)
+
+
 class DecoderLM(nn.Module):
     def __init__(self, architecture):
         super().__init__()
@@ -118,16 +167,38 @@ class DecoderLM(nn.Module):
             self.output = nn.Linear(hidden, vocabulary, bias=False)
 
     def initialize(self):
+        init_mode = self.architecture.get("initialization", "normal")
+        residual_std = 0.02 / math.sqrt(2 * max(len(self.layers), 1))
         for module in self.modules():
             if isinstance(module, (nn.Embedding, nn.Linear)):
                 nn.init.normal_(module.weight, mean=0.0, std=0.02)
             elif isinstance(module, RMSNorm):
                 nn.init.ones_(module.weight)
-        if self.architecture.get("initialization", "normal") == "depth-scaled":
-            residual_std = 0.02 / math.sqrt(2 * len(self.layers))
+        if init_mode == "depth-scaled":
             for layer in self.layers:
                 nn.init.normal_(layer.attention.o_proj.weight, mean=0.0, std=residual_std)
                 nn.init.normal_(layer.feed_forward.down.weight, mean=0.0, std=residual_std)
+        elif init_mode in ("stiefel-depth-scaled", "axial-crystal"):
+            with torch.no_grad():
+                for layer in self.layers:
+                    for proj, std in (
+                        (layer.attention.q_proj, 0.02),
+                        (layer.attention.k_proj, 0.02),
+                        (layer.attention.v_proj, 0.02),
+                        (layer.attention.o_proj, residual_std),
+                        (layer.feed_forward.gate, 0.02),
+                        (layer.feed_forward.up, 0.02),
+                        (layer.feed_forward.down, residual_std),
+                    ):
+                        proj.weight.copy_(stiefel_matrix(proj.weight.shape[0], proj.weight.shape[1], std).to(dtype=proj.weight.dtype, device=proj.weight.device))
+                    if init_mode == "axial-crystal":
+                        layer.feed_forward.up.weight.copy_(
+                            orthogonalize_swiglu_up_vs_gate(layer.feed_forward.up.weight, layer.feed_forward.gate.weight)
+                        )
+                if init_mode == "axial-crystal":
+                    for name, param in self.named_parameters():
+                        if param.ndim == 3 and ("experts_" in name):
+                            param.copy_(lowdin_decorrelate_experts(param))
 
     def forward(self, tokens):
         value = self.embedding(tokens)

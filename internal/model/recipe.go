@@ -798,7 +798,7 @@ func (architecture Architecture) Validate() error {
 	if architecture.ParameterDType != "float32" && architecture.ParameterDType != "float16" && architecture.ParameterDType != "bfloat16" {
 		return fmt.Errorf("unsupported parameter_dtype %q", architecture.ParameterDType)
 	}
-	if architecture.Initialization != "" && architecture.Initialization != "normal" && architecture.Initialization != "depth-scaled" {
+	if architecture.Initialization != "" && architecture.Initialization != "normal" && architecture.Initialization != "depth-scaled" && architecture.Initialization != "stiefel-depth-scaled" && architecture.Initialization != "axial-crystal" {
 		return fmt.Errorf("unsupported architecture initialization %q", architecture.Initialization)
 	}
 	if err := architecture.Tokenizer.validate(architecture.VocabularySize); err != nil {

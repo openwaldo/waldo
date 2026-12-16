@@ -258,6 +258,7 @@ type Parameters struct {
 	SequenceLength          int64             `json:"sequence_length" yaml:"sequence_length"`
 	LearningRate            float64           `json:"learning_rate" yaml:"learning_rate"`
 	Optimizer               string            `json:"optimizer,omitempty" yaml:"optimizer,omitempty"`
+	ResidualLRScale         string            `json:"residual_lr_scale,omitempty" yaml:"residual_lr_scale,omitempty"`
 	Schedule                string            `json:"schedule,omitempty" yaml:"schedule,omitempty"`
 	Seed                    uint64            `json:"seed" yaml:"seed"`
 	WeightDecay             *float64          `json:"weight_decay,omitempty" yaml:"weight_decay,omitempty"`
@@ -304,11 +305,12 @@ type ResolvedParameters struct {
 }
 
 type Optimizer struct {
-	Name        string  `json:"name"`
-	WeightDecay float64 `json:"weight_decay"`
-	Beta1       float64 `json:"beta1"`
-	Beta2       float64 `json:"beta2"`
-	Epsilon     float64 `json:"epsilon"`
+	Name            string  `json:"name"`
+	WeightDecay     float64 `json:"weight_decay"`
+	Beta1           float64 `json:"beta1"`
+	Beta2           float64 `json:"beta2"`
+	Epsilon         float64 `json:"epsilon"`
+	ResidualLRScale string  `json:"residual_lr_scale,omitempty"`
 }
 
 type Schedule struct {
@@ -433,6 +435,7 @@ type Event struct {
 	ModelFLOPUtilization float64     `json:"model_flop_utilization,omitempty"`
 	SkippedSteps         int64       `json:"skipped_steps,omitempty"`
 	ETASeconds           int64       `json:"eta_seconds,omitempty"`
+	OProjEffectiveRank   *float64    `json:"o_proj_effective_rank,omitempty"`
 	Checkpoint           *Checkpoint `json:"checkpoint,omitempty"`
 	Evaluation           *Evaluation `json:"evaluation,omitempty"`
 }
@@ -444,15 +447,17 @@ type Artifact struct {
 }
 
 type Observation struct {
-	Simulated          bool                 `json:"simulated"`
-	Steps              int64                `json:"steps"`
-	ConsumedTokens     int64                `json:"consumed_tokens"`
-	FinalLoss          *float64             `json:"final_loss,omitempty"`
-	Checkpoints        []Checkpoint         `json:"checkpoints,omitempty"`
-	Evaluations        []Evaluation         `json:"evaluations,omitempty"`
-	SelectedCheckpoint *CheckpointSelection `json:"selected_checkpoint,omitempty"`
-	Artifacts          []Artifact           `json:"artifacts"`
-	Consumption        []CorpusConsumption  `json:"consumption,omitempty"`
+	Simulated               bool                 `json:"simulated"`
+	Steps                   int64                `json:"steps"`
+	ConsumedTokens          int64                `json:"consumed_tokens"`
+	FinalLoss               *float64             `json:"final_loss,omitempty"`
+	Step0OProjEffectiveRank *float64             `json:"step0_o_proj_effective_rank,omitempty"`
+	FinalOProjEffectiveRank *float64             `json:"final_o_proj_effective_rank,omitempty"`
+	Checkpoints             []Checkpoint         `json:"checkpoints,omitempty"`
+	Evaluations             []Evaluation         `json:"evaluations,omitempty"`
+	SelectedCheckpoint      *CheckpointSelection `json:"selected_checkpoint,omitempty"`
+	Artifacts               []Artifact           `json:"artifacts"`
+	Consumption             []CorpusConsumption  `json:"consumption,omitempty"`
 }
 
 // CheckpointSelection identifies the evaluated checkpoint published as the

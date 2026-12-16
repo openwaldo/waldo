@@ -268,6 +268,119 @@ class DecoderBlock(nn.Module):
         return value + self.residual_dropout(self.feed_forward(self.ffn_norm(value)))
 
 
+RESIDUAL_OUT_SUFFIXES = (
+    "o_proj.weight",
+    "out_proj.weight",
+    "feed_forward.down.weight",
+    "down_proj.weight",
+    "experts_down",
+)
+DEPTH_SCALED_INITS = ("depth-scaled", "stiefel-depth-scaled", "axial-crystal")
+
+
+def is_residual_output_path(path):
+    return any(path.endswith(suffix) for suffix in RESIDUAL_OUT_SUFFIXES)
+
+
+def resolve_residual_lr_scale(architecture, optimizer_parameters):
+    """Return residual-output LR multiplier curing depth_scale x AdamW rank collapse."""
+    mode = (optimizer_parameters or {}).get("residual_lr_scale", "")
+    if mode == "none":
+        return 1.0
+    num_layers = max(int(architecture.get("layers", 1)), 1)
+    if mode == "depth-matched":
+        return 1.0 / math.sqrt(2.0 * num_layers)
+    if architecture.get("initialization", "normal") in DEPTH_SCALED_INITS:
+        return 1.0 / math.sqrt(2.0 * num_layers)
+    return 1.0
+
+
+def stiefel_matrix_mlx(out_dim, in_dim, target_std):
+    """Draw a Haar-uniform semi-orthogonal matrix scaled to exact target RMS."""
+    rows, cols = int(out_dim), int(in_dim)
+    if rows >= cols:
+        sample = mx.random.normal((rows, cols), dtype=mx.float32)
+        q, r = mx.linalg.qr(sample, stream=mx.cpu)
+        diag = mx.diag(r)
+        signs = mx.where(diag >= 0, mx.ones_like(diag), -mx.ones_like(diag))
+        q = q * signs[None, :]
+    else:
+        sample = mx.random.normal((cols, rows), dtype=mx.float32)
+        q, r = mx.linalg.qr(sample, stream=mx.cpu)
+        diag = mx.diag(r)
+        signs = mx.where(diag >= 0, mx.ones_like(diag), -mx.ones_like(diag))
+        q = (q * signs[None, :]).T
+    rms = mx.sqrt(mx.mean(q * q))
+    return q * (target_std / mx.maximum(rms, mx.array(1e-12, dtype=mx.float32)))
+
+
+def orthogonalize_swiglu_up_vs_gate_mlx(w_up, w_gate, eps=1e-12):
+    """Row-wise Gram-Schmidt projection making SwiGLU up rows orthogonal to gate rows."""
+    g = w_gate.astype(mx.float32)
+    u = w_up.astype(mx.float32)
+    dot = mx.sum(u * g, axis=-1, keepdims=True)
+    gnorm2 = mx.maximum(mx.sum(g * g, axis=-1, keepdims=True), mx.array(eps, dtype=mx.float32))
+    u_orth = u - (dot / gnorm2) * g
+    orig_norm = mx.sqrt(mx.sum(u * u, axis=-1, keepdims=True))
+    new_norm = mx.maximum(mx.sqrt(mx.sum(u_orth * u_orth, axis=-1, keepdims=True)), mx.array(eps, dtype=mx.float32))
+    return (u_orth * (orig_norm / new_norm)).astype(w_up.dtype)
+
+
+class DepthScaledAdamW:
+    """Apply depth-matched residual_lr_scale to residual-output projections in MLX."""
+
+    def __init__(self, learning_rate, betas, eps, weight_decay, residual_lr_scale):
+        self.residual_lr_scale = float(residual_lr_scale)
+        self.base_optimizer = optim.AdamW(learning_rate=learning_rate, betas=betas, eps=eps, weight_decay=weight_decay)
+        self.residual_optimizer = optim.AdamW(
+            learning_rate=learning_rate * self.residual_lr_scale, betas=betas, eps=eps, weight_decay=weight_decay
+        )
+        self._learning_rate = float(learning_rate)
+
+    @property
+    def learning_rate(self):
+        return self._learning_rate
+
+    @learning_rate.setter
+    def learning_rate(self, value):
+        self._learning_rate = float(value)
+        self.base_optimizer.learning_rate = self._learning_rate
+        self.residual_optimizer.learning_rate = self._learning_rate * self.residual_lr_scale
+
+    @property
+    def state(self):
+        return {"base": self.base_optimizer.state, "residual": self.residual_optimizer.state}
+
+    @state.setter
+    def state(self, value):
+        self.base_optimizer.state = value.get("base", {})
+        self.residual_optimizer.state = value.get("residual", {})
+
+    def update(self, model, gradients):
+        flat_params = tree_flatten(model.parameters())
+        flat_grads = dict(tree_flatten(gradients))
+        base_params, base_grads = [], []
+        res_params, res_grads = [], []
+        for path, param in flat_params:
+            grad = flat_grads.get(path)
+            if grad is None:
+                continue
+            if is_residual_output_path(path):
+                res_params.append((path, param))
+                res_grads.append((path, grad))
+            else:
+                base_params.append((path, param))
+                base_grads.append((path, grad))
+        merged = {}
+        if base_params:
+            updated_base = self.base_optimizer.apply_gradients(tree_unflatten(base_grads), tree_unflatten(base_params))
+            merged.update(dict(tree_flatten(updated_base)))
+        if res_params:
+            updated_res = self.residual_optimizer.apply_gradients(tree_unflatten(res_grads), tree_unflatten(res_params))
+            merged.update(dict(tree_flatten(updated_res)))
+        model.update(tree_unflatten(list(merged.items())))
+
+
 class DecoderLM(nn.Module):
     def __init__(self, architecture):
         super().__init__()
@@ -292,6 +405,8 @@ class DecoderLM(nn.Module):
             self.output = nn.Linear(hidden, vocabulary, bias=False)
 
     def initialize(self):
+        init_mode = self.architecture.get("initialization", "normal")
+        residual_std = 0.02 / math.sqrt(2 * max(len(self.layers), 1))
         normal = nn.init.normal(mean=0.0, std=0.02)
         self.embedding.weight = normal(self.embedding.weight)
         for layer in self.layers:
@@ -299,11 +414,27 @@ class DecoderLM(nn.Module):
                 projection.weight = normal(projection.weight)
         if not self.tie_embeddings:
             self.output.weight = normal(self.output.weight)
-        if self.architecture.get("initialization", "normal") == "depth-scaled":
-            residual = nn.init.normal(mean=0.0, std=0.02 / math.sqrt(2 * len(self.layers)))
+        if init_mode == "depth-scaled":
+            residual = nn.init.normal(mean=0.0, std=residual_std)
             for layer in self.layers:
                 layer.attention.o_proj.weight = residual(layer.attention.o_proj.weight)
                 layer.feed_forward.down.weight = residual(layer.feed_forward.down.weight)
+        elif init_mode in ("stiefel-depth-scaled", "axial-crystal"):
+            for layer in self.layers:
+                for projection, std in (
+                    (layer.attention.q_proj, 0.02),
+                    (layer.attention.k_proj, 0.02),
+                    (layer.attention.v_proj, 0.02),
+                    (layer.attention.o_proj, residual_std),
+                    (layer.feed_forward.gate, 0.02),
+                    (layer.feed_forward.up, 0.02),
+                    (layer.feed_forward.down, residual_std),
+                ):
+                    projection.weight = stiefel_matrix_mlx(projection.weight.shape[0], projection.weight.shape[1], std)
+                if init_mode == "axial-crystal":
+                    layer.feed_forward.up.weight = orthogonalize_swiglu_up_vs_gate_mlx(
+                        layer.feed_forward.up.weight, layer.feed_forward.gate.weight
+                    )
 
     def __call__(self, tokens):
         value = self.embedding(tokens)
@@ -409,12 +540,22 @@ class Trainer:
         optimizer_parameters = self.parameters["optimizer"]
         if optimizer_parameters["name"] != "adamw":
             raise ValueError("MLX backend currently supports only the adamw optimizer")
-        self.optimizer = optim.AdamW(
-            learning_rate=self.parameters["learning_rate"],
-            betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
-            eps=optimizer_parameters["epsilon"],
-            weight_decay=optimizer_parameters["weight_decay"],
-        )
+        self.residual_lr_scale_factor = resolve_residual_lr_scale(self.architecture, optimizer_parameters)
+        if self.residual_lr_scale_factor != 1.0:
+            self.optimizer = DepthScaledAdamW(
+                learning_rate=self.parameters["learning_rate"],
+                betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
+                eps=optimizer_parameters["epsilon"],
+                weight_decay=optimizer_parameters["weight_decay"],
+                residual_lr_scale=self.residual_lr_scale_factor,
+            )
+        else:
+            self.optimizer = optim.AdamW(
+                learning_rate=self.parameters["learning_rate"],
+                betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
+                eps=optimizer_parameters["epsilon"],
+                weight_decay=optimizer_parameters["weight_decay"],
+            )
         self.resume = begin.get("resume")
         if self.resume is not None:
             self.restore_checkpoint(self.resume)
