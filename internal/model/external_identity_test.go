@@ -128,6 +128,7 @@ func TestExternalComposeIdentityCoversPortableInputsOnly(t *testing.T) {
 		"trainer tree":              {trainer: func(_ *testing.T, s *application.ResolvedSource) { s.Tree = strings.Repeat("f", 40) }},
 		"trainer manifest":          {trainer: func(_ *testing.T, s *application.ResolvedSource) { s.ManifestSHA256 = strings.Repeat("f", 64) }},
 		"output profile":            {planOnly: true, trainer: func(_ *testing.T, s *application.ResolvedSource) { s.Manifest.Output = "huggingface" }},
+		"interaction":               {compose: func(c *Compose, _ *PreparedStage) { c.Interaction = Interaction{Template: InteractionChatMLV1} }},
 		"architecture schema bytes": {trainer: altered("architecture.json", `"type":"object","title":"changed"`)},
 		"parameter schema bytes":    {trainer: altered("parameters.json", `"type":"object","title":"changed"`)},
 		"environment name": {

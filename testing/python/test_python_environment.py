@@ -407,5 +407,75 @@ marker = 'python_version < "2"'
             env.ensure(self.request)
         self.assertEqual([p for p in (self.temp / 'cache').iterdir() if p.name != '.lock'], [])
 
+    def test_lock_rejects_wheel_credentials_and_extras(self):
+        cases = {
+            'user': (self.lock_text().replace('https://', 'https://token@'), 'HTTPS URL'),
+            'password': (self.lock_text().replace('https://', 'https://user:secret@'), 'HTTPS URL'),
+            'extra marker': (self.lock_text().replace('name = "sample"\n', 'name = "sample"\nmarker = "extra == \'gpu\'"\n', 1), 'extras/dependency-group'),
+            'group marker': (self.lock_text().replace('name = "sample"\n', 'name = "sample"\nmarker = "\'cuda\' in dependency_groups"\n', 1), 'extras/dependency-group'),
+        }
+        for label, (data, message) in cases.items():
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(ValueError, message):
+                    env.parse_lock(data.encode())
+
+    def test_orphan_receipt_refuses_rebuild(self):
+        _, root, _ = self.create()
+        env.cleanup(root)
+        self.download.reset_mock()
+        with self.assertRaisesRegex(ValueError, 'incomplete environment publication'):
+            env.ensure(self.request)
+        self.download.assert_not_called()
+
+
+class InterpreterBindingTests(unittest.TestCase):
+    """Run the helper under copied base interpreters (no network: empty lock)."""
+
+    def setUp(self):
+        self.temp = Path(tempfile.mkdtemp(prefix='waldo-env-interp-'))
+        self.addCleanup(env.cleanup, self.temp)
+        self.lock = self.temp / 'pylock.toml'
+        self.lock.write_text('lock-version = "1.0"\ncreated-by = "waldo-test"\npackages = []\n')
+        self.version = '.'.join(map(str, sys.version_info[:3]))
+
+    def interpreter(self, name, suffix=b''):
+        path = self.temp / name / 'python3'
+        path.parent.mkdir()
+        shutil.copy2(Path(sys.executable).resolve(), path)
+        with path.open('ab') as f:
+            f.write(suffix)
+        probe = subprocess.run([str(path), '-I', '-c', 'import venv, sys; print(sys.version_info[:3])'], capture_output=True)
+        if probe.returncode:
+            self.skipTest('copied interpreter is not runnable: ' + probe.stderr.decode()[-200:])
+        return path
+
+    def ensure(self, python):
+        request = dict(name='cpu', lock=str(self.lock), cache=str(self.temp / 'cache'), python_version=self.version)
+        completed = subprocess.run([str(python), '-I', '-B', str(HELPER), 'ensure'], input=json.dumps(request), capture_output=True, text=True)
+        if completed.returncode:
+            return None, completed.stderr
+        return json.loads(completed.stdout), ''
+
+    def test_interpreter_bytes_select_and_verify_the_entry(self):
+        original = self.interpreter('a')
+        rebuilt = self.interpreter('b', b'\0')
+        first, error = self.ensure(original)
+        self.assertIsNotNone(first, error)
+        # A different interpreter build with the same version gets its own entry.
+        second, error = self.ensure(rebuilt)
+        self.assertIsNotNone(second, error)
+        self.assertNotEqual(first['run']['cache_path'], second['run']['cache_path'])
+        self.assertEqual(first['identity'], second['identity'])
+        self.assertNotEqual(first['run']['interpreter_sha256'], second['run']['interpreter_sha256'])
+        # The entry's interpreter changes in place; a pristine twin of the
+        # original selects the same entry but must refuse its interpreter.
+        pristine = self.interpreter('c')
+        with original.open('ab') as f:
+            f.write(b'\0\0')
+        third, error = self.ensure(pristine)
+        self.assertIsNone(third)
+        self.assertIn('wrong interpreter: digest mismatch', error)
+
+
 if __name__ == '__main__':
     unittest.main()
