@@ -447,3 +447,91 @@ func dropReleaseFile(t *testing.T, directory string, r *releaseInventory, name s
 	}
 	r.artifacts = kept
 }
+
+// importRelease pulls a release directory into a fresh root and returns the
+// refusal, checking that a refused import leaves no model behind.
+func importRelease(t *testing.T, directory string) error {
+	t.Helper()
+	models := filepath.Join(t.TempDir(), "models")
+	_, err := (model.Puller{Root: models}).PullDirectory("imported", directory, model.OriginSource{Provider: "fixture"})
+	if err != nil {
+		if _, statErr := os.Stat(filepath.Join(models, "imported")); !os.IsNotExist(statErr) {
+			t.Fatal("refused import left a model")
+		}
+	}
+	return err
+}
+
+// A release names the run it publishes. Naming an earlier run of the same
+// model, whose records the release carries, must be refused on the source
+// identity rather than on whatever file check happens to fail next.
+func TestExternalReleaseImportRefusesEarlierRun(t *testing.T) {
+	compose, root := externalCLIFixture(t, "huggingface")
+	raw, err := os.ReadFile(compose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stages := strings.SplitN(string(raw), "stages:\n", 2)
+	if len(stages) != 2 {
+		t.Fatal("fixture compose layout changed")
+	}
+	second := strings.Replace(stages[1], "name: pretrain", "name: second", 1)
+	if err = os.WriteFile(compose, []byte(string(raw)+second), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"model", "train", "fixture", compose}, &stdout, &stderr); code != 0 {
+		t.Fatalf("train: %s", stderr.String())
+	}
+	inspection, err := model.Inspect(root, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inspection.BOM.Runs) != 2 || inspection.BOM.CurrentRunID != inspection.BOM.Runs[1].ID {
+		t.Fatalf("two-stage fixture runs: %+v current %s", inspection.BOM.Runs, inspection.BOM.CurrentRunID)
+	}
+	earlier := inspection.BOM.Runs[0].ID
+	release := filepath.Join(t.TempDir(), "release")
+	if _, err = modelexport.ExportHuggingFace(context.Background(), inspection, release, releaseOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if err = importRelease(t, copyReleaseTree(t, release)); err != nil {
+		t.Fatalf("untampered two-run release: %v", err)
+	}
+	directory := copyReleaseTree(t, release)
+	r := readReleaseInventory(t, directory)
+	r.raw["run_id"], r.raw["source_id"] = earlier, earlier
+	r.write(t, directory)
+	if err = importRelease(t, directory); err == nil || err.Error() != "external release source identity mismatch" {
+		t.Fatalf("release naming an earlier run: %v", err)
+	}
+}
+
+// A Hugging Face release of a model whose trainer declared safetensors output
+// can only be made by hand; import must refuse it on the output profile.
+func TestExternalReleaseImportRefusesSafetensorsProfile(t *testing.T) {
+	published := "artifact, save(begin['paths']['artifacts'], 'config.json', b'{\"model_type\":\"qwen3\"}', 'configuration', 'json'), save(begin['paths']['artifacts'], 'tokenizer.json', b'{}', 'tokenizer', 'json')"
+	compose, root := externalCLIFixture(t, "safetensors", published)
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"model", "train", "fixture", compose}, &stdout, &stderr); code != 0 {
+		t.Fatalf("train: %s", stderr.String())
+	}
+	inspection, err := model.Inspect(root, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inspection.Plan.Output != "safetensors" {
+		t.Fatalf("fixture output profile = %q", inspection.Plan.Output)
+	}
+	// Bypass only the exporter's own profile check; every file in the release
+	// is the model's real, hash-pinned record.
+	forged := inspection
+	forged.Plan.Output = "huggingface"
+	release := filepath.Join(t.TempDir(), "release")
+	if _, err = modelexport.ExportHuggingFace(context.Background(), forged, release, releaseOptions()); err != nil {
+		t.Fatal(err)
+	}
+	if err = importRelease(t, release); err == nil || err.Error() != "external release requires huggingface output profile" {
+		t.Fatalf("hand-made release of a safetensors model: %v", err)
+	}
+}

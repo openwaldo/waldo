@@ -77,6 +77,11 @@ environments:
 		}
 		code = []byte(strings.ReplaceAll(string(code), "artifacts=[artifact], artifact_profile='safetensors'", "artifacts=["+published+"], artifact_profile='huggingface'"))
 	}
+	// A safetensors trainer may also publish JSON configuration and tokenizer
+	// files; the optional second argument lists them.
+	if len(output) > 1 && output[0] == "safetensors" {
+		code = []byte(strings.ReplaceAll(string(code), "artifacts=[artifact], artifact_profile='safetensors'", "artifacts=["+output[1]+"], artifact_profile='safetensors'"))
+	}
 	if distributed {
 		// WALDO streams each node only its ranks' sequences; each rank reports
 		// global consumption, as an all-reduce would. A trainer that records
