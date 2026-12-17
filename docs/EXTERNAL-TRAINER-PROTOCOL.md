@@ -58,6 +58,13 @@ evaluation, the selection is the lowest loss (earliest tie), or the final step
 when requested. The selected file must be reloaded and evaluated; its loss
 must agree with the selected checkpoint within max(0.02, 1%).
 
+For `output: huggingface`, completion requires published `config.json` with a
+non-empty string `model_type` and `tokenizer.json`, in addition to the weights.
+Missing files, invalid `model_type` and remote-code hooks fail with
+`artifact-integrity`. Go does not check a list of Transformers architectures;
+actual loading is proven only by the reference trainer E2E. The `safetensors`
+profile retains its existing checks and makes no loader promise.
+
 `evaluate` receives a begin payload with supplied weights and no resume,
 held-out record frames and `end`. It returns one `evaluate` frame with an
 `evaluation` payload at step zero and consumed tokens zero. The same NLL/count

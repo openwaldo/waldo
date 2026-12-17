@@ -28,7 +28,10 @@ selection, ordering, masks, budgets, held-out set and resume position.
    evaluation. Implement step-zero `evaluate` without creating training state.
 6. Publish one `model.safetensors` and only JSON configuration/tokenizer assets.
    `huggingface` promises `AutoModelForCausalLM.from_pretrained` works without
-   remote code; `safetensors` makes no loader promise. No pickle is public.
+   remote code. Completion requires `config.json` with a non-empty string
+   `model_type` and `tokenizer.json`, and rejects remote-code hooks. Go checks
+   these structural requirements; actual loading is proven only by the reference
+   trainer E2E. `safetensors` makes no loader promise. No pickle is public.
 
 An optional tokenizer app implements `serve`, `encode` and `decode`, sharing the
 trainer environment by default. Its static vocabulary and special IDs must

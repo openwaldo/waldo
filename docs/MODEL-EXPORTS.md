@@ -554,6 +554,13 @@ JSON rejects `auto_map`, `_attn_implementation_internal` and
 Transformers architecture and tokenizer that load without remote code.
 `mlx`, `gguf` and `ollama` refuse external models.
 
+For `output: huggingface`, completion requires published `config.json` with a
+non-empty string `model_type` and `tokenizer.json`, in addition to the weights.
+Missing files, invalid `model_type` and remote-code hooks fail with
+`artifact-integrity`. Go does not check a list of Transformers architectures;
+actual loading is proven only by the reference trainer E2E. The `safetensors`
+profile retains its existing checks and makes no loader promise.
+
 Both formats copy only verified Safetensors weights, JSON assets and WALDO
 metadata. Private checkpoints, trainer HOME, caches and unreported files never
 ship. Run records preserve checkpoint evidence, but the private recovery bytes

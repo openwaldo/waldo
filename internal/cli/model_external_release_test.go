@@ -66,7 +66,63 @@ func TestExternalExportRefusalsNameTheOutputProfile(t *testing.T) {
 }
 
 func TestExternalHuggingFaceExportRefusals(t *testing.T) {
-	root, _ := trainedExternalFixture(t, "huggingface")
+	root, trained := trainedExternalFixture(t, "huggingface")
+	for _, missing := range []string{"config.json", "tokenizer.json"} {
+		t.Run("bypass-completion-"+missing, func(t *testing.T) {
+			// Rewrite a valid stored record to exercise the export defense independently
+			// of completion. Keep observation pins consistent so the file guard is reached.
+			directory := copyReleaseTree(t, trained.Path)
+			inspection, err := model.Inspect("", directory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := &inspection.BOM.Runs[0]
+			for j, a := range run.Artifacts {
+				if filepath.Base(a.Path) == missing {
+					run.Artifacts = append(run.Artifacts[:j:j], run.Artifacts[j+1:]...)
+					break
+				}
+			}
+			observation := inspection.Runs[0].Observation
+			for j, a := range observation.Artifacts {
+				if filepath.Base(a.Path) == missing {
+					observation.Artifacts = append(observation.Artifacts[:j:j], observation.Artifacts[j+1:]...)
+					break
+				}
+			}
+			raw, err := json.Marshal(observation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hash := sha256.Sum256(raw)
+			pin := &inspection.Model.Runs[0]
+			pin.Artifacts = observation.Artifacts
+			pin.ObservationSHA256 = hex.EncodeToString(hash[:])
+			run.ObservationSHA256 = pin.ObservationSHA256
+			for name, value := range map[string]any{
+				"MODEL.json": inspection.Model, "MODEL-BOM.json": inspection.BOM,
+				filepath.Join(filepath.Dir(run.RunBOM), "RUN.json"): inspection.Runs[0],
+			} {
+				raw, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(directory, name), raw, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			inspection, err = model.Inspect("", directory)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = modelexport.ExportHuggingFace(context.Background(), inspection, filepath.Join(t.TempDir(), "release"), releaseOptions())
+			if err == nil || !strings.Contains(err.Error(), "requires current weights, config.json and tokenizer.json") {
+				t.Fatalf("export guard: %v", err)
+			}
+		})
+	}
+
 	for _, test := range []struct {
 		name, want string
 		change     func(*model.Inspection, *modelexport.Options) string
@@ -96,16 +152,45 @@ func TestExternalHuggingFaceExportRefusals(t *testing.T) {
 	}
 }
 
+func TestExternalHuggingFaceCompletionRefusals(t *testing.T) {
+	save := func(name, data, role string) string {
+		return "save(begin['paths']['artifacts'], '" + name + "', b'" + data + "', '" + role + "', 'json')"
+	}
+	config := save("config.json", `{"model_type":"fixture-unknown-to-go"}`, "configuration")
+	tokenizer := save("tokenizer.json", `{}`, "tokenizer")
+	for _, test := range []struct{ name, published, want string }{
+		{"missing-config", "artifact, " + tokenizer, "requires config.json and tokenizer.json"},
+		{"missing-tokenizer", "artifact, " + config, "requires config.json and tokenizer.json"},
+		{"missing-model-type", "artifact, " + save("config.json", `{}`, "configuration") + ", " + tokenizer, "non-empty string model_type"},
+		{"empty-model-type", "artifact, " + save("config.json", `{"model_type":""}`, "configuration") + ", " + tokenizer, "non-empty string model_type"},
+		{"numeric-model-type", "artifact, " + save("config.json", `{"model_type":42}`, "configuration") + ", " + tokenizer, "non-empty string model_type"},
+		{"remote-code", "artifact, " + save("config.json", `{"model_type":"fixture","nested":{"auto_map":{}}}`, "configuration") + ", " + tokenizer, "remote-code hook auto_map"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			compose, root := externalCLIFixture(t, "huggingface", test.published)
+			var stdout, stderr bytes.Buffer
+			if code := Run([]string{"model", "train", "fixture", compose}, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), test.want) {
+				t.Fatalf("want training refusal %q, got %d: %s", test.want, code, stderr.String())
+			}
+			inspection, err := model.Inspect(root, "fixture")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if inspection.Model.Runs[0].State != model.RunFailed {
+				t.Fatalf("run state: %s", inspection.Model.Runs[0].State)
+			}
+		})
+	}
+}
+
 // A trainer may publish any JSON name, so the release layout must refuse names
 // that would replace WALDO's own metadata or omit the promised loader files.
 func TestExternalHuggingFaceExportRefusesTrainerPublishedLayout(t *testing.T) {
 	save := func(name, role string) string {
 		return "save(begin['paths']['artifacts'], '" + name + "', b'{}', '" + role + "', 'json')"
 	}
-	config, tokenizer := save("config.json", "configuration"), save("tokenizer.json", "tokenizer")
+	config, tokenizer := "save(begin['paths']['artifacts'], 'config.json', b'{\"model_type\":\"fixture-unknown-to-go\"}', 'configuration', 'json')", save("tokenizer.json", "tokenizer")
 	for _, test := range []struct{ name, published, want string }{
-		{"missing-config", "artifact, " + tokenizer, "requires current weights, config.json and tokenizer.json"},
-		{"missing-tokenizer", "artifact, " + config, "requires current weights, config.json and tokenizer.json"},
 		{"metadata-conflict", "artifact, " + config + ", " + tokenizer + ", " + save("PLAN.json", "configuration"), "conflicts with WALDO metadata: PLAN.json"},
 		{"reserved-bom", "artifact, " + config + ", " + tokenizer + ", " + save("BOM.json", "configuration"), "reserved external artifact BOM.json"},
 		{"reserved-eu-bom", "artifact, " + config + ", " + tokenizer + ", " + save("EU-BOM.json", "configuration"), "reserved external artifact EU-BOM.json"},

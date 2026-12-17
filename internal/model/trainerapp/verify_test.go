@@ -342,3 +342,32 @@ func TestPublishedVerificationReasons(t *testing.T) {
 		})
 	}
 }
+
+func TestPublishedHuggingFaceProfile(t *testing.T) {
+	for _, config := range []string{`{}`, `null`, `[]`, `{"model_type":null}`, `{"model_type":false}`, `{"model_type":"   "}`, `{"model_type":"custom-architecture"}`} {
+		t.Run(config, func(t *testing.T) {
+			dir, artifacts := publishedFixture(t)
+			for name, raw := range map[string]string{"config.json": config, "tokenizer.json": `{}`} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(raw), 0600); err != nil {
+					t.Fatal(err)
+				}
+				artifacts = append(artifacts, Artifact{Artifact: training.Artifact{Path: name, SHA256: application.Digest([]byte(raw)), Bytes: int64(len(raw))}, Role: "configuration", Format: "json"})
+			}
+			if err := verifyPublished(dir, artifacts, "safetensors"); err != nil {
+				t.Fatalf("safetensors changed: %v", err)
+			}
+			err := verifyPublished(dir, artifacts, "huggingface")
+			if config == `{"model_type":"custom-architecture"}` {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if training.WorkerErrorClass(err) != training.WorkerErrorArtifactIntegrity || !strings.Contains(err.Error(), "non-empty string model_type") {
+				t.Fatalf("profile check: %v", err)
+			}
+			// Existing but undeclared files cannot satisfy the publication promise.
+			if err := verifyPublished(dir, artifacts[:1], "huggingface"); training.WorkerErrorClass(err) != training.WorkerErrorArtifactIntegrity || !strings.Contains(err.Error(), "requires config.json and tokenizer.json") {
+				t.Fatalf("undeclared files: %v", err)
+			}
+		})
+	}
+}

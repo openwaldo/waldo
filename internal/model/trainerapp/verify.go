@@ -36,6 +36,10 @@ func integrity(err error) error {
 // an allowlist avoids guessing whether arbitrary bytes might be a pickle.
 // Checkpoint files are private and intentionally use a different verifier.
 func VerifyPublished(directory string, artifacts []Artifact) error {
+	return verifyPublished(directory, artifacts, "")
+}
+
+func verifyPublished(directory string, artifacts []Artifact, profile string) error {
 	if err := validateArtifacts(artifacts); err != nil {
 		return integrity(err)
 	}
@@ -44,7 +48,7 @@ func VerifyPublished(directory string, artifacts []Artifact) error {
 		return integrity(err)
 	}
 	defer root.Close()
-	weights := false
+	weights, config, tokenizer := false, false, false
 	for _, a := range artifacts {
 		if strings.Contains(a.Path, "\\") {
 			return integrity(fmt.Errorf("nonportable artifact path %q", a.Path))
@@ -65,16 +69,21 @@ func VerifyPublished(directory string, artifacts []Artifact) error {
 		default:
 			return integrity(fmt.Errorf("unsupported published role %q", a.Role))
 		}
-		if err := verifyPublishedFile(root, a); err != nil {
+		if err := verifyPublishedFile(root, a, profile); err != nil {
 			return integrity(fmt.Errorf("artifact %s: %w", a.Path, err))
 		}
+		config = config || a.Path == "config.json"
+		tokenizer = tokenizer || a.Path == "tokenizer.json"
+	}
+	if profile == "huggingface" && (!config || !tokenizer) {
+		return integrity(fmt.Errorf("huggingface output requires config.json and tokenizer.json"))
 	}
 	if !weights {
 		return integrity(fmt.Errorf("published artifacts require weights"))
 	}
 	return nil
 }
-func verifyPublishedFile(root *os.Root, a Artifact) error {
+func verifyPublishedFile(root *os.Root, a Artifact, profile string) error {
 	f, err := root.Open(a.Path)
 	if err != nil {
 		return err
@@ -116,7 +125,17 @@ func verifyPublishedFile(root *os.Root, a Artifact) error {
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return err
 	}
-	return verifyConfiguration(value)
+	if err := verifyConfiguration(value); err != nil {
+		return err
+	}
+	if profile == "huggingface" && a.Path == "config.json" {
+		object, _ := value.(map[string]any)
+		modelType, _ := object["model_type"].(string)
+		if strings.TrimSpace(modelType) == "" {
+			return fmt.Errorf("huggingface config.json requires a non-empty string model_type")
+		}
+	}
+	return nil
 }
 
 func verifyConfiguration(value any) error {
@@ -202,5 +221,5 @@ func verifyCompletionFiles(c Complete, b Begin, candidates map[int64]CheckpointR
 	} else if c.ArtifactEvaluation != nil {
 		return integrity(fmt.Errorf("artifact evaluation without held-out pins"))
 	}
-	return VerifyPublished(b.Paths.Artifacts, c.Artifacts)
+	return verifyPublished(b.Paths.Artifacts, c.Artifacts, c.ArtifactProfile)
 }

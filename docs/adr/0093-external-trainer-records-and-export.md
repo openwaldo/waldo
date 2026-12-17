@@ -32,6 +32,10 @@ require validation and export without WALDO's built-in tensor converters.
 - Manifest `output: safetensors` is the default: weights and opaque JSON
   configuration, without a loader promise. `output: huggingface` additionally
   promises a causal-LM directory for an architecture Transformers knows.
+  Completion requires `config.json` with a non-empty string `model_type` and
+  `tokenizer.json`, with remote-code hooks refused. Go does not validate a
+  Transformers architecture list; loading is proven only by the reference
+  trainer E2E. Export retains its file checks as defense in depth.
 - `model export --format waldo` uses ExportPackage for either output profile.
   Publication includes only verified Safetensors weights, JSON configuration
   and tokenizer assets, plus WALDO's provenance and release metadata; private
