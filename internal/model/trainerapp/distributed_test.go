@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/openwaldo/waldo/internal/model/applaunch"
 	"github.com/openwaldo/waldo/internal/training"
@@ -92,5 +93,47 @@ printf '%s\n' '{"python_version":"3.12.0","torch_version":"2.10.0","devices":[{"
 	}
 	if _, err = training.InspectExternalDistributedHost(context.Background(), path, e.Directory, nil); err == nil {
 		t.Fatal("nil environment accepted")
+	}
+}
+
+func TestExternalHostCheckCleansUpDescendants(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "python")
+	script := `#!/bin/sh
+/bin/sleep 60 &
+printf '%s' "$!" > child.pid
+printf '%s\n' '{"python_version":"3.12.0","torch_version":"2.10.0","devices":[{"manufacturer":"NVIDIA","model":"fixture","memory_bytes":1}]}'
+`
+	if err := os.WriteFile(path, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := training.InspectExternalDistributedHost(ctx, path, filepath.Dir(path), []string{"LANG=C"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) >= 2*time.Second {
+		t.Fatal("host check waited for descendant")
+	}
+	pid, err := os.ReadFile(filepath.Join(filepath.Dir(path), "child.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(10 * time.Millisecond) {
+		stat, err := os.ReadFile("/proc/" + string(pid) + "/stat")
+		if os.IsNotExist(err) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+		if len(fields) > 0 && fields[0] == "Z" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("child %s survived", pid)
+		}
 	}
 }

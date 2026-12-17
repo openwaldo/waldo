@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -204,9 +205,17 @@ func start(ctx context.Context, evidence Evidence, drain time.Duration) (*Proces
 		writer.Close()
 		return nil, err
 	}
+	stderrReader, stderrWriter, err := os.Pipe()
+	if err != nil {
+		input.Close()
+		writer.Close()
+		reader.Close()
+		output.Close()
+		return nil, err
+	}
 	cmd := exec.CommandContext(ctx, evidence.Argv[0], evidence.Argv[1:]...)
 	cmd.Dir, cmd.Env = evidence.Directory, slices.Clone(evidence.Environment)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, &p.stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, stderrWriter
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = drain
 	cmd.Cancel = func() error {
@@ -221,8 +230,17 @@ func start(ctx context.Context, evidence Evidence, drain time.Duration) (*Proces
 		writer.Close()
 		reader.Close()
 		output.Close()
+		stderrReader.Close()
+		stderrWriter.Close()
 		return nil, err
 	}
+	stderrWriter.Close()
+	stderrDone := make(chan struct{})
+	go func() {
+		defer close(stderrDone)
+		defer stderrReader.Close()
+		_, _ = io.Copy(&p.stderr, stderrReader)
+	}()
 	input.Close()
 	output.Close()
 	p.Stdin, p.Stdout = writer, reader
@@ -234,6 +252,9 @@ func start(ctx context.Context, evidence Evidence, drain time.Duration) (*Proces
 		// Also terminate descendants which kept protocol pipes open after the leader
 		// exited, or ignored the graceful termination signal.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		// Stderr is an owned pipe, so cmd.Wait observes leader exit without
+		// waiting for descendants to close it. Kill the group before draining.
+		<-stderrDone
 		writer.Close()
 		close(p.done)
 	}()

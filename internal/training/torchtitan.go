@@ -11,6 +11,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -728,9 +729,41 @@ func InspectExternalDistributedHost(ctx context.Context, python, directory strin
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, python, "-E", "-s", "-B", "-c", program)
 	cmd.Dir, cmd.Env = directory, append([]string{}, environment...)
+	// Own the pipes: exec.Cmd must wait for the leader, not descendants
+	// holding its output open. Kill the group before finishing either drain.
+	stdoutReader, stdoutWriter, err := os.Pipe()
+	if err != nil {
+		return TorchTitanHost{}, err
+	}
+	defer stdoutReader.Close()
+	defer stdoutWriter.Close()
+	stderrReader, stderrWriter, err := os.Pipe()
+	if err != nil {
+		return TorchTitanHost{}, err
+	}
+	defer stderrReader.Close()
+	defer stderrWriter.Close()
+	var stdout bytes.Buffer
 	var stderr cappedBuffer
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
+	cmd.Stdout, cmd.Stderr = stdoutWriter, stderrWriter
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	if err := cmd.Start(); err != nil {
+		return TorchTitanHost{}, err
+	}
+	stdoutWriter.Close()
+	stderrWriter.Close()
+	drained := make(chan error, 2)
+	go func() { _, err := io.Copy(&stdout, stdoutReader); drained <- err }()
+	go func() { _, err := io.Copy(&stderr, stderrReader); drained <- err }()
+	err = cmd.Wait()
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	for range 2 {
+		if drainErr := <-drained; err == nil {
+			err = drainErr
+		}
+	}
+	output := stdout.Bytes()
 	if err != nil {
 		return TorchTitanHost{}, fmt.Errorf("external distributed host check: %w%s", err, workerStderr(stderr.String()))
 	}

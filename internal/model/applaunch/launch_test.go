@@ -312,9 +312,8 @@ func TestWaitReportsExitStatusAndStderr(t *testing.T) {
 }
 
 func TestLeaderExitTerminatesDescendantsHoldingStdout(t *testing.T) {
-	// The descendant holds only the protocol stdout pipe; see the
-	// stderr-holding case below for the WaitDelay behavior.
-	f := newLaunchFixture(t, "#!/bin/sh\n/bin/sleep 60 2>/dev/null &\nprintf 'pid=%s\\n' \"$!\"\n")
+	// Both output pipes must close promptly after the leader exits.
+	f := newLaunchFixture(t, "#!/bin/sh\n/bin/sleep 60 &\nprintf 'pid=%s\\n' \"$!\"\n")
 	process, err := Start(context.Background(), f.request)
 	if err != nil {
 		t.Fatal(err)
@@ -328,7 +327,7 @@ func TestLeaderExitTerminatesDescendantsHoldingStdout(t *testing.T) {
 	var output []byte
 	select {
 	case output = <-done:
-	case <-time.After(20 * time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("descendant kept protocol stdout open after the leader exited")
 	}
 	if err := process.Wait(); err != nil {
