@@ -890,7 +890,7 @@ applications use a long-lived codec. Distributed training uses the runtime
 orchestration; topology belongs to run evidence, not compose identity.
 A trainer declares `source: {repository, commit, path}` and a named `environment`.
 The repository is an HTTPS URL without embedded credentials, query or fragment;
-`commit` is a full lowercase Git object hash and `path` is repository-relative.
+`commit` is a full lowercase SHA-1 Git commit hash (SHA-256 repositories are refused) and `path` is repository-relative.
 A tokenizer declares the same source shape, an opaque `configuration` map, and
 an optional environment name (otherwise it shares the trainer environment).
 A tokenizer application requires a trainer application.

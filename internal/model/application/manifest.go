@@ -26,7 +26,7 @@ type Source struct {
 	Path       string `json:"path" yaml:"path"`
 }
 
-var commitPattern = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func (s Source) Validate() error {
 	u, err := url.Parse(s.Repository)
@@ -34,7 +34,7 @@ func (s Source) Validate() error {
 		return fmt.Errorf("application repository must be an HTTPS URL without credentials, query or fragment")
 	}
 	if !commitPattern.MatchString(s.Commit) {
-		return fmt.Errorf("application commit must be a full lowercase git commit hash")
+		return fmt.Errorf("application commit must be a full lowercase git commit hash (SHA-1 only; SHA-256 repositories are not supported)")
 	}
 	if !relativePath(s.Path) {
 		return fmt.Errorf("application path must be rooted in its repository")

@@ -352,7 +352,10 @@ func TestSourceRepositoryForms(t *testing.T) {
 			t.Fatalf("accepted %q: %v", repository, err)
 		}
 	}
-	// Source pins accept SHA-256 object names, but acquisition is SHA-1 only.
+	// Acquisition is SHA-1 only, so validation refuses SHA-256 object names too.
+	if err := (Source{Repository: "https://example.com/repo", Commit: strings.Repeat("a", 64), Path: "."}).Validate(); err == nil || !strings.Contains(err.Error(), "SHA-1") {
+		t.Fatalf("Validate accepted SHA-256 commit: %v", err)
+	}
 	_, err := resolveSource(context.Background(), t.TempDir(), Source{Repository: "https://example.com/repo", Commit: strings.Repeat("a", 64), Path: "."}, "waldo-trainer", "cpu", func(context.Context, string, bool, *git.CloneOptions) (*git.Repository, error) {
 		t.Fatal("fetched an unsupported object format")
 		return nil, nil

@@ -42,9 +42,6 @@ func resolveSource(ctx context.Context, cache string, source Source, kind, envir
 	if kind != "waldo-trainer" && kind != "waldo-tokenizer" {
 		return result, fmt.Errorf("unknown application kind %q", kind)
 	}
-	if len(source.Commit) != 40 {
-		return result, fmt.Errorf("source acquisition currently supports SHA-1 Git repositories only")
-	}
 	key, _ := json.Marshal([]string{source.Repository, source.Commit})
 	entry := filepath.Join(cache, Digest(key))
 	if err := os.MkdirAll(cache, 0755); err != nil {
