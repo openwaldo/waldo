@@ -25,11 +25,15 @@ scripts, including MLX. Skipped hardware coverage is not a hardware qualificatio
 
 ## Python interpreter selection
 
-All Python-dependent Go fixtures and shell test entry points use
-`internal/testpython`: Python 3.11 or newer with pip, venv and ensurepip.
-`WALDO_APPLICATION_PYTHON` selects one explicit interpreter; an unsuitable
-override reports a skip without falling back. Shell harnesses also accept the
-existing `WALDO_PYTHON` override when `WALDO_APPLICATION_PYTHON` is unset.
+Go fixtures use `internal/testpython`: Python 3.11 or newer with pip, venv and
+ensurepip. Shell entry points use `testing/interpreter.sh`, which is pure shell
+and needs no Go. Native PyTorch, TorchTitan, MLX and worker harnesses select as
+they did before external trainers: `WALDO_PYTHON`, then `python3`, then
+`python`, and need only what the script itself checks (for example PyTorch).
+Entry points that build environments (`testing/python.sh`, the Qwen3
+qualification) also require Python >= 3.11 with pip, venv and ensurepip.
+`WALDO_APPLICATION_PYTHON` selects one explicit interpreter first; for
+environment builds an unsuitable override reports a skip without falling back.
 Discovery reports the actual interpreter path and version. Python-dependent
 checks skip clearly when no candidate qualifies; required hardware/conformance
 harnesses still fail when their runtime is required but unavailable.
@@ -311,8 +315,8 @@ WALDO_E2E_EXTERNAL_QWEN3=1 WALDO_APPLICATION_PYTHON=/path/to/python3.12 \
 
 Use `cuda` on GB10, or `cuda-amd64 --processes 2` on an allocated two-GPU Linux
 AMD64 host with `CUDA_VISIBLE_DEVICES=0,1`. The reference locks require Python
-3.12.3. A host without Go may set `WALDO_TEST_PYTHON_HELPER` to a cross-compiled
-`internal/testpython/cmd` executable; interpreter selection is unchanged.
+3.12.3. Hosts without Go need nothing extra; `WALDO_TEST_PYTHON_HELPER` may still name
+an executable that prints the interpreter path.
 The harness checks interrupted/complete attempts, unchanged run BOMs,
 byte-identical control/resume weights, step-zero evaluation without new runs,
 base fine-tuning, native-shaped records, both exports, provenance/closure and

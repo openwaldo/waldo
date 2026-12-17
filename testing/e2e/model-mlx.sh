@@ -15,8 +15,7 @@ mlx_python=""
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
 . "$repo_root/testing/interpreter.sh"
-candidate=$(waldo_test_python) || candidate=""
-for candidate in "$candidate"; do
+for candidate in $(waldo_test_python_candidates /opt/homebrew/bin/python3 /usr/local/bin/python3); do
   [ -n "$candidate" ] && [ -x "$candidate" ] || continue
   if "$candidate" -c 'import mlx.core as mx; mx.eval(mx.array([1]))' >/dev/null 2>&1; then
     mlx_python=$candidate

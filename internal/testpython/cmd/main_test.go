@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -59,5 +60,127 @@ func TestShellHelperOverridesAndSkips(t *testing.T) {
 	stdout, _, err = runMain(t)
 	if err == nil || stdout != "" {
 		t.Fatalf("missing interpreter: %q %v", stdout, err)
+	}
+}
+
+// shellHelper runs a function from testing/interpreter.sh with a PATH holding
+// only the given fake interpreters: no Go, no other tools.
+func shellHelper(t *testing.T, fakes map[string]string, function string, env ...string) (string, string, int) {
+	t.Helper()
+	bin := t.TempDir()
+	for name, body := range fakes {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script, err := filepath.Abs("../../../testing/interpreter.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("/bin/sh", "-c", ". \"$1\"; eval \"$2\"", "sh", script, function)
+	command.Env = append([]string{"PATH=" + bin}, env...)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	code := 0
+	if err := command.Run(); err != nil {
+		exit, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatal(err)
+		}
+		code = exit.ExitCode()
+	}
+	return strings.ReplaceAll(stdout.String(), bin, "BIN"), stderr.String(), code
+}
+
+// Native scripts select as on upstream/main: WALDO_PYTHON, python3, python.
+func TestShellNativeChainOrderWithoutGo(t *testing.T) {
+	ok := "exit 0"
+	got, _, code := shellHelper(t, map[string]string{"python3": ok, "python": ok}, "waldo_test_python")
+	if code != 0 || got != "BIN/python3\n" {
+		t.Fatalf("python3 before python: %q %d", got, code)
+	}
+	got, _, code = shellHelper(t, map[string]string{"python": ok}, "waldo_test_python")
+	if code != 0 || got != "BIN/python\n" {
+		t.Fatalf("python fallback: %q %d", got, code)
+	}
+	got, _, code = shellHelper(t, map[string]string{"python3": ok, "python": ok, "custom": ok}, "waldo_test_python", "WALDO_PYTHON=custom")
+	if code != 0 || got != "BIN/custom\n" {
+		t.Fatalf("WALDO_PYTHON first: %q %d", got, code)
+	}
+	// An unusable WALDO_PYTHON does not hide the rest of the chain.
+	got, _, code = shellHelper(t, map[string]string{"python3": ok}, "waldo_test_python", "WALDO_PYTHON=missing")
+	if code != 0 || got != "BIN/python3\n" {
+		t.Fatalf("chain after bad WALDO_PYTHON: %q %d", got, code)
+	}
+	got, _, code = shellHelper(t, map[string]string{"python": ok, "python3": ok}, "waldo_test_python_candidates")
+	if code != 0 || got != "BIN/python3\nBIN/python\n" {
+		t.Fatalf("candidate list: %q %d", got, code)
+	}
+	got, stderr, code := shellHelper(t, nil, "waldo_test_python")
+	if code == 0 || got != "" || !strings.Contains(stderr, "Python skipped") {
+		t.Fatalf("no interpreter: %q %q %d", got, stderr, code)
+	}
+}
+
+// python3 without ensurepip still serves native scripts, but not environment builds.
+func TestShellNativeNeedsNoEnsurepip(t *testing.T) {
+	noEnsurepip := `case "$*" in *ensurepip*) echo "No module named ensurepip" >&2; exit 1;; esac; exit 0`
+	fakes := map[string]string{"python3": noEnsurepip}
+	got, _, code := shellHelper(t, fakes, "waldo_test_python")
+	if code != 0 || got != "BIN/python3\n" {
+		t.Fatalf("native: %q %d", got, code)
+	}
+	got, _, code = shellHelper(t, fakes, "waldo_test_python_with 'import torch'")
+	if code != 0 || got != "BIN/python3\n" {
+		t.Fatalf("native capability probe: %q %d", got, code)
+	}
+	got, stderr, code := shellHelper(t, fakes, "waldo_test_python_env")
+	if code == 0 || got != "" || !strings.Contains(stderr, "Python skipped") {
+		t.Fatalf("environment entry point: %q %q %d", got, stderr, code)
+	}
+}
+
+func TestShellEnvironmentHelperWithoutGo(t *testing.T) {
+	good := `case "$*" in *ensurepip*) echo 3.12.1; exit 0;; esac; exit 0`
+	old := `echo "Python >= 3.11 required; found 3.10.4"; exit 1`
+	got, stderr, code := shellHelper(t, map[string]string{"python3": old, "python3.12": good}, "waldo_test_python_env")
+	if code != 0 || got != "BIN/python3.12\n" || !strings.Contains(stderr, "Python 3.12.1") {
+		t.Fatalf("versioned fallback: %q %q %d", got, stderr, code)
+	}
+	got, stderr, code = shellHelper(t, map[string]string{"old": old, "python3": good}, "waldo_test_python_env", "WALDO_APPLICATION_PYTHON=old")
+	if code == 0 || got != "" || !strings.Contains(stderr, "found 3.10.4") {
+		t.Fatalf("override must not fall back: %q %q %d", got, stderr, code)
+	}
+}
+
+// The hostfile acceptance script skips with a reason, never exit 1, when the
+// host has no interpreter at all (here: only the tools the script itself needs).
+func TestHostfileScriptSkipsWithoutInterpreter(t *testing.T) {
+	bin := t.TempDir()
+	for _, tool := range []string{"awk", "dirname", "uname"} {
+		path, err := exec.LookPath(tool)
+		if err != nil {
+			t.Skip(tool + " unavailable")
+		}
+		if err := os.Symlink(path, filepath.Join(bin, tool)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if runtime.GOOS != "linux" {
+		t.Skip("hostfile acceptance requires Linux")
+	}
+	hostfile := filepath.Join(t.TempDir(), "hosts")
+	if err := os.WriteFile(hostfile, []byte("a\nb\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	script, err := filepath.Abs("../../../testing/e2e/model-torchtitan-hostfile.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("/bin/sh", script, hostfile, "indexes/small")
+	command.Env = []string{"PATH=" + bin}
+	output, err := command.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "skipped") {
+		t.Fatalf("expected clean skip: %q %v", output, err)
 	}
 }

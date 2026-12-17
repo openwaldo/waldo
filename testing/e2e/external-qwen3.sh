@@ -9,12 +9,6 @@ fi
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
 . "$repo_root/testing/interpreter.sh"
-# Cross-compiled internal/testpython/cmd permits the same discovery on hosts
-# without Go. It is the shared helper, not another interpreter selection policy.
-if [ -n "${WALDO_TEST_PYTHON_HELPER:-}" ]; then
-    python=$("$WALDO_TEST_PYTHON_HELPER") || exit 0
-else
-    python=$(waldo_test_python) || exit 0
-fi
+python=$(waldo_test_python_env) || exit 0
 export WALDO_APPLICATION_PYTHON="$python"
 exec "$python" -B "$repo_root/testing/python/external_qwen3_e2e.py" "$@"
