@@ -45,6 +45,12 @@ func externalCLIFixture(t *testing.T, output ...string) (string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Compatibility fixtures may supply a different deterministic weights writer.
+	if len(output) > 2 {
+		start := strings.Index(string(code), "def weights(value):")
+		end := strings.Index(string(code), "def save(")
+		code = []byte(string(code[:start]) + output[2] + "\n\n" + string(code[end:]))
+	}
 	manifest := fmt.Sprintf(`kind: waldo-trainer
 schema: 1
 name: fixture

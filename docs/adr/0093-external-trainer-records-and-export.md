@@ -24,6 +24,9 @@ require validation and export without WALDO's built-in tensor converters.
   use `openwaldo-external-bom` with their native subjects. Readers dispatch
   before architecture decoding and hashing. Old readers must refuse these
   records; fixtures must prove refusal, including exported provenance reads.
+  The pinned `c07ed8a` reader refuses even Llama-compatible Hugging Face
+  releases: decoding drops external fields, so exported run-BOM hashes differ.
+  The binary fixture proves this boundary; no additional release marker is used.
 - WALDO checks rooted paths, sizes and hashes, monotonic progress, finite
   metrics, consumption against sent tokens, exact held-out counts, and
   loss/bits-per-byte against NLL sums. It parses Safetensors headers and scans

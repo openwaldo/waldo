@@ -321,3 +321,30 @@ and a result receipt. `--finish` retries post-training checks in a retained
 workspace. `--prepared` retries training after a preflight failure without
 recreating the fixture or its verified environment. Do not count a partial
 workspace as a qualification pass.
+
+### Pinned older-reader compatibility
+
+Build the pre-external-trainer reader from local Git objects at
+`c07ed8a41c144474a67f252952fe3dd32c672f89`, with Go and Git available (use the
+project build container where Go is not installed on the host):
+
+```bash
+./testing/build-old-reader.sh /tmp/waldo-c07ed8a
+WALDO_OLD_BINARY=/tmp/waldo-c07ed8a go test -count=1 -v ./internal/cli \
+  -run 'Test(PinnedOldReaderRefusesExternalHuggingFaceRelease|ExternalLlamaReleaseCurrentReader)$'
+```
+
+The build uses a temporary local clone outside the repository and removes it
+on exit; the output binary must also be outside the repository. The test checks
+its embedded Git revision and clean-tree flag, and skips with a reason when
+`WALDO_OLD_BINARY` is unset. An explicitly supplied invalid binary fails.
+
+The fixture trains and exports a tiny external model through the CLI with
+Llama-compatible configuration, tokenizer metadata and tensor shapes. A local
+HTTP hub serves the complete release. The old binary refuses its provenance
+because decoding discards external fields and changes the canonical run-BOM
+hash. The identical runtime assets without WALDO metadata import successfully
+as a positive control. Direct old `model summary`, `model bom` and `model gate`
+reads of the release refuse its external model kind; this pinned CLI has no
+`model lineage` command. Current directory and hub imports preserve identity
+and validate the full history and closure. No new release marker is needed.
