@@ -161,6 +161,10 @@ func TestExternalHuggingFaceCompletionRefusals(t *testing.T) {
 	for _, test := range []struct{ name, published, want string }{
 		{"missing-config", "artifact, " + tokenizer, "requires config.json and tokenizer.json"},
 		{"missing-tokenizer", "artifact, " + config, "requires config.json and tokenizer.json"},
+		// The loader files are named files, not roles: other JSON with the
+		// same role does not stand in for them.
+		{"config-role-under-another-name", "artifact, " + save("generation_config.json", `{"model_type":"fixture"}`, "configuration") + ", " + tokenizer, "requires config.json and tokenizer.json"},
+		{"tokenizer-role-under-another-name", "artifact, " + config + ", " + save("tokenizer_config.json", `{}`, "tokenizer"), "requires config.json and tokenizer.json"},
 		{"missing-model-type", "artifact, " + save("config.json", `{}`, "configuration") + ", " + tokenizer, "non-empty string model_type"},
 		{"empty-model-type", "artifact, " + save("config.json", `{"model_type":""}`, "configuration") + ", " + tokenizer, "non-empty string model_type"},
 		{"numeric-model-type", "artifact, " + save("config.json", `{"model_type":42}`, "configuration") + ", " + tokenizer, "non-empty string model_type"},
