@@ -562,3 +562,22 @@ func TestInspectRefusesNativePlanWithExternalFields(t *testing.T) {
 		})
 	}
 }
+
+// Inspect's native-plan check also names Architecture.External. That term
+// cannot fire from disk: only the external plan kind decodes external
+// architecture values, so a native-kind plan always has External == nil.
+func TestNativePlanKindNeverDecodesExternalArchitecture(t *testing.T) {
+	var plan Plan
+	if err := json.Unmarshal([]byte(`{"kind":"waldo-model-plan","schema":1,"architecture":{"model_type":"fixture","vocabulary_size":259}}`), &plan); err != nil {
+		t.Fatal(err)
+	}
+	if plan.Architecture.External != nil {
+		t.Fatalf("native plan decoded external architecture %+v", plan.Architecture.External)
+	}
+	if err := json.Unmarshal([]byte(`{"kind":"`+ExternalPlanKind+`","schema":1,"architecture":{"model_type":"fixture"}}`), &plan); err != nil {
+		t.Fatal(err)
+	}
+	if plan.Architecture.External == nil || plan.Architecture.External.Values["model_type"] != "fixture" {
+		t.Fatalf("external plan lost its architecture: %+v", plan.Architecture)
+	}
+}
