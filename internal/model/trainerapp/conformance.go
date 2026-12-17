@@ -66,15 +66,13 @@ func CheckConformance(ctx context.Context, factory ConformanceFactory, absolute,
 	}
 	comparable := func(a ConformanceAttempt) error {
 		x, y := control.Begin, a.Begin
-		xr, _, err := control.Client.parameters.Split(x.Parameters)
-		if err != nil {
+		if err := control.Client.parameters.Validate(x.Parameters); err != nil {
 			return err
 		}
-		yr, _, err := a.Client.parameters.Split(y.Parameters)
-		if err != nil {
+		if err := a.Client.parameters.Validate(y.Parameters); err != nil {
 			return err
 		}
-		if x.CheckpointIdentity.TrainerSHA256 != y.CheckpointIdentity.TrainerSHA256 || x.CheckpointIdentity.TokenizerSHA256 != y.CheckpointIdentity.TokenizerSHA256 || x.CheckpointIdentity.EnvironmentSHA256 != y.CheckpointIdentity.EnvironmentSHA256 || digest(xr) != digest(yr) || digest(x.Data) != digest(y.Data) || x.ArchitectureSHA256 != y.ArchitectureSHA256 || digest(x.Tokenizer) != digest(y.Tokenizer) || digest(control.Evaluations) != digest(a.Evaluations) || x.Objective != y.Objective || digest(x.Initialization) != digest(y.Initialization) {
+		if x.CheckpointIdentity.TrainerSHA256 != y.CheckpointIdentity.TrainerSHA256 || x.CheckpointIdentity.TokenizerSHA256 != y.CheckpointIdentity.TokenizerSHA256 || x.CheckpointIdentity.EnvironmentSHA256 != y.CheckpointIdentity.EnvironmentSHA256 || digest(x.Parameters) != digest(y.Parameters) || digest(x.Data) != digest(y.Data) || x.ArchitectureSHA256 != y.ArchitectureSHA256 || digest(x.Tokenizer) != digest(y.Tokenizer) || digest(control.Evaluations) != digest(a.Evaluations) || x.Objective != y.Objective || digest(x.Initialization) != digest(y.Initialization) {
 			return fmt.Errorf("conformance recipe or data differs")
 		}
 		return nil

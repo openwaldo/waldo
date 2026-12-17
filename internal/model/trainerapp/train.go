@@ -405,17 +405,6 @@ func (c *Client) validateBegin(b Begin) error {
 		if !sameResume(b.Resume, verified) {
 			return fmt.Errorf("resume differs from verified checkpoint")
 		}
-		_, execution, err := c.parameters.Split(b.Parameters)
-		if err != nil {
-			return err
-		}
-		var m CheckpointManifest
-		if err := json.Unmarshal(verified.CheckpointManifest, &m); err != nil {
-			return err
-		}
-		if digest(execution) != digest(m.Execution) {
-			return fmt.Errorf("checkpoint execution parameters mismatch")
-		}
 		b.Resume.consumption = verified.consumption
 	}
 

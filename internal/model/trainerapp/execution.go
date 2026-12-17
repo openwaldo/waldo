@@ -19,7 +19,6 @@ type ExecutionConfig struct {
 	Profile              string                               `json:"profile"`
 	Launcher             string                               `json:"launcher"`
 	World                applaunch.World                      `json:"world"`
-	Parameters           map[string]any                       `json:"parameters"`
 	Determinism          string                               `json:"determinism"`
 	TrainerEnvironment   training.ExternalEnvironmentEvidence `json:"trainer_environment"`
 	TokenizerEnvironment training.ExternalEnvironmentEvidence `json:"tokenizer_environment"`
@@ -62,7 +61,7 @@ func CheckExecution(saved, current ExecutionConfig) error {
 	return fmt.Errorf("external resume execution config changed: %s", strings.Join(fields, ", "))
 }
 
-func (b Begin) executionConfig(parameters map[string]any) ExecutionConfig {
+func (b Begin) executionConfig() ExecutionConfig {
 	config := b.ExecutionConfig
 	if config.TrainerEnvironment.Wheels == nil {
 		config.TrainerEnvironment.Wheels = map[string]string{}
@@ -71,7 +70,6 @@ func (b Begin) executionConfig(parameters map[string]any) ExecutionConfig {
 		config.TokenizerEnvironment.Wheels = map[string]string{}
 	}
 	config.World = b.World
-	config.Parameters = parameters
 	config.Determinism = b.Determinism
 	return config
 }

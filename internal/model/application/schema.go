@@ -62,14 +62,6 @@ func (s *ParameterSchema) Validate(value any) error {
 	return s.schema.Validate(v)
 }
 
-// Split retains all trainer parameters in portable identity. Launch facts are
-// declared separately; annotations cannot remove trainer settings from identity.
-func (s *ParameterSchema) Split(value map[string]any) (map[string]any, map[string]any, error) {
-	if err := s.Validate(value); err != nil {
-		return nil, nil, err
-	}
-	return value, map[string]any{}, nil
-}
 func (source ResolvedSource) LoadSchema(name string, architecture bool) (*ParameterSchema, error) {
 	if !relativePath(name) || name == "." {
 		return nil, fmt.Errorf("invalid schema path")

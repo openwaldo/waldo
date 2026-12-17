@@ -9,9 +9,6 @@
   },
   "begin_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "parameters_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-  "execution": {
-    "micro": 2
-  },
   "world": {
     "nodes": 1,
     "node_rank": 0,

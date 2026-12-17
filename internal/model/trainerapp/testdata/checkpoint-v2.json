@@ -9,9 +9,6 @@
   },
   "begin_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "parameters_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-  "execution": {
-    "micro": 2
-  },
   "world": {
     "nodes": 1,
     "node_rank": 0,
@@ -40,9 +37,6 @@
       "node_rank": 0,
       "processes_per_node": 1,
       "world_size": 1
-    },
-    "parameters": {
-      "micro": 2
     },
     "determinism": "required",
     "trainer_environment": {

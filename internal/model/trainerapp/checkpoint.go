@@ -40,7 +40,6 @@ type CheckpointManifest struct {
 	Identity         CheckpointIdentity `json:"identity"`
 	BeginSHA256      string             `json:"begin_sha256"`
 	ParametersSHA256 string             `json:"parameters_sha256"`
-	Execution        map[string]any     `json:"execution"`
 	World            applaunch.World    `json:"world"`
 	Step             int64              `json:"step"`
 	Tokens           int64              `json:"tokens"`
@@ -133,12 +132,8 @@ func (c *Client) commitCheckpoint(b Begin, checkpoint Checkpoint, consumption ma
 	if total != checkpoint.Tokens {
 		return ref, fmt.Errorf("checkpoint consumption differs from WALDO stream at step %d", checkpoint.Step)
 	}
-	_, execution, err := c.parameters.Split(b.Parameters)
-	if err != nil {
-		return ref, err
-	}
-	config := b.executionConfig(execution)
-	m := CheckpointManifest{Kind: "waldo-trainer-checkpoint", Schema: 2, PlanSHA256: b.ModelID, ExecutionConfig: &config, Identity: b.CheckpointIdentity, BeginSHA256: beginDigest(b), ParametersSHA256: b.ParametersSHA256, Execution: execution, World: b.World, Step: checkpoint.Step, Tokens: total, Consumption: consumption, Files: checkpoint.Artifacts}
+	config := b.executionConfig()
+	m := CheckpointManifest{Kind: "waldo-trainer-checkpoint", Schema: 2, PlanSHA256: b.ModelID, ExecutionConfig: &config, Identity: b.CheckpointIdentity, BeginSHA256: beginDigest(b), ParametersSHA256: b.ParametersSHA256, World: b.World, Step: checkpoint.Step, Tokens: total, Consumption: consumption, Files: checkpoint.Artifacts}
 	root, err := os.OpenRoot(b.Paths.Checkpoints)
 	if err != nil {
 		return ref, err
@@ -241,11 +236,7 @@ func LoadCheckpoint(b Begin, ref CheckpointReference) (*Resume, error) {
 	if m.PlanSHA256 == "" || m.PlanSHA256 != b.ModelID {
 		return nil, fmt.Errorf("checkpoint plan_sha256 mismatch")
 	}
-	execution := map[string]any{}
-	for key := range m.Execution {
-		execution[key] = b.Parameters[key]
-	}
-	if err := CheckExecution(*m.ExecutionConfig, b.executionConfig(execution)); err != nil {
+	if err := CheckExecution(*m.ExecutionConfig, b.executionConfig()); err != nil {
 		return nil, err
 	}
 	if m.Identity != b.CheckpointIdentity || m.BeginSHA256 != beginDigest(b) || m.ParametersSHA256 != b.ParametersSHA256 || !sameCheckpointWorld(m.World, b.World) {
@@ -254,7 +245,7 @@ func LoadCheckpoint(b Begin, ref CheckpointReference) (*Resume, error) {
 	if err := m.Identity.validate(); err != nil {
 		return nil, err
 	}
-	if m.Step < 0 || m.Step > b.Data.Steps || m.Tokens < 0 || m.Consumption == nil || m.Execution == nil {
+	if m.Step < 0 || m.Step > b.Data.Steps || m.Tokens < 0 || m.Consumption == nil {
 		return nil, fmt.Errorf("invalid checkpoint position/metadata")
 	}
 	total := int64(0)

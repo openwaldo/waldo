@@ -313,7 +313,7 @@ func TestCheckpointSchemaFixture(t *testing.T) {
 	if digest(before) != digest(after) {
 		t.Fatal("schema-1 fields lost or added on roundtrip")
 	}
-	for _, field := range []string{"world", "execution", "consumption", "identity", "files", "parameters_sha256"} {
+	for _, field := range []string{"world", "consumption", "identity", "files", "parameters_sha256"} {
 		var obj map[string]json.RawMessage
 		if err = json.Unmarshal(raw, &obj); err != nil {
 			t.Fatal(err)
@@ -393,5 +393,23 @@ func TestResumeAlteredAfterLoadRejected(t *testing.T) {
 				t.Fatalf("altered resume accepted or launched: %v", err)
 			}
 		})
+	}
+}
+
+// The execution-parameter split was always empty and is gone; a manifest that
+// still carries it must be refused rather than ignored.
+func TestCheckpointManifestRefusesRemovedExecutionParameters(t *testing.T) {
+	raw, err := os.ReadFile("testdata/checkpoint-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obj map[string]any
+	if err = json.Unmarshal(raw, &obj); err != nil {
+		t.Fatal(err)
+	}
+	obj["execution"] = map[string]any{"micro": 2}
+	bad, _ := json.Marshal(obj)
+	if err = strict(bad, &CheckpointManifest{}); err == nil || !strings.Contains(err.Error(), `unknown field "execution"`) {
+		t.Fatalf("accepted removed execution parameters: %v", err)
 	}
 }
