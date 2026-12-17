@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -182,5 +183,86 @@ func TestHostfileScriptSkipsWithoutInterpreter(t *testing.T) {
 	output, err := command.CombinedOutput()
 	if err != nil || !strings.Contains(string(output), "skipped") {
 		t.Fatalf("expected clean skip: %q %v", output, err)
+	}
+}
+
+// Candidate selection details the native chain relies on: the application
+// override comes first, extra candidates come last, a path is listed once,
+// and a capability probe skips interpreters that fail it.
+func TestShellNativeCandidateDetails(t *testing.T) {
+	ok := "exit 0"
+	got, _, code := shellHelper(t, map[string]string{"app": ok, "custom": ok, "python3": ok}, "waldo_test_python", "WALDO_APPLICATION_PYTHON=app", "WALDO_PYTHON=custom")
+	if code != 0 || got != "BIN/app\n" {
+		t.Fatalf("WALDO_APPLICATION_PYTHON before WALDO_PYTHON: %q %d", got, code)
+	}
+	got, _, code = shellHelper(t, map[string]string{"python": ok, "python3": ok, "extra": ok}, "waldo_test_python_candidates extra")
+	if code != 0 || got != "BIN/python3\nBIN/python\nBIN/extra\n" {
+		t.Fatalf("extra candidates after the chain: %q %d", got, code)
+	}
+	got, _, code = shellHelper(t, map[string]string{"python": ok, "python3": ok}, "waldo_test_python_candidates python3", "WALDO_PYTHON=python3")
+	if code != 0 || got != "BIN/python3\nBIN/python\n" {
+		t.Fatalf("a candidate is listed once: %q %d", got, code)
+	}
+	noTorch := `case "$*" in *torch*) exit 1;; esac; exit 0`
+	got, _, code = shellHelper(t, map[string]string{"python3": noTorch, "python": ok}, "waldo_test_python_with 'import torch'")
+	if code != 0 || got != "BIN/python\n" {
+		t.Fatalf("capability probe skips python3 without torch: %q %d", got, code)
+	}
+	got, _, code = shellHelper(t, map[string]string{"python3": noTorch}, "waldo_test_python_with 'import torch'")
+	if code == 0 || got != "" {
+		t.Fatalf("no candidate passes the probe: %q %d", got, code)
+	}
+}
+
+// Environment entry points: an explicit helper wins, WALDO_APPLICATION_PYTHON
+// takes precedence over WALDO_PYTHON, and an unsuitable WALDO_PYTHON never
+// falls back to python3.
+func TestShellEnvironmentOverrides(t *testing.T) {
+	good := `case "$*" in *ensurepip*) echo 3.12.1; exit 0;; esac; exit 0`
+	old := `echo "Python >= 3.11 required; found 3.10.4"; exit 1`
+	got, _, code := shellHelper(t, map[string]string{"helper": "echo /opt/helper-python", "python3": good}, "waldo_test_python_env", "WALDO_TEST_PYTHON_HELPER=helper")
+	if code != 0 || got != "/opt/helper-python\n" {
+		t.Fatalf("WALDO_TEST_PYTHON_HELPER: %q %d", got, code)
+	}
+	got, _, code = shellHelper(t, map[string]string{"app": good, "legacy": old}, "waldo_test_python_env", "WALDO_APPLICATION_PYTHON=app", "WALDO_PYTHON=legacy")
+	if code != 0 || got != "BIN/app\n" {
+		t.Fatalf("WALDO_APPLICATION_PYTHON over WALDO_PYTHON: %q %d", got, code)
+	}
+	got, stderr, code := shellHelper(t, map[string]string{"legacy": old, "python3": good}, "waldo_test_python_env", "WALDO_PYTHON=legacy")
+	if code == 0 || got != "" || !strings.Contains(stderr, "found 3.10.4") {
+		t.Fatalf("unsuitable WALDO_PYTHON must not fall back: %q %q %d", got, stderr, code)
+	}
+}
+
+// The environment probe itself, run by a real interpreter: it requires
+// Python >= 3.11 and runs isolated (-I), so a planted module on PYTHONPATH
+// cannot satisfy or break the pip, venv and ensurepip check.
+func TestShellEnvironmentProbeWithRealInterpreter(t *testing.T) {
+	real := ""
+	for _, name := range []string{"python3", "python"} {
+		if path, err := exec.LookPath(name); err == nil {
+			if exec.Command(path, "-I", "-c", "import sys, pip, venv, ensurepip; sys.exit(sys.version_info < (3, 11))").Run() == nil {
+				real = path
+				break
+			}
+		}
+	}
+	if real == "" {
+		t.Skip("no Python >= 3.11 with pip, venv and ensurepip on PATH")
+	}
+	// Report 3.10 to the probe while running the real interpreter.
+	older := fmt.Sprintf(`last=; for a in "$@"; do last=$a; done; exec %q -I -B -c "import sys; sys.version_info = (3, 10, 4); $last"`, real)
+	got, stderr, code := shellHelper(t, map[string]string{"python3": older}, "waldo_test_python_env")
+	if code == 0 || got != "" || !strings.Contains(stderr, "Python >= 3.11 required") {
+		t.Fatalf("probe accepted Python 3.10: %q %q %d", got, stderr, code)
+	}
+	planted := t.TempDir()
+	if err := os.WriteFile(filepath.Join(planted, "venv.py"), []byte("raise ImportError('planted venv')\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	passthrough := fmt.Sprintf(`exec %q "$@"`, real)
+	got, stderr, code = shellHelper(t, map[string]string{"python3": passthrough}, "waldo_test_python_env", "PYTHONPATH="+planted)
+	if code != 0 || got != "BIN/python3\n" {
+		t.Fatalf("probe was not isolated from PYTHONPATH: %q %q %d", got, stderr, code)
 	}
 }
