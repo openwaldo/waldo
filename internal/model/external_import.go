@@ -118,6 +118,7 @@ func (puller Puller) importExternalDirectory(name, directory string) (Inspection
 	if err != nil {
 		return Inspection{}, err
 	}
+	// Needed: a release stages its own MODEL.json, which may be native.
 	if inspection.Model.Kind != ExternalModelKind {
 		return Inspection{}, fmt.Errorf("external package requires external model records")
 	}
@@ -125,6 +126,8 @@ func (puller Puller) importExternalDirectory(name, directory string) (Inspection
 		return Inspection{}, err
 	}
 	if release.Subject == "model-release" {
+		// Needed: only release imports reach here; directory imports do not
+		// otherwise check the output profile.
 		if inspection.Plan.Output != "huggingface" {
 			return Inspection{}, fmt.Errorf("external release requires huggingface output profile")
 		}

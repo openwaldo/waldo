@@ -12,6 +12,8 @@ import (
 )
 
 func exportExternalPackage(inspection model.Inspection, destination string, options Options) (string, error) {
+	// Defense in depth: the CLI checks this first for a better error order, but
+	// this package is also a library entry point.
 	if inspection.Plan.Output != "huggingface" {
 		return "", fmt.Errorf("huggingface export requires external trainer output: huggingface; use --format waldo for output: safetensors")
 	}
@@ -43,15 +45,17 @@ func exportExternalPackage(inspection model.Inspection, destination string, opti
 		if run.ID != selected {
 			continue
 		}
-		if run.State != model.RunComplete || run.Simulated {
-			return "", fmt.Errorf("external export requires a complete non-simulated run")
-		}
+		// No state check: Inspect rebuilds the model BOM from the records and
+		// refuses a mismatch, and only a complete, non-simulated run with weights
+		// can be CurrentRunID (TestModelBOMCurrentRunRequiresCompleteWeights).
 		found = true
 		for _, a := range run.Artifacts {
 			name := filepath.Base(a.Path)
 			if _, exists := roles[name]; exists {
 				return "", fmt.Errorf("external artifact conflicts with WALDO metadata: %s", name)
 			}
+			// The published-artifact allowlist admits any *.json name, so names
+			// this export writes itself must be refused here.
 			switch name {
 			case "BOM.json", "EU-BOM.json", "TRAINING-CLOSURE.json", "LINEAGE.json":
 				return "", fmt.Errorf("reserved external artifact %s", name)

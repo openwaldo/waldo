@@ -1750,6 +1750,8 @@ func runModelExport(context Context, args []string, stdout, stderr io.Writer) er
 		switch parsed.Format {
 		case "waldo":
 		case "huggingface":
+			// Fail before the disclosure checks; modelexport repeats this check
+			// for library callers.
 			if inspection.Plan.Output != "huggingface" {
 				return fmt.Errorf("huggingface export requires external trainer output: huggingface; use --format waldo for output: safetensors")
 			}

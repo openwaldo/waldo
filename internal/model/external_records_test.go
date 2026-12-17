@@ -453,3 +453,22 @@ func TestExternalPublishedProvenanceCanonicalHash(t *testing.T) {
 		t.Fatal("tampered provenance accepted")
 	}
 }
+
+// Export relies on this: only a complete, non-simulated run with weights can be
+// the current run of a model BOM, and Inspect refuses a BOM that differs.
+func TestModelBOMCurrentRunRequiresCompleteWeights(t *testing.T) {
+	weights := []training.Artifact{{Path: "artifacts/model.safetensors", SHA256: strings.Repeat("a", 64), Bytes: 1}}
+	for name, pin := range map[string]RunPin{
+		"failed":     {ID: "r", Stage: "s", Ordinal: 1, State: RunFailed, Artifacts: weights},
+		"simulated":  {ID: "r", Stage: "s", Ordinal: 1, State: RunComplete, Simulated: true, Artifacts: weights},
+		"no weights": {ID: "r", Stage: "s", Ordinal: 1, State: RunComplete},
+	} {
+		if bom := modelBOM(ModelRecord{Runs: []RunPin{pin}}); bom.CurrentRunID != "" {
+			t.Fatalf("%s run became current: %q", name, bom.CurrentRunID)
+		}
+	}
+	pin := RunPin{ID: "r", Stage: "s", Ordinal: 1, State: RunComplete, Artifacts: weights}
+	if bom := modelBOM(ModelRecord{Runs: []RunPin{pin}}); bom.CurrentRunID != "r" {
+		t.Fatalf("complete run not current: %q", bom.CurrentRunID)
+	}
+}
