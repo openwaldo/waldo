@@ -356,6 +356,16 @@ func TestSourceRepositoryForms(t *testing.T) {
 	if err := (Source{Repository: "https://example.com/repo", Commit: strings.Repeat("a", 64), Path: "."}).Validate(); err == nil || !strings.Contains(err.Error(), "SHA-1") {
 		t.Fatalf("Validate accepted SHA-256 commit: %v", err)
 	}
+	// Source identity is the exact lowercase SHA-1 a compose names: no
+	// abbreviations, uppercase spellings or trailing characters.
+	for _, commit := range []string{strings.Repeat("A", 40), strings.Repeat("a", 39), strings.Repeat("a", 41), strings.Repeat("a", 40) + "\n", "g" + strings.Repeat("a", 39)} {
+		if err := (Source{Repository: "https://example.com/repo", Commit: commit, Path: "."}).Validate(); err == nil || !strings.Contains(err.Error(), "full lowercase git commit hash") {
+			t.Fatalf("Validate accepted commit %q: %v", commit, err)
+		}
+	}
+	if err := (Source{Repository: "https://example.com/repo", Commit: strings.Repeat("a", 40), Path: "."}).Validate(); err != nil {
+		t.Fatalf("Validate refused a full SHA-1 commit: %v", err)
+	}
 	_, err := resolveSource(context.Background(), t.TempDir(), Source{Repository: "https://example.com/repo", Commit: strings.Repeat("a", 64), Path: "."}, "waldo-trainer", "cpu", func(context.Context, string, bool, *git.CloneOptions) (*git.Repository, error) {
 		t.Fatal("fetched an unsupported object format")
 		return nil, nil
