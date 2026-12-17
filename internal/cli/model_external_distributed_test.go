@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -359,5 +360,116 @@ func TestExternalHostfileTrainingBypassesTorchTitanBackendCheck(t *testing.T) {
 	code := Run([]string{"model", "train", "fixture", compose, "--hostfile", filepath.Join(t.TempDir(), "missing-hostfile")}, &stdout, &stderr)
 	if code == 0 || strings.Contains(stderr.String(), "--hostfile requires TorchTitan") || !strings.Contains(stderr.String(), "missing-hostfile") {
 		t.Fatalf("external hostfile training with model.backend=fake: %d %s", code, stderr.String())
+	}
+}
+
+// model continue must reuse the launch topology recorded in the run BOM, not
+// the single-process default, or the resumed attempt no longer matches its
+// checkpoints.
+func TestExternalContinueKeepsRecordedDistributedWorld(t *testing.T) {
+	compose, models := externalCLIFixture(t, "distributed")
+	command, args, err := parseCobraCommand(t, []string{"model", "train"}, []string{"fixture", compose, "--launch-profile", "distributed", "--processes-per-node", "2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	command.Execution = ctx
+	command.Progress = func(p model.Progress) {
+		if p.Training != nil && p.Training.Kind == "checkpoint" {
+			cancel()
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if err = runModelTrain(command, args, &stdout, &stderr); err == nil {
+		t.Fatal("expected interruption")
+	}
+	continued, args, err := parseCobraCommand(t, []string{"model", "continue"}, []string{"fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := model.Builder{Root: models}
+	if err = configureExternalLaunch(continued, &b, training.Cluster{}); err != nil {
+		t.Fatal(err)
+	}
+	if want := (applaunch.World{Nodes: 1, ProcessesPerNode: 2, WorldSize: 2}); b.External.Profile != "distributed" || b.External.World != want {
+		t.Fatalf("continue launch = %q %+v, want distributed %+v", b.External.Profile, b.External.World, want)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run(append([]string{"model", "continue"}, args...), &stdout, &stderr); code != 0 {
+		t.Fatalf("continue: %d %s", code, stderr.String())
+	}
+	completed, err := model.Inspect(models, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(completed.Runs) != 1 || len(completed.Runs[0].Attempts) != 2 || completed.Runs[0].State != model.RunComplete || completed.RunBOMs[0].Execution.WorldSize != 2 {
+		t.Fatalf("continued run: %+v", completed.Runs)
+	}
+}
+
+// A hostfile secondary must launch and hand its trainer its own node rank from
+// the cluster, not the primary's rank carried in the published begin frame.
+func TestExternalSecondaryPlanTrainsWithClusterNodeRank(t *testing.T) {
+	compose, _ := externalCLIFixture(t, "distributed")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	rendezvous := listener.Addr().String()
+	command, args, err := parseCobraCommand(t, []string{"model", "train"}, []string{"fixture", compose})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := errors.New("stop after secondary")
+	trained := false
+	scratch := t.TempDir()
+	handoff := model.MultiNodeHandoff{Nodes: 2, Publish: func(plan model.MultiNodePlan) error {
+		if plan.External == nil || plan.External.Begin.World.NodeRank != 0 {
+			t.Fatalf("primary published %+v", plan.External)
+		}
+		cache, err := lookaside.DefaultCache()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ready bytes.Buffer
+		secondary := training.Cluster{Nodes: 2, NodeRank: 1, WorldSize: 2, Rendezvous: rendezvous, Interface: "lo"}
+		if err = runExternalSecondaryPlan(Context{Execution: context.Background()}, secondary, plan, cache, scratch, &ready, io.Discard); err != nil {
+			t.Fatalf("secondary: %v", err)
+		}
+		if !strings.Contains(ready.String(), hostfileStageReadyKind) {
+			t.Fatalf("secondary never acknowledged its stage: %q", ready.String())
+		}
+		raw, err := os.ReadFile(filepath.Join(scratch, "observed.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var seen struct {
+			World   applaunch.World `json:"world"`
+			Records int             `json:"records"`
+		}
+		if err = json.Unmarshal(raw, &seen); err != nil {
+			t.Fatal(err)
+		}
+		host, port, _ := net.SplitHostPort(rendezvous)
+		if seen.World.NodeRank != 1 || seen.World.Nodes != 2 || seen.World.WorldSize != 2 || seen.World.MasterAddress != host || fmt.Sprint(seen.World.MasterPort) != port {
+			t.Fatalf("secondary trainer world = %+v", seen.World)
+		}
+		// Node rank 1 of 2 receives every second sequence of the two steps.
+		if seen.Records != 2 {
+			t.Fatalf("secondary trainer received %d sequences", seen.Records)
+		}
+		trained = true
+		return stop
+	}}
+	var stdout, stderr bytes.Buffer
+	primary := training.Cluster{Nodes: 2, NodeRank: 0, WorldSize: 2, Rendezvous: rendezvous, Interface: "lo"}
+	if err = runModelTrainWithCluster(command, args, primary, &handoff, &stdout, &stderr); !errors.Is(err, stop) {
+		t.Fatalf("primary: %v; %s", err, stderr.String())
+	}
+	if !trained {
+		t.Fatal("secondary never trained")
 	}
 }

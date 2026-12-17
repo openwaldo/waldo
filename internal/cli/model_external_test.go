@@ -45,6 +45,7 @@ func externalCLIFixture(t *testing.T, output ...string) (string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	distributed := len(output) > 0 && output[0] == "distributed"
 	// Compatibility fixtures may supply a different deterministic weights writer.
 	if len(output) > 2 {
 		start := strings.Index(string(code), "def weights(value):")
@@ -64,7 +65,7 @@ schemas: {architecture: architecture.json, parameters: parameters.json}
 environments:
   cpu: {kind: python-lock, lock: pylock.toml, python: %q}
 `, python.Version)
-	if len(output) > 0 && output[0] == "distributed" {
+	if distributed {
 		manifest = strings.Replace(manifest, "launch_profiles: [single-process]", "launch_profiles: [single-process, distributed]", 1)
 	}
 	if len(output) > 0 && output[0] == "huggingface" {
@@ -76,13 +77,41 @@ environments:
 		}
 		code = []byte(strings.ReplaceAll(string(code), "artifacts=[artifact], artifact_profile='safetensors'", "artifacts=["+published+"], artifact_profile='huggingface'"))
 	}
+	if distributed {
+		// WALDO streams each node only its ranks' sequences; each rank reports
+		// global consumption, as an all-reduce would. A trainer that records
+		// what it was handed in its scratch directory lets tests see a
+		// secondary's view of the stage.
+		for old, new := range map[string]string{
+			"micro_batch_sequences=request['data']['batch_size'], accumulation_steps=1, world_size=1": "micro_batch_sequences=request['data']['batch_size']//request['world']['world_size'], accumulation_steps=1, world_size=request['world']['world_size']",
+			"batch = begin['data']['batch_size']\n":                                                   "batch = begin['data']['batch_size'] // begin['world']['nodes']\n",
+			"state['tokens'] += n\n":                                                                  "state['tokens'] += n * begin['world']['nodes']\n",
+			"state['counts'][corpus] = state['counts'].get(corpus, 0) + n\n":                          "state['counts'][corpus] = state['counts'].get(corpus, 0) + n * begin['world']['nodes']\n",
+			"def evaluation(step, tokens):":                                                           "if command == 'train':\n    with open(os.path.join(begin['paths']['scratch'], 'observed.json'), 'w') as f:\n        json.dump(dict(world=begin['world'], resume=begin['resume']['step'] if begin['resume'] else 0, records=len(records)), f)\n\ndef evaluation(step, tokens):",
+		} {
+			if strings.Count(string(code), old) != 1 {
+				t.Fatalf("fixture trainer layout changed near %q", old)
+			}
+			code = []byte(strings.Replace(string(code), old, new, 1))
+		}
+	}
 	files := map[string][]byte{"app.py": code, "waldo-trainer.yaml": []byte(manifest), "architecture.json": []byte(`{"type":"object"}`), "parameters.json": []byte(`{"type":"object","properties":{"rate":{"type":"number"}},"additionalProperties":false}`), "pylock.toml": []byte("lock-version = \"1.0\"\ncreated-by = \"waldo-test\"\npackages = []\n")}
+	if distributed {
+		// torchrun stand-in: the launch contract is checked in Go; this runs
+		// the trainer module in one process without PyTorch.
+		files["torch/__init__.py"] = nil
+		files["torch/distributed/__init__.py"] = nil
+		files["torch/distributed/run.py"] = []byte("import runpy,sys\ni=sys.argv.index('-m')\nmodule=sys.argv[i+1]\nsys.argv=[module]+sys.argv[i+2:]\nrunpy.run_module(module,run_name='__main__')\n")
+	}
 	repoPath := filepath.Join(root, "repo")
 	repo, err := git.PlainInit(repoPath, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for name, data := range files {
+		if err = os.MkdirAll(filepath.Dir(filepath.Join(repoPath, name)), 0755); err != nil {
+			t.Fatal(err)
+		}
 		if err = os.WriteFile(filepath.Join(repoPath, name), data, 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -109,11 +138,19 @@ environments:
 		t.Fatal(err)
 	}
 	for name, data := range files {
+		if err = os.MkdirAll(filepath.Dir(filepath.Join(checkout, name)), 0755); err != nil {
+			t.Fatal(err)
+		}
 		if err = os.WriteFile(filepath.Join(checkout, name), data, 0444); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err = os.Chmod(checkout, 0555); err != nil {
+	if err = filepath.Walk(checkout, func(path string, info os.FileInfo, err error) error {
+		if err == nil && info.IsDir() {
+			return os.Chmod(path, 0555)
+		}
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	var data bytes.Buffer
