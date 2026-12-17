@@ -375,3 +375,156 @@ func TestExternalRunBOMRecordsHostsAndNodeLaunches(t *testing.T) {
 		t.Fatalf("unpublishable node evidence: %v", err)
 	}
 }
+
+// observeSecondaryTrainer makes the fixture trainer record, for every train
+// command, the world it was handed, its resume step and how many training
+// records WALDO streamed to it. The record lands in the scratch directory of
+// that process, so a secondary's view is separate from the primary's.
+func observeSecondaryTrainer(t *testing.T, b Builder) {
+	t.Helper()
+	src, err := b.External.ResolveSource(context.Background(), "", application.Source{}, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(src.Directory, "app.py")
+	code, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := "def evaluation(step, tokens):"
+	record := "if command == 'train':\n    with open(os.path.join(begin['paths']['scratch'], 'observed.json'), 'w') as f:\n        json.dump(dict(world=begin['world'], resume=begin['resume']['step'] if begin['resume'] else 0, records=len(records), initialized=bool(begin['initialization'])), f)\n\n"
+	// WALDO streams each node only its ranks' sequences, so a step holds the
+	// global batch divided by the world size.
+	perNode := "batch = begin['data']['batch_size'] // begin['world']['world_size']"
+	if strings.Count(string(code), marker) != 1 || strings.Count(string(code), "batch = begin['data']['batch_size']\n") != 1 {
+		t.Fatal("fixture trainer layout changed")
+	}
+	code = []byte(strings.Replace(string(code), "batch = begin['data']['batch_size']\n", perNode+"\n", 1))
+	// Each rank reports global consumption, as an all-reduce would.
+	for _, line := range []string{"state['tokens'] += n", "state['counts'][corpus] = state['counts'].get(corpus, 0) + n"} {
+		if strings.Count(string(code), line+"\n") != 1 {
+			t.Fatal("fixture trainer layout changed")
+		}
+		code = []byte(strings.Replace(string(code), line+"\n", line+" * begin['world']['world_size']\n", 1))
+	}
+	if err = os.Chmod(src.Directory, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte(strings.Replace(string(code), marker, record+marker, 1)), 0444); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chmod(src.Directory, 0555); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type secondaryObservation struct {
+	World       applaunch.World `json:"world"`
+	Resume      int64           `json:"resume"`
+	Records     int             `json:"records"`
+	Initialized bool            `json:"initialized"`
+}
+
+// A secondary that resumes a stage started from a base must hand its trainer
+// its own node rank, verify the staged starting weights, and stream data from
+// the checkpoint's step rather than from the start of the stage.
+func TestExternalSecondaryResumesFromBaseWithItsOwnRank(t *testing.T) {
+	b, c, p := distributedFixture(t, false)
+	observeSecondaryTrainer(t, b)
+	single := b
+	single.External.Profile = "single-process"
+	single.External.World = applaunch.World{Nodes: 1, ProcessesPerNode: 1, WorldSize: 1}
+	if _, err := single.Compose(context.Background(), "base", c, []PreparedStage{p}); err != nil {
+		t.Fatal(err)
+	}
+	c.Base = &ComposeBase{Model: "base"}
+	b.External.World = applaunch.World{Nodes: 2, ProcessesPerNode: 1, WorldSize: 2, MasterAddress: "127.0.0.1", MasterPort: 29500}
+	b.External.NCCLInterface = "lo"
+
+	// First attempt: the primary trains alone and is interrupted at its first
+	// checkpoint, so the next attempt resumes.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b.Progress = func(progress Progress) {
+		if progress.Training != nil && progress.Training.Kind == "checkpoint" {
+			cancel()
+		}
+	}
+	b.MultiNode.Publish = func(MultiNodePlan) error { return nil }
+	if _, err := b.Compose(ctx, "child", c, []PreparedStage{p}); err == nil {
+		t.Fatal("expected interruption")
+	}
+	b.Progress = nil
+
+	stop := fmt.Errorf("stop after secondary")
+	trained := false
+	b.MultiNode.Publish = func(plan MultiNodePlan) error {
+		node := *plan.External
+		if node.Checkpoint == nil || node.Begin.Initialization == nil {
+			t.Fatalf("resumed stage from a base lacks checkpoint or initialization: %+v %+v", node.Checkpoint, node.Begin.Initialization)
+		}
+		secondary := b
+		secondary.External.World.NodeRank = 1
+
+		// Starting weights that differ from the run BOM pin are refused
+		// before the node acknowledges the stage.
+		tampered := node
+		initialization := *node.Begin.Initialization
+		raw, err := os.ReadFile(initialization.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw[len(raw)-1] ^= 0xff
+		initialization.Path = filepath.Join(t.TempDir(), "tampered.safetensors")
+		if err = os.WriteFile(initialization.Path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		tampered.Begin.Initialization = &initialization
+		err = secondary.RunExternalSecondary(context.Background(), tampered, p.Inputs, t.TempDir(), func() error {
+			t.Fatal("acknowledged tampered starting weights")
+			return nil
+		})
+		if err == nil || !strings.Contains(err.Error(), "SHA-256 is") {
+			t.Fatalf("tampered starting weights: %v", err)
+		}
+
+		scratch := t.TempDir()
+		if err = secondary.RunExternalSecondary(context.Background(), node, p.Inputs, scratch, func() error { return nil }); err != nil {
+			t.Fatalf("secondary training: %v", err)
+		}
+		raw, err = os.ReadFile(filepath.Join(scratch, "observed.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var seen secondaryObservation
+		if err = json.Unmarshal(raw, &seen); err != nil {
+			t.Fatal(err)
+		}
+		want := applaunch.World{Nodes: 2, NodeRank: 1, ProcessesPerNode: 1, WorldSize: 2, MasterAddress: "127.0.0.1", MasterPort: 29500}
+		if seen.World != want {
+			t.Fatalf("secondary trainer world = %+v, want %+v", seen.World, want)
+		}
+		steps := p.Stage.Parameters.Tokens / (p.Stage.Parameters.BatchSize * p.Stage.Parameters.SequenceLength)
+		if seen.Resume < 1 || seen.Resume >= steps {
+			t.Fatalf("secondary resumed at step %d of %d", seen.Resume, steps)
+		}
+		// Node rank 1 of 2 receives every second sequence after the resume point.
+		if int64(seen.Records) != (steps-seen.Resume)*p.Stage.Parameters.BatchSize/2 {
+			t.Fatalf("secondary streamed %d records after resuming at step %d of %d", seen.Records, seen.Resume, steps)
+		}
+		if !seen.Initialized {
+			t.Fatal("secondary trainer lost its starting weights")
+		}
+		trained = true
+		return stop
+	}
+	if _, err := b.Compose(context.Background(), "child", c, []PreparedStage{p}); !errors.Is(err, stop) {
+		t.Fatalf("resume publish: %v", err)
+	}
+	if !trained {
+		t.Fatal("secondary never trained")
+	}
+}
