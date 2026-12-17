@@ -132,20 +132,24 @@ func TestExternalResumeKeepsEarlierAttemptEvaluations(t *testing.T) {
 // Protocol integrity failures are terminal even after durable checkpoints; a
 // failed external run is never resumed.
 func TestExternalIntegrityFailureIsNotResumable(t *testing.T) {
-	b, c, p := externalLifecycleFixture(t)
-	rewriteExternalTrainer(t, b, c, "    emit('event', event=dict(kind='checkpoint',", "    if step == 2: print('not a frame', flush=True)\n    emit('event', event=dict(kind='checkpoint',")
-	if _, err := b.Compose(context.Background(), "broken", c, []PreparedStage{p}); err == nil {
-		t.Fatal("invalid frame accepted")
-	}
-	failed, err := Inspect(b.Root, "broken")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if failed.Runs[0].State != RunFailed || len(failed.Runs[0].External.Checkpoints) != 1 || HasRecoverableCheckpointFailure(failed) {
-		t.Fatalf("integrity failure recorded as recoverable: %+v", failed.Runs[0])
-	}
-	if _, err = b.Compose(context.Background(), "broken", c, []PreparedStage{p}); err == nil || !strings.Contains(err.Error(), "cannot resume") {
-		t.Fatalf("failed run resumed: %v", err)
+	for name, frame := range map[string]string{"malformed": "print('not a frame', flush=True)", "unknown": "emit('surprise')"} {
+		t.Run(name, func(t *testing.T) {
+			b, c, p := externalLifecycleFixture(t)
+			rewriteExternalTrainer(t, b, c, "    emit('event', event=dict(kind='checkpoint',", "    if step == 2: "+frame+"\n    emit('event', event=dict(kind='checkpoint',")
+			if _, err := b.Compose(context.Background(), "broken", c, []PreparedStage{p}); err == nil {
+				t.Fatal("invalid frame accepted")
+			}
+			failed, err := Inspect(b.Root, "broken")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if failed.Runs[0].State != RunFailed || len(failed.Runs[0].External.Checkpoints) != 1 || HasRecoverableCheckpointFailure(failed) {
+				t.Fatalf("integrity failure recorded as recoverable: %+v", failed.Runs[0])
+			}
+			if _, err = b.Compose(context.Background(), "broken", c, []PreparedStage{p}); err == nil || !strings.Contains(err.Error(), "cannot resume") {
+				t.Fatalf("failed run resumed: %v", err)
+			}
+		})
 	}
 }
 

@@ -203,7 +203,46 @@ func normalize(v map[string]any) (map[string]any, error) {
 	return out, err
 }
 func digest(v any) string { b, _ := json.Marshal(v); return application.Digest(b) }
+
+// rejectNonFiniteTokens recognizes Python JSON's nonstandard numeric literals
+// outside strings. Do not mistake diagnostics or quoted values for numbers.
+func rejectNonFiniteTokens(b []byte) error {
+	for i := 0; i < len(b); {
+		if b[i] == '"' {
+			i++
+			for i < len(b) {
+				c := b[i]
+				i++
+				if c == '\\' && i < len(b) {
+					i++
+					continue
+				}
+				if c == '"' {
+					break
+				}
+			}
+			continue
+		}
+		if bytes.ContainsRune([]byte("{}[]:, \t\r\n"), rune(b[i])) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(b) && !bytes.ContainsRune([]byte("{}[]:, \t\r\n\""), rune(b[i])) {
+			i++
+		}
+		switch string(b[start:i]) {
+		case "NaN", "Infinity", "-Infinity":
+			return &training.WorkerError{Class: training.WorkerErrorNumericalIntegrity, Message: "non-finite numeric token in trainer frame"}
+		}
+	}
+	return nil
+}
+
 func strict(b []byte, v any) error {
+	if err := rejectNonFiniteTokens(b); err != nil {
+		return err
+	}
 	if err := required(b, reflect.TypeOf(v).Elem()); err != nil {
 		return err
 	}

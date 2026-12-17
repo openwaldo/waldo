@@ -469,3 +469,38 @@ func TestEvaluateRejectionReasons(t *testing.T) {
 		})
 	}
 }
+
+func TestNonFiniteFrameTokensAreNumericalIntegrity(t *testing.T) {
+	for _, token := range []string{"NaN", "Infinity", "-Infinity"} {
+		t.Run(token, func(t *testing.T) {
+			raw, err := os.ReadFile("testdata/trainer.py")
+			if err != nil {
+				t.Fatal(err)
+			}
+			code := strings.ReplaceAll(string(raw), "MODE = 'ok'", "MODE = 'nan-loss'")
+			code = strings.ReplaceAll(code, "float('nan')", "float('"+token+"')")
+			ctx := context.Background()
+			req := fixture(t, code)
+			c, err := Open(ctx, req, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = c.Train(ctx, begin(t, c), evals(), source, nil)
+			if training.WorkerErrorClass(err) != training.WorkerErrorNumericalIntegrity {
+				t.Fatalf("expected numerical-integrity, got %v", err)
+			}
+		})
+	}
+}
+
+func TestQuotedNonFiniteTokensAreNotNumbers(t *testing.T) {
+	for _, raw := range []string{`{"message":"NaN Infinity -Infinity"}`, `{"message":"escaped \" NaN"}`, `{"NaN":"Infinity"}`} {
+		var frame struct {
+			Message string `json:"message,omitempty"`
+			NaN     string `json:"NaN,omitempty"`
+		}
+		if err := strict([]byte(raw), &frame); err != nil {
+			t.Fatalf("quoted tokens rejected: %v", err)
+		}
+	}
+}

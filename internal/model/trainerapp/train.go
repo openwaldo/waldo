@@ -295,7 +295,7 @@ func (c *Client) Train(ctx context.Context, b Begin, evaluations []EvaluationRec
 			}
 			terminal = true
 		default:
-			return result, fmt.Errorf("unknown trainer frame %q", f.Kind)
+			return result, integrity(fmt.Errorf("unknown trainer frame %q", f.Kind))
 		}
 	}
 	if err := s.Err(); err != nil {
