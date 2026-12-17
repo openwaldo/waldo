@@ -457,7 +457,7 @@ func decodeLifecycleRecord(data []byte, target any) error {
 		if v.Kind == ExternalPlanKind {
 			return validateExternalPlan(*v)
 		}
-		if v.Kind != "waldo-model-plan" || v.Schema != 1 || v.Trainer != nil || v.Architecture.External != nil {
+		if v.Kind != "waldo-model-plan" || v.Schema != 1 || v.Trainer != nil || v.Environment != nil || v.Tokenizer != nil || v.Architecture.External != nil {
 			return fmt.Errorf("unsupported plan kind or schema")
 		}
 	case *RunBOM:

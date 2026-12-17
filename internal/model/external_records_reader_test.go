@@ -528,3 +528,37 @@ func TestLineageIgnoresInvalidExternalModelBOMClaims(t *testing.T) {
 		t.Fatalf("invalid claim changed the parent walk: gaps %v runs %d", walk.sortedGaps(), len(walk.runs))
 	}
 }
+
+func TestInspectRefusesNativePlanWithExternalFields(t *testing.T) {
+	for _, field := range []string{"trainer", "environment", "tokenizer"} {
+		t.Run(field, func(t *testing.T) {
+			root := t.TempDir()
+			i, err := (Builder{Root: root}).Initialize("native", testArchitecture())
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := withField(t, i.Plan, field, map[string]any{})
+			var plan Plan
+			if err := json.Unmarshal(raw, &plan); err != nil {
+				t.Fatal(err)
+			}
+			hash, err := hashJSON(plan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i.Model.ID, i.Model.PlanSHA256 = hash, hash
+			i.BOM.ModelID, i.BOM.PlanSHA256 = hash, hash
+			for name, value := range map[string]any{"PLAN.json": plan, "MODEL.json": i.Model, "MODEL-BOM.json": i.BOM} {
+				if err := writeJSONAtomic(filepath.Join(i.Path, name), value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := Inspect(root, "native"); err == nil || !strings.Contains(err.Error(), "unsupported plan kind") {
+				t.Fatalf("Inspect accepted mixed plan: %v", err)
+			}
+			if err := decodeLifecycleRecord(raw, &Plan{}); err == nil {
+				t.Fatal("lifecycle reader accepted mixed plan")
+			}
+		})
+	}
+}

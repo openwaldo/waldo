@@ -338,6 +338,8 @@ func Inspect(root, nameOrPath string) (Inspection, error) {
 		if err := validateExternalPlan(plan); err != nil {
 			return Inspection{}, err
 		}
+	} else if plan.Trainer != nil || plan.Environment != nil || plan.Tokenizer != nil || plan.Architecture.External != nil {
+		return Inspection{}, fmt.Errorf("unsupported plan kind or schema")
 	}
 	if plan.Kind != planKind || plan.Schema != PlanSchema || planHash != record.PlanSHA256 || record.ID != planHash || plan.Name != record.Name || plan.ArchitectureSHA256 != record.ArchitectureSHA256 || plan.OriginBOMSHA256 != record.OriginBOMSHA256 || !reflect.DeepEqual(plan.Parent, record.Parent) || !reflect.DeepEqual(plan.Architecture, record.Architecture) || !reflect.DeepEqual(plan.Interaction, record.Interaction) || !reflect.DeepEqual(plan.Forecast, record.Forecast) {
 		return Inspection{}, fmt.Errorf("%s has an invalid immutable model plan", directory)
