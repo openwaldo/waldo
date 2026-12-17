@@ -70,8 +70,9 @@ copies and the store's, its own and others' fetched into it. The run that
 round 0 is agreed, the merge goes too, all but its copies in the store. If that
 run went on past the base (its next round is in the runs repo beside this
 one), only its rounds before the base go, until whoever ends it writes
-`ended.yaml` beside its run file. An identity keeps a run's work under
-`work/<name>`, by the run's name.
+`ended.yaml` beside its run file. Every other run beside this one with
+`ended.yaml` goes whole on each pass, all but a merge that a live run's `base`
+names. An identity keeps a run's work under `work/<name>`, by the run's name.
 
 Every record pins a hash of the run file, its gate files and its tokenizer
 artifact, so editing the run starts it afresh. A unit already submitted trains

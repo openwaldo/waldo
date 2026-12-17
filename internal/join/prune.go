@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // EndedFile, beside a run file, says the run has ended, however many rounds it had begun.
@@ -34,7 +36,8 @@ func roundIn(name, run string) (int, bool) {
 // final merge, the rest of that segment goes, and once round 0 is agreed, the merge too, all but its copies in the
 // store, the base this run names. A segment before that went on past the base, its next round in the runs repo, is
 // still someone's, until whoever ended it writes EndedFile beside its run file: till then only its rounds before the
-// base go. A failure is logged: pruning never stops a round.
+// base go. Every other ended run goes whole too, all but a merge a live run starts from. A failure is logged: pruning
+// never stops a round.
 func (joiner *Joiner) prune(state State) {
 	decided := -1
 	for number, round := range state.Rounds {
@@ -54,7 +57,11 @@ func (joiner *Joiner) prune(state State) {
 			}
 		}
 	}
-	if decided < 0 && previous == "" {
+	ended, bases, err := joiner.ended(previous)
+	if err != nil {
+		fmt.Fprintf(joiner.Log, "prune: %v\n", err)
+	}
+	if decided < 0 && previous == "" && len(ended) == 0 {
 		return
 	}
 	var freed int64
@@ -101,7 +108,7 @@ func (joiner *Joiner) prune(state State) {
 	}
 	final := func(name string) bool { return strings.HasPrefix(name, joiner.plan.Base.Model) }
 	held := func(string) bool { return false }
-	if decided < 0 {
+	if decided < 0 && joiner.plan.Base != nil {
 		held = final // round 0 trains from it
 	}
 	sweep(joiner.models(), held)
@@ -131,9 +138,94 @@ func (joiner *Joiner) prune(state State) {
 	if segment {
 		pruned = append(pruned, previous)
 	}
-	if len(pruned) > 0 {
-		fmt.Fprintf(joiner.Log, "pruned %s: %s\n", strings.Join(pruned, " and "), decimalBytes(freed))
+	// Each ended run's rounds; whole, but for a live run's base among them.
+	live := func(name string) bool {
+		for _, base := range bases {
+			if strings.HasPrefix(name, base) {
+				return true
+			}
+		}
+		return false
 	}
+	for _, run := range ended {
+		gone, holds := false, false
+		for _, base := range bases {
+			_, ok := roundIn(base, run)
+			holds = holds || ok
+		}
+		sweep := func(directory string) {
+			for _, entry := range list(directory) {
+				if _, ok := roundIn(entry.Name(), run); ok && !live(entry.Name()) {
+					gone = remove(filepath.Join(directory, entry.Name())) || gone
+				}
+			}
+		}
+		sweep(joiner.models())
+		work, store := filepath.Join(joiner.Home, "work", run), filepath.Join(filepath.Dir(joiner.store()), run)
+		if holds {
+			sweep(filepath.Join(work, "exports"))
+			for _, directory := range []string{filepath.Join(work, "fetched"), store} {
+				for _, publisher := range list(directory) {
+					sweep(filepath.Join(directory, publisher.Name()))
+				}
+			}
+		} else {
+			gone = remove(work) || gone
+			gone = remove(store) || gone
+		}
+		if gone {
+			pruned = append(pruned, run)
+		}
+	}
+	if len(pruned) > 0 {
+		said := pruned[len(pruned)-1]
+		if len(pruned) > 1 {
+			said = strings.Join(pruned[:len(pruned)-1], ", ") + " and " + said
+		}
+		fmt.Fprintf(joiner.Log, "pruned %s: %s\n", said, decimalBytes(freed))
+	}
+}
+
+// ended reads the runs beside this one: those that have ended, all but this run and previous, and the bases the
+// live ones start from. A live run file it can't read keeps every ended run this pass.
+func (joiner *Joiner) ended(previous string) ([]string, []string, error) {
+	runs := filepath.Dir(joiner.runDir)
+	entries, err := os.ReadDir(runs)
+	if err != nil {
+		return nil, nil, err
+	}
+	var ended, bases []string
+	for _, entry := range entries {
+		directory := filepath.Join(runs, entry.Name())
+		if !entry.IsDir() || directory == joiner.runDir || entry.Name() == joiner.plan.Name {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(directory, EndedFile)); err == nil {
+			if entry.Name() != previous {
+				ended = append(ended, entry.Name())
+			}
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(directory, RunFile))
+		if os.IsNotExist(err) {
+			continue
+		}
+		var file struct {
+			Join struct {
+				Base *PlanBase `yaml:"base"`
+			} `yaml:"join"`
+		}
+		if err == nil {
+			err = yaml.Unmarshal(data, &file)
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", filepath.Join(directory, RunFile), err)
+		}
+		if file.Join.Base != nil && file.Join.Base.Model != "" {
+			bases = append(bases, file.Join.Base.Model)
+		}
+	}
+	return ended, bases, nil
 }
 
 func diskUsage(path string) (int64, error) {
