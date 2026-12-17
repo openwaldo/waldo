@@ -325,6 +325,11 @@ func TestCheckpointManifestRejectionReasons(t *testing.T) {
 		"schema-1":          "legacy checkpoints cannot resume",
 		"zero-consumption":  "invalid checkpoint consumption",
 		"execution-profile": "profile",
+		// Manifests from before the execution-parameter split was removed
+		// carry fields current WALDO no longer pins; they cannot resume.
+		"legacy-execution":            `unknown field "execution"`,
+		"legacy-execution-parameters": `unknown field "parameters"`,
+		"missing-execution-config":    "plus execution config; legacy checkpoints cannot resume",
 	} {
 		t.Run(mode, func(t *testing.T) {
 			_, _, b, ref, _, _ := trainedCheckpoint(t)
@@ -339,6 +344,12 @@ func TestCheckpointManifestRejectionReasons(t *testing.T) {
 				ref = rewriteManifest(t, b, ref, func(m map[string]any) { m["consumption"].(map[string]any)["papers"] = 0 })
 			case "execution-profile":
 				b.ExecutionConfig.Profile = "distributed"
+			case "legacy-execution":
+				ref = rewriteManifest(t, b, ref, func(m map[string]any) { m["execution"] = map[string]any{} })
+			case "legacy-execution-parameters":
+				ref = rewriteManifest(t, b, ref, func(m map[string]any) { m["execution_config"].(map[string]any)["parameters"] = map[string]any{} })
+			case "missing-execution-config":
+				ref = rewriteManifest(t, b, ref, func(m map[string]any) { delete(m, "execution_config") })
 			}
 			if _, err := LoadCheckpoint(b, ref); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("expected %q, got %v", want, err)

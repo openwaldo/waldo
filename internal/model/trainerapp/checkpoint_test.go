@@ -413,3 +413,38 @@ func TestCheckpointManifestRefusesRemovedExecutionParameters(t *testing.T) {
 		t.Fatalf("accepted removed execution parameters: %v", err)
 	}
 }
+
+// Conformance compares runs of one recipe. Each attempt's parameters must be
+// valid for the trainer's schema, and the decomposition run may change only
+// the batch decomposition, not the trainer parameters.
+func TestConformanceRefusesInvalidOrDifferentParameters(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		attempt string
+		change  func(map[string]any)
+		want    string
+	}{
+		{"control parameters outside the schema", "control", func(p map[string]any) { p["unknown"] = 1 }, "additional properties"},
+		{"decomposition parameters outside the schema", "decomposition", func(p map[string]any) { p["unknown"] = 1 }, "additional properties"},
+		{"decomposition with a different learning rate", "decomposition", func(p map[string]any) { p["lr"] = 0.5 }, "conformance recipe or data differs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			factory := conformanceFactory(t, "conformance")
+			_, err := CheckConformance(context.Background(), func(ctx context.Context, name string, alternate bool) (ConformanceAttempt, error) {
+				a, err := factory(ctx, name, alternate)
+				if err == nil && name == tc.attempt {
+					parameters := map[string]any{}
+					for k, v := range a.Begin.Parameters {
+						parameters[k] = v
+					}
+					tc.change(parameters)
+					a.Begin.Parameters = parameters
+				}
+				return a, err
+			}, 1e-12, 1e-12)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
