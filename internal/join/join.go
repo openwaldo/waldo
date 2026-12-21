@@ -273,11 +273,23 @@ func (joiner *Joiner) rebase(ctx context.Context) (bool, error) {
 			}
 			return false, nil
 		}
+		unmerged, _ := joiner.git(ctx, joiner.clone, "diff", "--name-only", "--diff-filter=U")
 		if _, abortErr := joiner.git(ctx, joiner.clone, "rebase", "--abort"); abortErr != nil {
 			return false, err // no rebase stopped on a conflict; the pull itself failed
 		}
 		// The first stop may be a rebase a killed pass left under way.
 		if attempt > 0 {
+			// Another identity's record at the same path in the run won its slot; any other stop isn't the run's to
+			// settle, and the unpushed record stays.
+			conflicts := strings.Fields(unmerged)
+			for _, path := range conflicts {
+				if !strings.HasPrefix(path, joiner.run+"/") {
+					return false, fmt.Errorf("the runs repo's %s conflicts with this clone's unpushed commits; settle it in %s: %w", path, joiner.clone, err)
+				}
+			}
+			if len(conflicts) == 0 {
+				return false, fmt.Errorf("pull --rebase stopped without a conflict in %s: %w", joiner.clone, err)
+			}
 			return true, joiner.standDown(ctx)
 		}
 	}

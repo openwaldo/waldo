@@ -662,7 +662,7 @@ func TestSyncRecoversFromAnUnpushedClaimThatLostItsSlot(t *testing.T) {
 	run(filepath.Join(work, "seed"), "push", "-q", "origin", "main")
 	claim := func(clone, identity string) {
 		run(work, "clone", "-q", "runs.git", clone)
-		directory := filepath.Join(work, clone, "claims")
+		directory := filepath.Join(work, clone, "runs", "r", "claims")
 		if err := os.MkdirAll(directory, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -681,7 +681,7 @@ func TestSyncRecoversFromAnUnpushedClaimThatLostItsSlot(t *testing.T) {
 			t.Fatalf("pass %d: %v", pass+1, err)
 		}
 	}
-	if data, err := os.ReadFile(filepath.Join(work, "bob", "claims", "u0-1.yaml")); err != nil || string(data) != "carol\n" {
+	if data, err := os.ReadFile(filepath.Join(work, "bob", "runs", "r", "claims", "u0-1.yaml")); err != nil || string(data) != "carol\n" {
 		t.Fatalf("bob's clone holds %q, %v; carol's claim stands", data, err)
 	}
 }
@@ -817,5 +817,52 @@ func TestASubmissionPinningAMergesFilesIsRefused(t *testing.T) {
 		if validSubmission(submission, plan, 0, "bootstrap") {
 			t.Errorf("a submission pinning %s is accepted", file)
 		}
+	}
+}
+
+// A rebase that stops on a conflict outside the run's records lost no slot: the unpushed record stays, and the pass
+// says why it can't go on, rather than dropping the record as if another identity's had won.
+func TestSyncKeepsARecordWhenTheConflictIsntTheRuns(t *testing.T) {
+	work := t.TempDir()
+	run := func(directory string, args ...string) {
+		t.Helper()
+		command := exec.Command("git", args...)
+		command.Dir = directory
+		command.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	write := func(path, text string) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(work, "init", "-q", "--bare", "-b", "main", "runs.git")
+	run(work, "clone", "-q", "runs.git", "seed")
+	write(filepath.Join(work, "seed", "README"), "runs\n")
+	run(filepath.Join(work, "seed"), "add", "README")
+	run(filepath.Join(work, "seed"), "commit", "-q", "-m", "seed")
+	run(filepath.Join(work, "seed"), "push", "-q", "origin", "main")
+	for _, identity := range []string{"bob", "carol"} {
+		run(work, "clone", "-q", "runs.git", identity)
+		write(filepath.Join(work, identity, "README"), "runs, by "+identity+"\n")
+		write(filepath.Join(work, identity, "runs", "r", "claims", "u0-"+identity+".yaml"), identity+"\n")
+		run(filepath.Join(work, identity), "add", ".")
+		run(filepath.Join(work, identity), "commit", "-q", "-m", "claim by "+identity)
+	}
+	run(filepath.Join(work, "carol"), "push", "-q")
+	joiner := &Joiner{clone: filepath.Join(work, "bob"), run: "runs/r"}
+
+	err := joiner.sync(t.Context())
+
+	if err == nil || !strings.Contains(err.Error(), "README") {
+		t.Fatalf("sync = %v; it must say the conflict in README stops it", err)
+	}
+	if _, err := os.Stat(filepath.Join(work, "bob", "runs", "r", "claims", "u0-bob.yaml")); err != nil {
+		t.Fatalf("bob's unpushed claim is gone: %v", err)
 	}
 }
