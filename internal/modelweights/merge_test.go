@@ -208,3 +208,26 @@ func TestMergeRejectsPayloadsThatDoNotTile(t *testing.T) {
 		}
 	}
 }
+
+// A momentum carried in from a pull or an origin holding NaN or Inf is refused, not stepped from: every closer would
+// agree on the NaN weights it makes.
+func TestMergeOuterRefusesANonFiniteMomentum(t *testing.T) {
+	for _, value := range []float32{float32(math.NaN()), float32(math.Inf(1))} {
+		directory := t.TempDir()
+		_, err := MergeOuter([]string{writeFixture(t, f32(0.5, 2.5)), writeFixture(t, f32(0, 1.5))}, nil, filepath.Join(directory, "m.safetensors"),
+			Outer{Previous: writeFixture(t, f32(1, 2)), Momentum: writeFixture(t, f32(value, 0)), MomentumDestination: filepath.Join(directory, "c.safetensors"), Mu: 0.5, LearningRate: 0.5})
+		if err == nil || !strings.Contains(err.Error(), "momentum") {
+			t.Errorf("momentum %v: %v", value, err)
+		}
+	}
+}
+
+// A momentum that overflows float32 while the merge stays finite is an overflow too, not an Inf for the next round.
+func TestMergeOuterRefusesAMomentumThatOverflows(t *testing.T) {
+	directory := t.TempDir()
+	_, err := MergeOuter([]string{writeFixture(t, f32(-1e38)), writeFixture(t, f32(-1e38))}, nil, filepath.Join(directory, "m.safetensors"),
+		Outer{Previous: writeFixture(t, f32(0)), Momentum: writeFixture(t, f32(3e38)), MomentumDestination: filepath.Join(directory, "c.safetensors"), Mu: 0.9, LearningRate: 0.5})
+	if err == nil || !strings.Contains(err.Error(), "overflows") {
+		t.Errorf("merged: %v", err)
+	}
+}

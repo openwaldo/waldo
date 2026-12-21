@@ -216,10 +216,13 @@ func merge(sources []string, weights []float64, destination string, outer *Outer
 			}
 			if outer != nil {
 				previous, before := float64(decodeFloat(base, element, width)), float64(decodeFloat(momentum, element, 4))
+				if !finite(float32(before)) {
+					return nil, fmt.Errorf("the outer step's momentum holds NaN or Inf in tensor %s", name)
+				}
 				delta := previous - float64(mean)
 				after := float64(outer.Mu*before) + delta
 				next := previous - float64(outer.LearningRate*(float64(outer.Mu*after)+delta))
-				if !finite(float32(next)) && finite(mean) && finite(float32(previous)) && finite(float32(before)) {
+				if (!finite(float32(next)) || !finite(float32(after))) && finite(mean) && finite(float32(previous)) {
 					return nil, fmt.Errorf("the outer step overflows float32 in tensor %s", name)
 				}
 				mean = float32(next)
