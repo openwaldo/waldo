@@ -19,6 +19,8 @@ in a last commit before the push.
       experiments so far on waldo-join's yardstick: diloco-1's merges 3.129, 3.067, 2.995, 2.904,
       against code-5's plain mean from the same start, 3.139, 3.109, 3.060, 3.012 (waldo-join's
       docs/experiments/outer-step-experiment.md) (drafted).
+- [ ] "More for #49", below (added 2026-12-20), with /vet-changes on its commits; the description and
+      its Verification line take them in.
 - [ ] Sign off every commit for upstream's DCO: `git rebase --signoff` from upstream main, which
       flattens join-diloco's two merges of join-utils; the user reads the commits first, since each
       sign-off is theirs. The Mac's pre-push hook refuses unsigned commits too.
@@ -52,3 +54,19 @@ gmk's review (2026-11-21, at 858e067) is answered by 581bf41; his runtime-identi
       this merge".
 - [x] Title and body cover every commit (the title still names what went in with #48): part of the
       PR description step (drafted in status.md).
+
+### More for #49 (2026-12-20)
+The roadmap's four tiny fixes (about 150 lines with tests), so they go up now rather than as PRs of
+their own; #49 waits for them, before the sign-off step. One commit each, then /vet-changes on just
+these commits. Join's three behaviour changes went to join-etc, since each needs a run, not only
+tests; whatever here turns out bigger than it looks goes there too: say so in the status section.
+- [ ] `max_grad_norm` in the MLX worker, recorded in the run BOM (python-byte-v1 diverged at 6e-4).
+- [ ] Skip the checkpoint at a run's final step (mlx.py's `save_checkpoint`; ~91 MB to ~36 MB of
+      writes a run).
+- [ ] Cache verified weight hashes in the ancestor search (internal/model/lineage.go: `lineageIndex`
+      re-hashes every model).
+- [ ] A crash between `initializeModel`'s rename and copying base weights (internal/model/build.go)
+      leaves a model nothing can inspect: copy them in `prepare`, before the rename.
+- [ ] The Mac's old join patches (`git show md/waldito:patches/<name>`: join-filter-units,
+      join-round-minutes, join-small-simplifications, join-summarize): say in the status section
+      which are in already, out of date, or worth taking, and take only those the user agrees to.

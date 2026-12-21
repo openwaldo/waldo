@@ -24,8 +24,9 @@ Done: waldo's main merged in (f82190f, no conflicts); kyleishie's review, all bu
   in the PR's Compatibility section. `./testing/all.sh` passes at 99c6203 (Linux arm64). The PR
   description is below.
   ADR 0092 records the outer step, and docs/JOIN-DILOCO-PLAN.md is out (the user's call).
-Next: the sign-off step (the user reads the commits first), the last commit that removes these two
-  files, then re-review from gmk and kyleishie.
+Next: plans.md's "More for #49" (added from the Mac 2026-12-20: four tiny fixes and the old patches'
+  check), /vet-changes on those commits; then the sign-off step (the user reads the commits first),
+  the last commit that removes these two files, then re-review from gmk and kyleishie.
 Needs me:
 - Read the commits, then the sign-off rebase.
 Found:
