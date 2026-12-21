@@ -23,7 +23,7 @@ Done: rebased onto upstream main c07ed8a as a straight line (2026-12-21; the tre
   is schema 2 (09c46c5); merge files refused in any case (ebf3ee0); a killed compose's leftovers
   swept (bdffb50); a gate on a stage without rounds adds none (fc36e8a); a test nit (dac1152).
   ADR 0092 records the outer step; docs/JOIN-DILOCO-PLAN.md is out. The PR description is below.
-Next: `./testing/all.sh`; then the user's sign-off with
+Next: (`./testing/all.sh` passes at 0879acb, Linux arm64) the user's sign-off with
   `git rebase --signoff` from upstream main, every commit kept, no squash (the user's call,
   2026-12-21), the last commit that removes these two files, and re-review from gmk and kyleishie.
 Needs me:
