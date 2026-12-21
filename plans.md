@@ -63,7 +63,7 @@ tests; whatever here turns out bigger than it looks goes there too: say so in th
 - [x] `max_grad_norm` in the MLX worker, recorded in the run BOM (python-byte-v1 diverged at 6e-4).
 - [ ] Skip the checkpoint at a run's final step (mlx.py's `save_checkpoint`; ~91 MB to ~36 MB of
       writes a run).
-- [ ] Cache verified weight hashes in the ancestor search (internal/model/lineage.go: `lineageIndex`
+- [x] Cache verified weight hashes in the ancestor search (internal/model/lineage.go: `lineageIndex`
       re-hashes every model).
 - [ ] A crash between `initializeModel`'s rename and copying base weights (internal/model/build.go)
       leaves a model nothing can inspect: copy them in `prepare`, before the rename.
