@@ -170,12 +170,6 @@ func (joiner *Joiner) prune(state State) {
 	if segment {
 		pruned = append(pruned, previous)
 	}
-	// A run joined before work went by run name kept it under its directory's name, which nothing reads now.
-	if moved := filepath.Base(joiner.runDir); moved != joiner.plan.Name && moved != previous {
-		if _, named := runs[moved]; !named && !live("waldo-"+moved+"-") && remove(filepath.Join(joiner.Home, "work", moved)) {
-			pruned = append(pruned, "work/"+moved)
-		}
-	}
 	// Each ended run's rounds; whole, but for a live run's base among them.
 	for _, run := range ended {
 		work, store := filepath.Join(joiner.Home, "work", run), filepath.Join(filepath.Dir(joiner.store()), run)

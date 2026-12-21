@@ -77,8 +77,7 @@ starts from it: the latest in its line, for whoever plans the next segment.
 Nothing goes that a live run's `base` names, whichever run made it. Runs are known by the `name` in their run files,
 whatever their directories are called, and a pass that meets a run file it
 can't read deletes nothing. An identity keeps a run's work under `work/<name>`,
-by the run's name; one an earlier waldo kept under the run's directory name
-goes, unless a run has that name. Run names are unique only within one runs repo, so a store,
+by the run's name. Run names are unique only within one runs repo, so a store,
 or an identity's home, serves one runs repo: another's run of the same name
 would share its directories, and an `ended.yaml` in one would prune the other.
 
