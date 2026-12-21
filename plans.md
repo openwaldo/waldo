@@ -19,11 +19,12 @@ in a last commit before the push.
       experiments so far on waldo-join's yardstick: diloco-1's merges 3.129, 3.067, 2.995, 2.904,
       against code-5's plain mean from the same start, 3.139, 3.109, 3.060, 3.012 (waldo-join's
       docs/experiments/outer-step-experiment.md) (drafted).
-- [ ] "More for #49", below (added 2026-12-20), with /vet-changes on its commits; the description and
-      its Verification line take them in.
-- [ ] Sign off every commit for upstream's DCO: `git rebase --signoff` from upstream main, which
-      flattens join-diloco's two merges of join-utils; the user reads the commits first, since each
-      sign-off is theirs. The Mac's pre-push hook refuses unsigned commits too.
+- [x] "More for #49", below (added 2026-12-20), with /vet-changes on its commits; the description and
+      its Verification line take them in. Nothing else from it is left for join-utils (the user's
+      call, 2026-12-21).
+- [ ] Sign off every commit for upstream's DCO: `git rebase --signoff` from upstream main, every
+      commit kept, not a squash (the user's call, 2026-12-21); the user reads the commits first,
+      since each sign-off is theirs. The Mac's pre-push hook refuses unsigned commits too.
 - [ ] A last commit removes status.md and plans.md from join-utils.
 - [ ] The Mac: /container-sync join-utils out, review, copy the body to prs/, push join-utils to the
       fork, and change #49's title and body.

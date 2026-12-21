@@ -20,10 +20,12 @@ Done: rebased onto upstream main c07ed8a as a straight line (2026-12-21; the tre
   only with its weights (47f9d23). ADR 0092 records the outer step; docs/JOIN-DILOCO-PLAN.md is out.
   `./testing/all.sh` passes at b308aeb (Linux arm64). The PR description is below.
 Next: /vet-changes on the "More for #49" commits
-  (dc85a03, 5d97ff0, 47f9d23, and 7800968); then the squash with the user's sign-off, the last
-  commit that removes these two files, and re-review from gmk and kyleishie.
+  (dc85a03, 5d97ff0, 47f9d23, and 7800968), running; then the user's sign-off with
+  `git rebase --signoff` from upstream main, every commit kept, no squash (the user's call,
+  2026-12-21), the last commit that removes these two files, and re-review from gmk and kyleishie.
 Needs me:
-- /vet-changes on the "More for #49" commits, then the squash and sign-off.
+- The vet of the new commits, running; then the user reads the commits and approves the sign-off
+  rebase.
 Found:
 - For join-etc (the user's word, 2026-12-21): skipping the final step's checkpoint is bigger than it
   looks. Go's observation check requires the selected step to match a persisted checkpoint
@@ -33,8 +35,8 @@ Found:
   final step as the run's artifact.
 - For join-etc (the user's word, 2026-12-21): the Mac's old join patches
   (`git show md/waldito:patches/<name>.patch`). None applies (written against waldo-join-local,
-  before #48), and none is in. join-small-simplifications restores helpers nothing calls now: drop.
-  join-summarize prints `waldo model summary` of a completed run's final model (about 20 lines).
+  before #48), and none is in. join-small-simplifications restores helpers nothing calls now:
+  dropped (the user's call). join-summarize prints `waldo model summary` of a completed run's final model (about 20 lines).
   join-filter-units makes units record filters (about 180 lines, a run-file format change; fits
   "pin each unit"). join-round-minutes closes late rounds with the units present (about 180 lines;
   changes what merges, so it needs a run).
@@ -134,8 +136,9 @@ take in a follow-up.
   with the outer step is on this one.
 - A waldo from before this can't re-hash a run BOM that records `bias_correction` or
   `max_grad_norm`, and refuses it. The MLX worker's revision is r18.
-- A merge stepped from its base is named by its step too, so a run that was already stepping makes
-  its next merge under a new name (a plain merge's name is unchanged).
+- A merge stepped from its base is named by its step too, so closers on an older waldo name the
+  same merge differently: every identity in a run with the outer step needs the same build. A plain
+  merge's name is unchanged.
 - Prune keeps work under `work/<run name>`: work an earlier waldo kept under the run's directory name
   goes, unless a run has that name. A store, and an identity's home, serve one runs repo.
 - A run file whose tokenizer `artifact_path` is absolute, which a bootstrap read before, is now
@@ -147,7 +150,7 @@ take in a follow-up.
 
 #### Verification
 
-`gofmt -l .` is empty, and `./testing/all.sh` passes on Linux arm64 at <the squash>; the real MLX, CUDA
+`gofmt -l .` is empty, and `./testing/all.sh` passes on Linux arm64 at <the signed-off tip>; the real MLX, CUDA
 and TorchTitan suites skip there. [The Mac: macOS arm64, and join's e2e on Apple Silicon.]
 
 #### Contracts
