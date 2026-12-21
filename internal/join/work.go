@@ -698,14 +698,9 @@ func (joiner *Joiner) close(ctx context.Context, state State, action Action) err
 	if len(accepted) == 0 {
 		return fmt.Errorf("round %d: no unit was accepted; the run cannot continue without new submissions", action.Round)
 	}
-	// Named by the units it merges, so a retry with another accepted set never reuses this merge.
-	digest := sha256.New()
-	for _, submission := range accepted {
-		fmt.Fprintf(digest, "%s %s\n", submission.Unit, submission.ModelSHA256)
-	}
-	name := joiner.modelName(action.Round, "merge-"+hex.EncodeToString(digest.Sum(nil))[:12])
-	target := filepath.Join(joiner.workDir(), "exports", name)
 	previous, carry := joiner.plan.outerFrom(action.Round, base)
+	name := joiner.modelName(action.Round, "merge-"+joiner.plan.mergeDigest(accepted, previous, carry))
+	target := filepath.Join(joiner.workDir(), "exports", name)
 	method := "single"
 	if _, err := os.Stat(filepath.Join(target, "model.safetensors")); os.IsNotExist(err) {
 		_ = os.RemoveAll(target)
@@ -900,6 +895,19 @@ func (plan Plan) outerFrom(round int, base *MergeRecord) (previous string, carry
 		return "", false
 	}
 	return published(base.Model, base.ModelSHA256), (round > 0 || plan.Merge.AcrossSegments) && base.Files[model.MomentumFile] != ""
+}
+
+// mergeDigest names a merge by what makes it, so a merge made another way is never reused for it: the units it merges
+// and, when more than one steps from previous, the plan's step.
+func (plan Plan) mergeDigest(accepted []Submission, previous string, carry bool) string {
+	digest := sha256.New()
+	for _, submission := range accepted {
+		fmt.Fprintf(digest, "%s %s\n", submission.Unit, submission.ModelSHA256)
+	}
+	if len(accepted) > 1 && previous != "" {
+		fmt.Fprintf(digest, "outer %s %v %v %s %t\n", plan.Merge.Method, plan.Merge.Momentum, plan.Merge.LearningRate, previous, carry)
+	}
+	return hex.EncodeToString(digest.Sum(nil))[:12]
 }
 
 // mergeCompose is the merge's compose: the outer step from previous, carrying its momentum if carry, unless previous

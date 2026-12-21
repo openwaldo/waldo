@@ -8,6 +8,8 @@ package join
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -719,5 +721,31 @@ func TestAGatesMeanIsTheSameEveryTime(t *testing.T) {
 		if _, passed := (LossLimit{Mean: &limit}).passed(map[string]float64{"a": 0.1, "b": 0.2, "c": 0.3}); passed {
 			t.Fatal("the gate passed a mean that unit order puts above its limit")
 		}
+	}
+}
+
+// A merge is named by what makes it: the units it merges and, when it steps from the base, the step. A plain merge's
+// name is as it always was; an edited plan's other step is another merge, never one an earlier closer made.
+func TestAMergeIsNamedByItsUnitsAndItsStep(t *testing.T) {
+	accepted := []Submission{{Unit: "u0", ModelSHA256: strings.Repeat("a", 64)}, {Unit: "u1", ModelSHA256: strings.Repeat("b", 64)}}
+	plain := sha256.Sum256([]byte("u0 " + strings.Repeat("a", 64) + "\nu1 " + strings.Repeat("b", 64) + "\n"))
+	if got := (Plan{}).mergeDigest(accepted, "", false); got != hex.EncodeToString(plain[:])[:12] {
+		t.Fatalf("a plain merge is named %s", got)
+	}
+	diloco := Plan{Merge: &PlanMerge{Method: model.OuterMethodDiLoCo, Momentum: 0.9, LearningRate: 0.7}}
+	names := map[string]bool{(Plan{}).mergeDigest(accepted, "", false): true}
+	for _, name := range []string{
+		diloco.mergeDigest(accepted, "run-r1-merge", false),
+		diloco.mergeDigest(accepted, "run-r1-merge", true),
+		diloco.mergeDigest(accepted, "run-r2-merge", true),
+		(Plan{Merge: &PlanMerge{Method: model.OuterMethodDiLoCo, Momentum: 0.9, LearningRate: 0.5}}).mergeDigest(accepted, "run-r1-merge", true),
+	} {
+		if names[name] {
+			t.Fatalf("two merges are named %s", name)
+		}
+		names[name] = true
+	}
+	if diloco.mergeDigest(accepted[:1], "run-r1-merge", true) != (Plan{}).mergeDigest(accepted[:1], "", false) {
+		t.Fatal("a round of one unit, taken whole, is named by its step")
 	}
 }
