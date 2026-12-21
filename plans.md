@@ -65,7 +65,7 @@ tests; whatever here turns out bigger than it looks goes there too: say so in th
       writes a run).
 - [x] Cache verified weight hashes in the ancestor search (internal/model/lineage.go: `lineageIndex`
       re-hashes every model).
-- [ ] A crash between `initializeModel`'s rename and copying base weights (internal/model/build.go)
+- [x] A crash between `initializeModel`'s rename and copying base weights (internal/model/build.go)
       leaves a model nothing can inspect: copy them in `prepare`, before the rename.
 - [ ] The Mac's old join patches (`git show md/waldito:patches/<name>`: join-filter-units,
       join-round-minutes, join-small-simplifications, join-summarize): say in the status section

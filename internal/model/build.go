@@ -154,7 +154,7 @@ func (builder Builder) initialize(name string, architecture Architecture, intera
 		Architecture: plan.Architecture, Interaction: plan.Interaction, Forecast: plan.Forecast,
 		Created: formatTime(created), Updated: formatTime(created),
 	}
-	if err := initializeModel(builder.Root, modelPath, plan, record); err != nil {
+	if err := initializeModel(builder.Root, modelPath, plan, record, nil); err != nil {
 		return Inspection{}, err
 	}
 	builder.report(Progress{Phase: "model", Message: "persisted immutable model architecture and OpenWALDO BOM"})
@@ -2081,12 +2081,10 @@ func (builder Builder) initializeFromRun(name string, compose Compose, base Insp
 		Architecture: plan.Architecture, Interaction: plan.Interaction, Forecast: plan.Forecast,
 		Created: formatTime(now), Updated: formatTime(now), Parent: parent,
 	}
-	destination := filepath.Join(builder.Root, name)
-	if err := initializeModel(builder.Root, destination, plan, record); err != nil {
-		return Inspection{}, err
+	copyWeights := func(directory string) error {
+		return copyArtifactFile(initialization.Path, filepath.Join(directory, filepath.FromSlash(parent.Artifact.Path)))
 	}
-	target := filepath.Join(destination, filepath.FromSlash(parent.Artifact.Path))
-	if err := copyArtifactFile(initialization.Path, target); err != nil {
+	if err := initializeModel(builder.Root, filepath.Join(builder.Root, name), plan, record, copyWeights); err != nil {
 		return Inspection{}, err
 	}
 	return Inspect(builder.Root, name)
@@ -2110,18 +2108,16 @@ func (builder Builder) initializeFromOrigin(name string, compose Compose, base I
 		OriginBOMSHA256: base.Model.OriginBOMSHA256,
 		OriginArtifacts: append([]OriginArtifact(nil), base.Model.OriginArtifacts...),
 	}
-	destination := filepath.Join(builder.Root, name)
-	if err := initializeModel(builder.Root, destination, plan, record); err != nil {
-		return Inspection{}, err
-	}
-	for _, artifact := range base.Origin.Artifacts {
-		source := filepath.Join(base.Path, filepath.FromSlash(artifact.Path))
-		target := filepath.Join(destination, filepath.FromSlash(artifact.Path))
-		if err := copyArtifactFile(source, target); err != nil {
-			return Inspection{}, err
+	copyOrigin := func(directory string) error {
+		for _, artifact := range base.Origin.Artifacts {
+			source := filepath.Join(base.Path, filepath.FromSlash(artifact.Path))
+			if err := copyArtifactFile(source, filepath.Join(directory, filepath.FromSlash(artifact.Path))); err != nil {
+				return err
+			}
 		}
+		return writeJSONAtomic(filepath.Join(directory, "ORIGIN-BOM.json"), base.Origin)
 	}
-	if err := writeJSONAtomic(filepath.Join(destination, "ORIGIN-BOM.json"), base.Origin); err != nil {
+	if err := initializeModel(builder.Root, filepath.Join(builder.Root, name), plan, record, copyOrigin); err != nil {
 		return Inspection{}, err
 	}
 	return Inspect(builder.Root, name)
@@ -2148,7 +2144,9 @@ func copyArtifactFile(source, destination string) error {
 	return errors.Join(copyErr, closeErr)
 }
 
-func initializeModel(root, destination string, plan Plan, record ModelRecord) error {
+// initializeModel writes a new model's records, and whatever prepare puts beside them, under a temporary name, then
+// renames it into place: a model appears whole, its base's weights in it, or not at all.
+func initializeModel(root, destination string, plan Plan, record ModelRecord, prepare func(directory string) error) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
@@ -2170,6 +2168,11 @@ func initializeModel(root, destination string, plan Plan, record ModelRecord) er
 	}
 	if err := writeJSONAtomic(filepath.Join(temporary, "MODEL-BOM.json"), modelBOM(record)); err != nil {
 		return err
+	}
+	if prepare != nil {
+		if err := prepare(temporary); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(temporary, destination); err != nil {
 		return fmt.Errorf("create model %s: %w", record.Name, err)

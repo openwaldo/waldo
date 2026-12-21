@@ -1,0 +1,30 @@
+// Copyright (c) 2026 OpenWALDO Project contributors
+// SPDX-License-Identifier: Apache-2.0
+
+package model
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// A model starting from its base's weights appears only once they're in it: a copy that fails, as a crash would leave
+// it, leaves no model nothing can inspect and no name a retry finds taken.
+func TestAModelFromABaseAppearsOnlyWithItsWeights(t *testing.T) {
+	root := t.TempDir()
+	base := Inspection{
+		Path:   filepath.Join(t.TempDir(), "base"), // its weights are missing
+		Model:  ModelRecord{OriginBOMSHA256: "origin", OriginArtifacts: []OriginArtifact{{Path: "origin/artifacts/model.safetensors"}}},
+		Origin: &OriginBOM{Artifacts: []OriginArtifact{{Path: "origin/artifacts/model.safetensors"}}},
+	}
+	compose := Compose{Kind: "waldo-model-compose", Schema: 1, Architecture: testArchitecture(), Base: &ComposeBase{Model: "base"}}
+
+	if _, err := (Builder{Root: root}).initializeFromOrigin("child", compose, base); err == nil {
+		t.Fatal("a model was made without its base's weights")
+	}
+
+	if _, err := os.Stat(filepath.Join(root, "child")); !os.IsNotExist(err) {
+		t.Fatalf("the failed copy left a model directory: %v", err)
+	}
+}
