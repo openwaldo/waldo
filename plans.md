@@ -24,3 +24,28 @@ in a last commit before the push.
       fork, and change #49's title and body.
 - Open: `docs/JOIN-DILOCO-PLAN.md` (join-diloco's) goes upstream as it is, becomes an ADR (after
   upstream's 0091), or stays out of the PR.
+
+### Review on #49 (kyleishie, 2026-12-08, at 1449434)
+Eight inline comments and a title nit, on the three commits then in the PR (a44a68c bias_correction,
+581bf41 config checks, 1449434 replay under the identity); all still apply to join-utils as it is.
+gmk's review (2026-11-21, at 858e067) is answered by 581bf41; his runtime-identity point went in with
+#48. Answer each comment on GitHub once its fix is pushed.
+- [ ] Workers take the Go rule for a live `gpu.throttle`: 0 or 0.01-1, not bool, not NaN/Infinity
+      (`live_gpu_throttle` in internal/training/workers/mlx.py and internal/inference/workers/mlx.py);
+      0.001 now makes `idle_after` sleep ~999x the step time.
+- [ ] A bad `gpu.throttle` or `training.checkpoint_minutes` in config.json stops every command,
+      `waldo config set`/`unset` included, since `config.Load` refuses it: let set/unset of those
+      keys fix it, or have the error name the file and the key to edit.
+- [ ] `bias_correction: false` with PyTorch fails before anything launches: in Go beside the backend
+      checks (internal/training/mlx.go), or at least at the top of `Trainer.__init__`, not after
+      `fully_shard` and `torch.compile`.
+- [ ] MLX gets `bias_correction=` only when it's true, so an MLX older than the keyword still trains.
+- [ ] `checkpoint_minutes` gets a lower bound (0.0001 means a checkpoint every step), or the docs say so.
+- [ ] One spelling in errors: Go says `training.checkpoint_minutes`, the CLI `training.checkpoint-minutes`.
+- [ ] docs/MODEL-COMPOSE.md: `bias_correction`'s row names its default (unset, the backend's).
+- [ ] Optional here, a follow-up is fine: join's `rebase` treats any failed `pull --rebase` as a lost
+      slot, and `standDown` (`reset --hard @{u}`) drops the unpushed record; confirm a real conflict
+      (unmerged paths, or `displaced`) first. Maybe also behind waldo-join's false "did not accept
+      this merge".
+- [ ] Title and body cover every commit (the title still names what went in with #48): part of the
+      PR description step.
