@@ -360,7 +360,11 @@ func decodeFloat(raw []byte, index int, width uint64) float32 {
 
 func encodeFloat(raw []byte, index int, width uint64, value float32) {
 	if width == 4 {
-		binary.LittleEndian.PutUint32(raw[index*4:], math.Float32bits(value))
+		bits := math.Float32bits(value)
+		if value != value {
+			bits = 0x7fc00000 // one NaN, whatever bits the sources or the CPU gave it, as bfloat16 writes one
+		}
+		binary.LittleEndian.PutUint32(raw[index*4:], bits)
 		return
 	}
 	binary.LittleEndian.PutUint16(raw[index*2:], bfloat16(value))

@@ -265,3 +265,20 @@ func TestMergeOuterKeepsAValueTheMeanCarries(t *testing.T) {
 		})
 	}
 }
+
+// A NaN the merge writes is one NaN, 0x7fc00000, whatever bits the sources or the CPU's arithmetic gave it: closers
+// on amd64 and arm64 write the same bytes.
+func TestMergeWritesOneNaN(t *testing.T) {
+	odd := math.Float32frombits(0xffc00001) // a NaN with its sign set and a payload
+	sources := []string{writeFixture(t, f32(odd, 1)), writeFixture(t, f32(odd, 2))}
+	destination := filepath.Join(t.TempDir(), "merged.safetensors")
+	if _, err := Merge(sources, nil, destination); err != nil {
+		t.Fatal(err)
+	}
+	merged, _ := outer(t, sources, writeFixture(t, f32(0, 1.5)), "", 0.5, 0.5)
+	for _, path := range []string{destination, merged} {
+		if got := math.Float32bits(readFixture(t, path, "a.weight")[0]); got != 0x7fc00000 {
+			t.Errorf("%s: NaN written as %#x", filepath.Base(path), got)
+		}
+	}
+}

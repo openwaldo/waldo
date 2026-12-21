@@ -304,7 +304,9 @@ origin under the model root's `.merges` directory, named by the hash of its
 `MERGE.json`, so the same merge is built once. `MERGE.json` (`waldo-model-merge`,
 schema 1) records the method (`mean-f32-v1`, or `weighted-mean-f32-v1` with
 weights: float32 accumulation from +0 in parent order, rounded to nearest
-even, with subnormal results as IEEE float32 computes them; weights must be
+even, with subnormal results as IEEE float32 computes them and any NaN written
+as the one NaN `0x7fc00000` (bfloat16 `0x7fc0`), so every machine writes the
+same bytes; weights must be
 normal, finite float32 values, and a merge fails if the average overflows
 float32) and each parent by the run or origin BOM that made its weights, its
 weights hash, and `share` (its compose `weight`), sorted by weights hash. It
