@@ -130,6 +130,8 @@ func TestLoadRunRefusesWhatJoinCannotRun(t *testing.T) {
 		"no fine-tuning":  strings.SplitN(runCompose, "  - name: sft", 2)[0] + runJoin,
 		"invalid compose": strings.Replace(runCompose, "schema: 1", "schema: 9", 1) + runJoin,
 		"long names":      runCompose + strings.Replace(runJoin, "name: run", "name: python-code-assistant", 1),
+		"round in name":   runCompose + strings.Replace(runJoin, "name: run", "name: a-r0000-b", 1), // its models would read as run a's
+		"round at end":    runCompose + strings.Replace(runJoin, "name: run", "name: a-r0000", 1),
 	} {
 		if _, err := LoadRun(writeRun(t, text)); err == nil {
 			t.Fatalf("%s: run accepted", name)

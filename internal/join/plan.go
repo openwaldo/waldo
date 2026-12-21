@@ -227,6 +227,9 @@ func (plan *Plan) check() error {
 			return fmt.Errorf("%q must use lowercase letters, digits, '.', '_', and '-'", name)
 		}
 	}
+	if !validRunName(plan.Name) {
+		return fmt.Errorf("join name %q must not hold -r and four digits, which another run's models would read as their round", plan.Name)
+	}
 	// Derived names add round, unit, identity, and hash suffixes, so they must fit too.
 	derived := []string{"merge-" + strings.Repeat("0", 12)}
 	for _, unit := range append([]string{"all"}, plan.Units...) {
