@@ -802,3 +802,20 @@ func TestLateSubmissionKeepsTheJudgedReplicaSet(t *testing.T) {
 		t.Fatalf("the full round judged %s's replica; after alice's late submission closers judge %s's", before[0].Identity, after[0].Identity)
 	}
 }
+
+// A unit's export is trained weights, which carry neither a merge's link to its round nor an outer step's momentum. A
+// submission pinning either is refused: in a round of one unit, the merge would be its files as they are, and the next
+// round's outer step would carry a momentum no step left.
+func TestASubmissionPinningAMergesFilesIsRefused(t *testing.T) {
+	plan := Plan{Name: "run", Units: []string{"all"}}
+	if !validSubmission(submissionFixture("all", "alice"), plan, 0, "bootstrap") {
+		t.Fatal("the fixture is refused")
+	}
+	for _, file := range []string{model.MomentumFile, model.RoundFile} {
+		submission := submissionFixture("all", "mallory")
+		submission.Files[file] = strings.Repeat("c", 64)
+		if validSubmission(submission, plan, 0, "bootstrap") {
+			t.Errorf("a submission pinning %s is accepted", file)
+		}
+	}
+}

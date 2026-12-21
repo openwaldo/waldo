@@ -287,7 +287,7 @@ func validFiles(files map[string]string, modelSHA256 string) bool {
 func validSubmission(record Submission, plan Plan, number int, stage string) bool {
 	return record.Kind == SubmissionKind && record.Schema == RecordSchema && record.Run == plan.Name && record.Stage == stage &&
 		slices.Contains(plan.RoundUnits(stage), record.Unit) && record.Model == roundModel(plan.Name, number, record.Unit+"-"+record.Identity) &&
-		validFiles(record.Files, record.ModelSHA256)
+		validFiles(record.Files, record.ModelSHA256) && record.Files[model.MomentumFile] == "" && record.Files[model.RoundFile] == "" // a merge's, not trained weights'
 }
 
 func gated(record MergeRecord, gate *Gate) bool {

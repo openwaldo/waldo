@@ -110,7 +110,8 @@ base's package holds. With `across_segments: true` in `merge`, a segment's round
 carries its base's momentum too, when the base holds one (the last segment's final
 merge, by the outer step), so momentum built over one segment goes on into the next.
 A round of one accepted unit takes it whole, so the next
-round's momentum starts at 0 again. The merge record's `method` is
+round's momentum starts at 0 again: a submission that pins `momentum.safetensors`
+or `JOIN-ROUND.json`, a merge's files and never a trained unit's, is refused. The merge record's `method` is
 `diloco-nesterov-f32-v1`.
 
 The round is decided by the first merge a majority of closing slots sign: the
