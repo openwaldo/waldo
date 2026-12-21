@@ -179,9 +179,26 @@ func checkMergeHistory(root string, parents []mergeParent, outer *outerStep, war
 		if parent.entry.WeightsSHA256 == previous || !above[previous] {
 			return fmt.Errorf("base.merge parent %q didn't train from base.outer.previous %q", parent.inspection.Model.Name, outer.name)
 		}
+		// Down from previous through the parent's history: a merge it reaches is one since.
+		children := map[string][]string{}
 		for weights := range above {
-			if weights != previous && walk.merged[weights] && walk.ancestors(weights)[previous] {
-				return fmt.Errorf("base.merge parent %q trained from a merge since base.outer.previous %q, so its update isn't one round's", parent.inspection.Model.Name, outer.name)
+			for _, from := range walk.parents[weights] {
+				children[from] = append(children[from], weights)
+			}
+		}
+		since, queue := map[string]bool{previous: true}, []string{previous}
+		for len(queue) > 0 {
+			current := queue[0]
+			queue = queue[1:]
+			for _, child := range children[current] {
+				if since[child] {
+					continue
+				}
+				if walk.merged[child] {
+					return fmt.Errorf("base.merge parent %q trained from a merge since base.outer.previous %q, so its update isn't one round's", parent.inspection.Model.Name, outer.name)
+				}
+				since[child] = true
+				queue = append(queue, child)
 			}
 		}
 	}

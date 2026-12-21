@@ -58,5 +58,5 @@ merge = previous - learning_rate * (momentum * m + delta)
 - A merge stepped this way carries its float32 momentum, twice the size of
   bfloat16 weights, in every package.
 - A waldo from before this reads a schema-2 merge as its plain mean and drops
-  `momentum.safetensors` on pull, so a round with the outer step needs every
-  closer on a waldo that knows it.
+  `momentum.safetensors` on pull. It refuses a run file with `merge:`, so
+  every identity in a run with the outer step is on a waldo that knows it.

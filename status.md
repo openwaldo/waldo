@@ -113,7 +113,8 @@ take in a follow-up.
   `bias_correction` and the new capability are omitempty, and a plain merge's `MERGE.json` is
   unchanged at schema 1.
 - A waldo from before this reads an outer step's schema-2 `MERGE.json` as its plain mean, and drops
-  `momentum.safetensors` on pull, so a round with the outer step needs every closer on this one.
+  `momentum.safetensors` on pull; it refuses a run file with `merge:`, so every identity in a run
+  with the outer step is on this one.
 - A waldo from before this can't re-hash a run BOM that records `bias_correction`, and refuses it.
   The MLX worker's revision is r18.
 - A run file whose tokenizer `artifact_path` is absolute, which a bootstrap read before, is now

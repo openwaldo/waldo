@@ -241,7 +241,8 @@ that disagrees with the package's `LINEAGE.json`. Join's merges add
 `momentum.safetensors` (role `outer-momentum`), the float32 momentum the next
 round's step carries; pulls keep all four, the momentum only if it fits the
 weights. A waldo from before the outer step drops `momentum.safetensors` on
-pull, so a round carrying momentum needs every closer on a newer one.
+pull; it refuses a run file whose `merge:` asks for the step, so no identity of
+such a run uses one.
 
 ### `EU-BOM.json`
 

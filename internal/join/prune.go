@@ -190,9 +190,9 @@ func (joiner *Joiner) prune(state State) {
 			for _, publisher := range list(store) {
 				directories = append(directories, filepath.Join(store, publisher.Name()))
 			}
-			if last := lastMerge(run, directories); last >= 0 {
-				final := fmt.Sprintf("waldo-%s-r%04d-merge", run, last)
-				keep, holds = func(name string) bool { return live(name) || strings.HasPrefix(name, final) }, true
+			if latest := lastMerge(run, directories); latest >= 0 {
+				line := fmt.Sprintf("waldo-%s-r%04d-merge", run, latest)
+				keep, holds = func(name string) bool { return live(name) || strings.HasPrefix(name, line) }, true
 			}
 		}
 		sweepEnded := func(directory string) {
