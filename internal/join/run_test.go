@@ -710,3 +710,14 @@ func TestProbesOfAnInheritedArchitectureLoad(t *testing.T) {
 		t.Fatalf("probe compose: %v\n%s", err, text)
 	}
 }
+
+// A gate's mean sums the units' losses in unit order, as every closer does, so a mean at the limit passes or fails the
+// same way each time: 0.1 + 0.2 + 0.3 in that order is a hair above 0.6.
+func TestAGatesMeanIsTheSameEveryTime(t *testing.T) {
+	limit := 0.2
+	for range 200 {
+		if _, passed := (LossLimit{Mean: &limit}).passed(map[string]float64{"a": 0.1, "b": 0.2, "c": 0.3}); passed {
+			t.Fatal("the gate passed a mean that unit order puts above its limit")
+		}
+	}
+}

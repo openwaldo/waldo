@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -76,8 +77,8 @@ func (limit *LossLimit) UnmarshalYAML(node *yaml.Node) error {
 // passed measures a merge's held-out losses by unit against the limit, and gives their mean too.
 func (limit LossLimit) passed(losses map[string]float64) (float64, bool) {
 	total := 0.0
-	for _, loss := range losses {
-		total += loss
+	for _, unit := range slices.Sorted(maps.Keys(losses)) { // in unit order, so every closer's sum is the same
+		total += losses[unit]
 	}
 	mean := total / float64(len(losses))
 	if limit.Mean != nil {
