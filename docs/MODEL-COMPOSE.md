@@ -352,7 +352,9 @@ merge = previous - learning_rate * (momentum * m + delta)
 in float64, each multiply rounded by an explicit conversion, so every machine
 writes the same bytes; the merge is then rounded to the parameter dtype and `m`
 to float32. `momentum` is at least 0 and below 1, `learning_rate` above 0 and
-at most 2; at 0 and 1 the weights are the plain mean's. Every parent must have
+at most 2; at 0 and 1 the weights are the plain mean's. Where a parent or
+`previous` holds NaN or Inf, there's no step: the weight is the plain mean's
+and its `m` 0. Every parent must have
 trained from `previous`: its current weights must be in each parent's history,
 or the compose is refused before anything is merged. `m` starts at 0, or, with
 `carry_momentum`, at the momentum `previous`'s own outer step left, which it

@@ -231,3 +231,37 @@ func TestMergeOuterRefusesAMomentumThatOverflows(t *testing.T) {
 		t.Errorf("merged: %v", err)
 	}
 }
+
+// Where the mean carries a value no step can be taken from, as every source holding a -Inf mask constant, or one
+// holding an Inf the plain mean keeps, the outer step writes the mean's value with momentum 0, as the plain mean would,
+// and the next round's step takes up from there.
+func TestMergeOuterKeepsAValueTheMeanCarries(t *testing.T) {
+	inf := float32(math.Inf(-1))
+	for name, test := range map[string]struct {
+		sources  [][]float32
+		previous []float32
+		want     float32
+	}{
+		"every source's -Inf": {[][]float32{{inf, 1}, {inf, 2}}, []float32{inf, 1.5}, inf},
+		"one source's +Inf":   {[][]float32{{-inf, 1}, {0, 2}}, []float32{0, 1.5}, -inf},
+		"the base's -Inf":     {[][]float32{{0, 1}, {0, 2}}, []float32{inf, 1.5}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sources []string
+			for _, values := range test.sources {
+				sources = append(sources, writeFixture(t, f32(values...)))
+			}
+			merged, momentum := outer(t, sources, writeFixture(t, f32(test.previous...)), "", 0.5, 0.5)
+			if got := readFixture(t, merged, "a.weight")[0]; got != test.want {
+				t.Fatalf("merged %v, want the mean's %v", got, test.want)
+			}
+			if got := readFixture(t, momentum, "a.weight")[0]; got != 0 {
+				t.Fatalf("momentum %v, want 0", got)
+			}
+			next := Outer{Previous: merged, Momentum: momentum, MomentumDestination: filepath.Join(t.TempDir(), "next.safetensors"), Mu: 0.5, LearningRate: 0.5}
+			if _, err := MergeOuter(sources, nil, filepath.Join(t.TempDir(), "next-merge.safetensors"), next); err != nil {
+				t.Fatalf("the next round: %v", err)
+			}
+		})
+	}
+}

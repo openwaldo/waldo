@@ -63,7 +63,7 @@ func ValidOuterStep(mu, learningRate float64) bool {
 // in float64, each multiply rounded by an explicit conversion so no compiler fuses it into an add, and every machine
 // writes the same bytes. The merge is rounded to the parameter dtype as Merge's is, and m to float32. With mu 0 and
 // lr 1 it is previous - (previous - mean), which float64 holds exactly for float32 values within 2^29 of each other:
-// Merge's bytes.
+// Merge's bytes. Where a source or previous holds NaN or Inf, there is no step: the merge is Merge's value, and m 0.
 func MergeOuter(sources []string, weights []float64, destination string, outer Outer) (map[string]Descriptor, error) {
 	if !ValidOuterStep(outer.Mu, outer.LearningRate) {
 		return nil, fmt.Errorf("an outer step needs a momentum from 0 to below 1 and a learning rate above 0 to 2; got %g and %g", outer.Mu, outer.LearningRate)
@@ -221,14 +221,17 @@ func merge(sources []string, weights []float64, destination string, outer *Outer
 				if !finite(float32(before)) {
 					return nil, fmt.Errorf("the outer step's momentum holds NaN or Inf in tensor %s", name)
 				}
-				delta := previous - float64(mean)
-				after := float64(outer.Mu*before) + delta
-				next := previous - float64(outer.LearningRate*(float64(outer.Mu*after)+delta))
-				if (!finite(float32(next)) || !finite(float32(after))) && finite(mean) && finite(float32(previous)) {
-					return nil, fmt.Errorf("the outer step overflows float32 in tensor %s", name)
+				// No step from a value that isn't a number: the mean's, as Merge writes it, and momentum 0.
+				if !carried[element] && finite(float32(previous)) {
+					delta := previous - float64(mean)
+					after := float64(outer.Mu*before) + delta
+					next := previous - float64(outer.LearningRate*(float64(outer.Mu*after)+delta))
+					if !finite(float32(next)) || !finite(float32(after)) {
+						return nil, fmt.Errorf("the outer step overflows float32 in tensor %s", name)
+					}
+					mean = float32(next)
+					encodeFloat(carried32, element, 4, float32(after))
 				}
-				mean = float32(next)
-				encodeFloat(carried32, element, 4, float32(after))
 			}
 			encodeFloat(raw, element, width, mean)
 		}
