@@ -840,7 +840,7 @@ func validateShardIndex(directory string, selected []string) error {
 	}
 	available := map[string]bool{}
 	for _, name := range selected {
-		if strings.HasSuffix(name, ".safetensors") {
+		if strings.HasSuffix(name, ".safetensors") && name != MomentumFile {
 			available[name] = true
 		}
 	}
