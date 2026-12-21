@@ -19,25 +19,25 @@ Done: rebased onto upstream main c07ed8a as a straight line (2026-12-21; the tre
   (dc85a03); verified hashes cached per process (5d97ff0); a model from a base renamed into place
   only with its weights (47f9d23). ADR 0092 records the outer step; docs/JOIN-DILOCO-PLAN.md is out.
   `./testing/all.sh` passes at b308aeb (Linux arm64). The PR description is below.
-Next: the user's call on the old patches (below); /vet-changes on the "More for #49" commits
+Next: /vet-changes on the "More for #49" commits
   (dc85a03, 5d97ff0, 47f9d23, and 7800968); then the squash with the user's sign-off, the last
   commit that removes these two files, and re-review from gmk and kyleishie.
 Needs me:
-- Skipping the final step's checkpoint is bigger than it looks, so it goes to join-etc: Go's
-  observation check requires the selected step to match a persisted checkpoint
-  (internal/model/observation.go:101) and counts only checkpointed evaluations as eligible, so the
-  worker can't drop the last one without loosening that provenance check. Move it to join-etc's plan?
-- The Mac's old join patches. None applies (all were written against waldo-join-local, before #48),
-  and none is in already:
-  - join-small-simplifications: restores `telemetry()`, `complete()` and `State.PlanSHA256`, which
-    nothing calls now. Not worth taking.
-  - join-summarize: prints `waldo model summary` of the final model when a run completes (about 20
-    lines; fetches and imports the final merge). Small and harmless; worth taking if you'd like it.
-  - join-filter-units: units as record filters (`rust: {metadata: {...}}`), about 180 lines, a run
-    file format change; "only code-m1 used them". Fits join-etc's "pin each unit" step if wanted.
-  - join-round-minutes: a round deadline that closes late rounds with the units present, about 180
-    lines; it changes what merges, so it needs a run: join-etc, if wanted.
+- /vet-changes on the "More for #49" commits, then the squash and sign-off.
 Found:
+- For join-etc (the user's word, 2026-12-21): skipping the final step's checkpoint is bigger than it
+  looks. Go's observation check requires the selected step to match a persisted checkpoint
+  (internal/model/observation.go:101) and counts only checkpointed evaluations as eligible, so the
+  MLX worker can't drop the last one without that check taking the run's final weights instead.
+  Propose: the worker selects the final step from the weights in memory, and the check accepts the
+  final step as the run's artifact.
+- For join-etc (the user's word, 2026-12-21): the Mac's old join patches
+  (`git show md/waldito:patches/<name>.patch`). None applies (written against waldo-join-local,
+  before #48), and none is in. join-small-simplifications restores helpers nothing calls now: drop.
+  join-summarize prints `waldo model summary` of a completed run's final model (about 20 lines).
+  join-filter-units makes units record filters (about 180 lines, a run-file format change; fits
+  "pin each unit"). join-round-minutes closes late rounds with the units present (about 180 lines;
+  changes what merges, so it needs a run).
 - `internal/modelquant`'s `TestProbeVersionExcusesOnlyTheUsageRefusal` crashes a shell with SIGSEGV on
   purpose, and where core dumps are on (this container: `ulimit -c` unlimited, `core_pattern` core)
   each `./testing/all.sh` leaves a 400 KB `internal/modelquant/core`. Fix, on main: `ulimit -c 0`

@@ -62,8 +62,7 @@ these commits. Join's three behaviour changes went to join-etc, since each needs
 tests; whatever here turns out bigger than it looks goes there too: say so in the status section.
 - [x] `max_grad_norm` in the MLX worker, recorded in the run BOM (python-byte-v1 diverged at 6e-4).
 - [ ] Skip the checkpoint at a run's final step (mlx.py's `save_checkpoint`; ~91 MB to ~36 MB of
-      writes a run). Bigger than it looks (Go's observation check needs a persisted checkpoint at
-      the selected step): for join-etc, says the status section, at the user's word.
+      writes a run). Moved to join-etc (the user's word, 2026-12-21): Found in the status section.
 - [x] Cache verified weight hashes in the ancestor search (internal/model/lineage.go: `lineageIndex`
       re-hashes every model).
 - [x] A crash between `initializeModel`'s rename and copying base weights (internal/model/build.go)
@@ -71,4 +70,4 @@ tests; whatever here turns out bigger than it looks goes there too: say so in th
 - [ ] The Mac's old join patches (`git show md/waldito:patches/<name>`: join-filter-units,
       join-round-minutes, join-small-simplifications, join-summarize): say in the status section
       which are in already, out of date, or worth taking, and take only those the user agrees to.
-      Reported in the status section (2026-12-21); waiting on the user's picks.
+      Moved to join-etc (the user's word, 2026-12-21): Found in the status section.
