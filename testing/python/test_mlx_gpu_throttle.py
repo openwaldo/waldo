@@ -211,6 +211,17 @@ class LiveGPUThrottleTest(unittest.TestCase):
             namespace, _ = self.load(ceiling, configured)
             self.assertEqual(namespace["live_gpu_throttle"](), want, (ceiling, configured))
 
+    def test_both_workers_refuse_what_go_refuses(self):
+        # Go's config.ValidThrottle: 0, or 0.01 to 1. A JSON true isn't 1, and 0.001 would idle ~999x each step.
+        for path, wanted in ((MLX_WORKER_PATH, ("config_path", "live_config", "live_setting", "live_gpu_throttle")),
+                             (MLX_CHAT_WORKER_PATH, ("config_path", "live_config", "live_gpu_throttle"))):
+            for configured in (True, False, 0.001, 0.0099, -0.5, math.nan, math.inf):
+                namespace, _ = self.load(0.25, configured, path, wanted)
+                self.assertEqual(namespace["live_gpu_throttle"](), 0.25, (path, configured))
+            for configured, want in ((0, 0), (0.01, 0.01), (1, 0.25)):
+                namespace, _ = self.load(0.25, configured, path, wanted)
+                self.assertEqual(namespace["live_gpu_throttle"](), want, (path, configured))
+
     def test_join_reads_the_config_waldo_config_set_changes(self):
         namespace, _ = self.load(0.25, 0.2)  # WALDO_CONFIG is join's own copy
         directory = tempfile.mkdtemp()

@@ -121,7 +121,8 @@ def checkpoint_due(step, every, saved_at, now, minutes):
 # WALDO_GPU_THROTTLE is the ceiling; `waldo config set gpu.throttle` moves the live budget under it.
 def live_gpu_throttle():
     configured = live_setting("gpu", "throttle")
-    if isinstance(configured, (int, float)) and 0 <= configured <= 1:
+    # Go's config.ValidThrottle: 0 pauses, else a share from 0.01 to 1; a JSON true or false is neither.
+    if isinstance(configured, (int, float)) and not isinstance(configured, bool) and (configured == 0 or 0.01 <= configured <= 1):
         return min(configured, GPU_THROTTLE)
     return GPU_THROTTLE
 
