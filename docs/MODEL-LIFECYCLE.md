@@ -564,7 +564,9 @@ attempt without one remains terminal and is restarted as a new run.
   training does not change model identity.
 - `RUN-BOM.json` embeds the hash-pinned corpus OpenWALDO BOM and pins
   architecture, backend, objective, parameters, and execution environment
-  before launch. It also pins `PREFLIGHT.json`, which records the exact
+  before launch. It is schema 1, or schema 2 when its optimizer records
+  `bias_correction` or `max_grad_norm`, which a waldo from before them can't
+  re-hash. It also pins `PREFLIGHT.json`, which records the exact
   held-out row selection, any partial-record byte split, any available exact
   row-selection accounting, and any epoch-derived optimizer-step count. An exact
   retry reuses that verified result instead of repeating its indexed reads (or

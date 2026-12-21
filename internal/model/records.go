@@ -28,7 +28,18 @@ const (
 	RunSchema      = 1
 	ModelBOMSchema = 1
 	RunBOMSchema   = 1
+	// RunBOMOptimizerSchema is a run BOM recording an optimizer setting an earlier waldo can't re-hash:
+	// bias_correction or max_grad_norm.
+	RunBOMOptimizerSchema = 2
 )
+
+// runBOMSchema is 1 for a run BOM an earlier waldo reads byte for byte, and 2 for one recording a newer setting.
+func runBOMSchema(parameters training.ResolvedParameters) int {
+	if parameters.Optimizer.BiasCorrection != nil || parameters.Optimizer.MaxGradNorm != nil {
+		return RunBOMOptimizerSchema
+	}
+	return RunBOMSchema
+}
 
 type Plan struct {
 	Kind               string               `json:"kind"`
@@ -377,6 +388,9 @@ func Inspect(root, nameOrPath string) (Inspection, error) {
 		var runBOM RunBOM
 		if err := readJSON(filepath.Join(runDirectory, "RUN-BOM.json"), &runBOM); err != nil {
 			return Inspection{}, err
+		}
+		if runBOM.Schema != RunBOMSchema && runBOM.Schema != RunBOMOptimizerSchema {
+			return Inspection{}, fmt.Errorf("run %s BOM is schema %d, which this waldo can't read", pin.ID, runBOM.Schema)
 		}
 		runBOMHash, err := hashJSON(runBOM)
 		if err != nil {

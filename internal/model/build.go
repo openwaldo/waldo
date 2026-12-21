@@ -404,7 +404,7 @@ func (builder Builder) Train(ctx context.Context, name string, prepared Prepared
 	}
 	preflightArtifact := training.Artifact{Path: "PREFLIGHT.json", SHA256: preflightHash, Bytes: preflightBytes}
 	runBOM := RunBOM{
-		Kind: "openwaldo-bom", Schema: RunBOMSchema, Subject: "training-run",
+		Kind: "openwaldo-bom", Schema: runBOMSchema(resolvedParameters), Subject: "training-run",
 		ID: runID, ModelID: inspection.Model.ID, Stage: stage.Name, StageType: stage.Type,
 		Ordinal: ordinal, Objective: stage.Objective, Execution: selection.Execution,
 		ArchitectureSHA256: inspection.Model.ArchitectureSHA256,

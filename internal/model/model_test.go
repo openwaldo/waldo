@@ -2073,3 +2073,62 @@ func testSelection(backend training.Backend) training.Selection {
 	descriptor := backend.Descriptor()
 	return training.Selection{Backend: backend, Execution: training.Execution{Backend: descriptor.Identity, Framework: descriptor.Framework, Runtime: "test", Host: training.Host{OS: "test-os", Architecture: "test-arch"}, Nodes: 1, WorldSize: 1}}
 }
+
+// A run BOM recording an optimizer setting an earlier waldo doesn't know, bias_correction or max_grad_norm, is schema
+// 2; one without is schema 1, byte for byte as before. A schema this waldo doesn't know is refused.
+func TestARunBOMWithANewOptimizerSettingIsSchema2(t *testing.T) {
+	on := true
+	for name, test := range map[string]struct {
+		correction *bool
+		schema     int
+	}{"plain": {nil, 1}, "bias_correction": {&on, 2}} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			builder := Builder{Root: root, NewID: func() (string, error) { return "run0001", nil }, Resolver: training.FakeResolver()}
+			if _, err := builder.Initialize("smoke", testArchitecture()); err != nil {
+				t.Fatal(err)
+			}
+			stage := testStage("pretrain")
+			stage.Parameters.BiasCorrection = test.correction
+			trained, err := builder.Train(context.Background(), "smoke", preparedFixture(t, stage))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if trained.RunBOMs[0].Schema != test.schema {
+				t.Fatalf("run BOM schema %d, want %d", trained.RunBOMs[0].Schema, test.schema)
+			}
+		})
+	}
+	root := t.TempDir()
+	builder := Builder{Root: root, NewID: func() (string, error) { return "run0001", nil }, Resolver: training.FakeResolver()}
+	if _, err := builder.Initialize("smoke", testArchitecture()); err != nil {
+		t.Fatal(err)
+	}
+	trained, err := builder.Train(context.Background(), "smoke", preparedFixture(t, testStage("pretrain")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runDirectory := filepath.Join(trained.Path, "runs", runDirectoryName(trained.Model.Runs[0]))
+	runBOM := trained.RunBOMs[0]
+	runBOM.Schema = 3
+	hash, err := hashJSON(runBOM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, record := trained.Runs[0], trained.Model
+	run.BOMSHA256, record.Runs[0].BOMSHA256 = hash, hash
+	for file, value := range map[string]any{"RUN-BOM.json": runBOM, "RUN.json": run} {
+		if err := writeJSONAtomic(filepath.Join(runDirectory, file), value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeJSONAtomic(filepath.Join(trained.Path, "MODEL.json"), record); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSONAtomic(filepath.Join(trained.Path, "MODEL-BOM.json"), modelBOM(record)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Inspect(root, "smoke"); err == nil || !strings.Contains(err.Error(), "schema 3") {
+		t.Fatalf("a schema-3 run BOM: %v", err)
+	}
+}
