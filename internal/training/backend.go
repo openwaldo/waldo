@@ -28,6 +28,23 @@ type Capabilities struct {
 	Safetensors             bool     `json:"safetensors"`
 	ActivationCheckpointing bool     `json:"activation_checkpointing"`
 	Compile                 bool     `json:"compile"`
+	// UncorrectedAdamW is an AdamW that can skip bias correction, as MLX's does by default.
+	UncorrectedAdamW bool `json:"uncorrected_adamw,omitempty"`
+}
+
+// Supports is whether a backend can train with the resolved parameters, checked before anything launches.
+func Supports(descriptor Descriptor, parameters ResolvedParameters) error {
+	name, capabilities := descriptor.Identity.Name, descriptor.Capabilities
+	if parameters.ActivationCheckpointing && !capabilities.ActivationCheckpointing {
+		return fmt.Errorf("backend %s does not support activation_checkpointing", name)
+	}
+	if parameters.Compile && !capabilities.Compile {
+		return fmt.Errorf("backend %s does not support compile", name)
+	}
+	if correction := parameters.Optimizer.BiasCorrection; correction != nil && !*correction && !capabilities.UncorrectedAdamW {
+		return fmt.Errorf("backend %s always corrects AdamW's bias; bias_correction: false is MLX-only", name)
+	}
+	return nil
 }
 
 type Descriptor struct {

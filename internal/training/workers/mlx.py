@@ -410,13 +410,15 @@ class Trainer:
         optimizer_parameters = self.parameters["optimizer"]
         if optimizer_parameters["name"] != "adamw":
             raise ValueError("MLX backend currently supports only the adamw optimizer")
+        # MLX leaves bias correction off by default; a plan turns it on, matching the PyTorch backends. The keyword
+        # goes only when it's on, so an MLX older than it still trains every other plan.
+        correction = {"bias_correction": True} if optimizer_parameters.get("bias_correction") is True else {}
         self.optimizer = optim.AdamW(
             learning_rate=self.parameters["learning_rate"],
             betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
             eps=optimizer_parameters["epsilon"],
             weight_decay=optimizer_parameters["weight_decay"],
-            # MLX leaves it off by default; a plan turns it on, matching the PyTorch backends.
-            bias_correction=optimizer_parameters.get("bias_correction") is True,
+            **correction,
         )
         self.resume = begin.get("resume")
         if self.resume is not None:

@@ -1894,3 +1894,23 @@ func TestEvaluationSeedHoldsOutTheSameRecordsAcrossTrainingSeeds(t *testing.T) {
 		}
 	}
 }
+
+// Only MLX's AdamW can skip bias correction; the PyTorch backends refuse it before anything launches.
+func TestOnlyMLXTrainsWithoutBiasCorrection(t *testing.T) {
+	off, on := false, true
+	for _, backend := range []Backend{MLX{}, PyTorch{}, TorchTitan{}} {
+		for _, correction := range []*bool{nil, &on, &off} {
+			err := Supports(backend.Descriptor(), ResolvedParameters{Optimizer: Optimizer{BiasCorrection: correction}})
+			refused := correction == &off && backend.Descriptor().Identity.Name != "mlx"
+			if refused != (err != nil) {
+				t.Errorf("%s with bias_correction %v: %v", backend.Descriptor().Identity.Name, correction != nil && *correction, err)
+			}
+			if refused && !strings.Contains(err.Error(), "bias_correction: false") {
+				t.Errorf("%s: %v", backend.Descriptor().Identity.Name, err)
+			}
+		}
+	}
+	if err := Supports(MLX{}.Descriptor(), ResolvedParameters{Compile: true}); err == nil || !strings.Contains(err.Error(), "does not support compile") {
+		t.Errorf("compile on MLX: %v", err)
+	}
+}

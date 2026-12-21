@@ -182,8 +182,9 @@ A compose's `checkpoint_every` saves by steps. On MLX,
 `waldo config set training.checkpoint-minutes 30` also saves once 30 minutes of
 wall clock have passed since the last save, so a slow run still stops cheaply.
 The running worker rereads the setting at most every 30 seconds, counts a
-resume's minutes from its start, and saves only at the end of an optimizer step;
-a compose with `checkpoint_every: 0` gets no clock-saved checkpoints. Clock-saved
+resume's minutes from its start, and saves only at the end of an optimizer step,
+so any positive number is accepted and one shorter than a step saves after every
+step; a compose with `checkpoint_every: 0` gets no clock-saved checkpoints. Clock-saved
 checkpoints resume like any other but are not artifact-selection candidates
 unless held-out scoring lands on the same step.
 
