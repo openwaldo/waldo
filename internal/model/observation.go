@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/openwaldo/waldo/internal/training"
 )
@@ -142,20 +141,9 @@ func validateEvaluationObservation(observation training.Observation) error {
 	return nil
 }
 
-// VerifyArtifactFile hashes the file against the artifact's size and SHA-256, once a process while the file's size and
-// time stay as they were.
 func VerifyArtifactFile(path string, artifact training.Artifact) error {
 	if err := CheckArtifactFile(path, artifact); err != nil {
 		return err
-	}
-	key := verifiedFile{size: -1}
-	if absolute, err := filepath.Abs(path); err == nil {
-		if info, err := os.Stat(absolute); err == nil {
-			key = verifiedFile{path: absolute, size: info.Size(), modified: info.ModTime().UnixNano()}
-			if digest, ok := verifiedFiles.Load(key); ok && digest == artifact.SHA256 {
-				return nil
-			}
-		}
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -177,20 +165,7 @@ func VerifyArtifactFile(path string, artifact training.Artifact) error {
 	if digest != artifact.SHA256 {
 		return fmt.Errorf("artifact %s SHA-256 is %s, backend reported %s", artifact.Path, digest, artifact.SHA256)
 	}
-	if info, err := os.Stat(key.path); key.size >= 0 && err == nil && info.Size() == key.size && info.ModTime().UnixNano() == key.modified {
-		verifiedFiles.Store(key, digest) // unchanged while it was read
-	}
 	return nil
-}
-
-// verifiedFiles holds the hashes this process verified, by file and the size and time a change would move: one
-// command inspects each ancestor's weights many times over.
-var verifiedFiles sync.Map
-
-type verifiedFile struct {
-	path     string
-	size     int64
-	modified int64
 }
 
 // CheckArtifactFile validates artifact identity metadata and the inexpensive

@@ -65,6 +65,8 @@ tests; whatever here turns out bigger than it looks goes there too: say so in th
 - [ ] Skip the checkpoint at a run's final step (mlx.py's `save_checkpoint`; ~91 MB to ~36 MB of
       writes a run). Moved to join-etc (the user's word, 2026-12-21): Found in the status section.
 - [x] Cache verified weight hashes in the ancestor search (internal/model/lineage.go: `lineageIndex`
+      writes a run).
+- [ ] Cache verified weight hashes in the ancestor search (internal/model/lineage.go: `lineageIndex`
       re-hashes every model).
 - [x] A crash between `initializeModel`'s rename and copying base weights (internal/model/build.go)
       leaves a model nothing can inspect: copy them in `prepare`, before the rename.
