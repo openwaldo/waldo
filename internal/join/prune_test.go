@@ -491,3 +491,30 @@ func TestPruneKeepsTheBaseOfARunThatWentOnAndEnded(t *testing.T) {
 
 	checkPruned(t, at, gone, kept)
 }
+
+// A run named before run names were checked, code-r0002, keeps its models, whose names read like code's round 2: when
+// code has ended, and when code itself prunes its rounds before 5.
+func TestPruneKeepsTheModelsOfARunWhoseNameReadsLikeARound(t *testing.T) {
+	decided := State{}
+	for range 6 {
+		decided.Rounds = append(decided.Rounds, Round{Merge: &MergeRecord{}})
+	}
+	for name, test := range map[string]struct {
+		run   string
+		ended []string
+		state State
+	}{"beside an ended run": {"other", []string{"code"}, State{Rounds: []Round{{}}}}, "in the run's own rounds": {"code", nil, decided}} {
+		home, store := t.TempDir(), t.TempDir()
+		runs := filepath.Join(home, "clone", "runs")
+		writeRuns(t, runs, map[string]string{"code": "", "code-r0002": "", "other": ""}, test.ended, nil)
+		joiner := &Joiner{Home: home, Identity: "alice", Log: &bytes.Buffer{}, runDir: filepath.Join(runs, test.run),
+			plan: Plan{Name: test.run, Store: "file://" + store}}
+		gone := []string{"home/models/waldo-code-r0001-go-alice"}
+		kept := []string{"home/models/waldo-code-r0002-r0005-merge-0123456789ab", "home/models/waldo-code-r0002-r0006-go-alice"}
+		at := pruneFixture(t, home, store, gone, kept)
+
+		joiner.prune(test.state)
+
+		t.Run(name, func(t *testing.T) { checkPruned(t, at, gone, kept) })
+	}
+}

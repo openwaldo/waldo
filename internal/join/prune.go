@@ -232,7 +232,7 @@ type knownRun struct {
 }
 
 // runs reads the run files beside this one: each valid run name's, the merges the live runs start from, this run's own
-// aside, and the runs any run starts from, this one too.
+// aside, with the models of a run named before run names were checked, and the runs any run starts from, this one too.
 func (joiner *Joiner) runs() (map[string]knownRun, []string, map[string]bool, error) {
 	parent := filepath.Dir(joiner.runDir)
 	entries, err := os.ReadDir(parent)
@@ -280,6 +280,9 @@ func (joiner *Joiner) runs() (map[string]knownRun, []string, map[string]bool, er
 			bases = append(bases, file.Join.Base.Model)
 		}
 		name := file.Join.Name
+		if model.ValidateName(name) == nil && !validRunName(name) {
+			bases = append(bases, "waldo-"+name+"-") // named before run names were checked: its models read like another's rounds
+		}
 		if !validRunName(name) || name == joiner.plan.Name {
 			continue
 		}

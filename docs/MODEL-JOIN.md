@@ -44,7 +44,7 @@ join:
 
 | `join` key | Meaning |
 | --- | --- |
-| `name`, `units` | Run name, with no `-r` and four digits in it, which another run's models would read as their round; unit to the sources its pre-training reads. Fine-tuning units take slices of the first corpus. |
+| `name`, `units` | Run name, with no `-r` and four digits in it, which another run's models would read as their round (pruning leaves alone the models of a run named so before); unit to the sources its pre-training reads. Fine-tuning units take slices of the first corpus. |
 | `replicas`, `closers` | Identities per unit per round; identities closing each round (default 3, majority decides). |
 | `claim_minutes` | How long a claim holds its slot. Default 60. |
 | `store`, `identities` | `file:///path`; name to `{key: <ssh public key>}`. |
