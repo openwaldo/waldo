@@ -44,7 +44,7 @@ join:
 
 | `join` key | Meaning |
 | --- | --- |
-| `name`, `units` | Run name; unit to the sources its pre-training reads. Fine-tuning units take slices of the first corpus. |
+| `name`, `units` | Run name, with no `-r` and four digits in it, which another run's models would read as their round; unit to the sources its pre-training reads. Fine-tuning units take slices of the first corpus. |
 | `replicas`, `closers` | Identities per unit per round; identities closing each round (default 3, majority decides). |
 | `claim_minutes` | How long a claim holds its slot. Default 60. |
 | `store`, `identities` | `file:///path`; name to `{key: <ssh public key>}`. |
@@ -71,15 +71,19 @@ round 0 is agreed, the merge goes too, all but its copies in the store. If that
 run went on past the base (its next round is in the runs repo beside this
 one), only its rounds before the base go, until whoever ends it writes
 `ended.yaml` beside its run file. Every other run beside this one with
-`ended.yaml` goes whole on each pass, all but a merge that a live run's `base`
-names. An identity keeps a run's work under `work/<name>`, by the run's name.
+`ended.yaml` goes whole on each pass. Nothing goes that a live run's `base`
+names, whichever run made it. Runs are known by the `name` in their run files,
+whatever their directories are called, and a pass that meets a run file it
+can't read deletes nothing. An identity keeps a run's work under `work/<name>`,
+by the run's name.
 
 Every record pins a hash of the run file, its gate files and its tokenizer
 artifact, so editing the run starts it afresh. A unit already submitted trains
 again then: join removes a trained unit, checkpoints and all, once its
 submission is in, which also leaves `waldo model forecast` no runs of the
 identity's to calibrate from. A trained tokenizer's
-`artifact_path` names a file in the run directory. Each unit holds out the
+`artifact_path` names a file in the run directory, reached through no link.
+Each unit holds out the
 same records every round, so its losses compare across rounds.
 
 ## Judging and closing
