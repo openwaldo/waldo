@@ -77,9 +77,11 @@ starts from it: the latest in its line, for whoever plans the next segment.
 Nothing goes that a live run's `base` names, whichever run made it. Runs are known by the `name` in their run files,
 whatever their directories are called, and a pass that meets a run file it
 can't read deletes nothing. An identity keeps a run's work under `work/<name>`,
-by the run's name. Run names are unique only within one runs repo, so a store,
-or an identity's home, serves one runs repo: another's run of the same name
-would share its directories, and an `ended.yaml` in one would prune the other.
+by the run's name, in its home, `~/.waldo/join/<identity>`, which serves every
+runs repo it joins. Run names are unique only within one runs repo, so a store
+serves one runs repo, and the runs repos an identity joins don't share a run
+name: two runs of one name would share their directories, and an `ended.yaml`
+beside one would prune the other.
 
 Every record pins a hash of the run file, its gate files and its tokenizer
 artifact, so editing the run starts it afresh. A unit already submitted trains
