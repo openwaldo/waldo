@@ -357,9 +357,12 @@ or the compose is refused before anything is merged. `m` starts at 0, or, with
 `carry_momentum`, at the momentum `previous`'s own outer step left, which it
 must have. The merged origin holds `m` as `origin/artifacts/momentum.safetensors`
 (role `outer-momentum`, one float32 tensor per weight tensor), so a model
-composed from the merge carries it to the next round's step. `MERGE.json` adds
+composed from the merge carries it to the next round's step. `MERGE.json` is
+then schema 2, and adds
 `outer: {method, momentum, learning_rate, previous: {weights_sha256,
-momentum_sha256}}`, with no `momentum_sha256` when `m` starts at 0: a step from
+momentum_sha256}}`, with no `momentum_sha256` when `m` starts at 0. A waldo from
+before the outer step ignores both and reads such a merge as its plain mean. A
+step from
 other weights or another momentum is another merge. Once the model exists, the
 same `outer` resolves to the recorded step while `previous` still holds the
 weights and momentum it stepped from.

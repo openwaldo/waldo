@@ -282,7 +282,7 @@ func intersect(shared, reached map[string]bool) map[string]bool {
 func mergeRecord(parents []mergeParent, outer *outerStep) (MergeRecord, []byte, error) {
 	record := MergeRecord{Kind: mergeKind, Schema: 1, Method: "mean-f32-v1"}
 	if outer != nil {
-		record.Outer = &outer.record
+		record.Schema, record.Outer = 2, &outer.record // schema 2: the mean is a step's input, not the weights
 	}
 	for _, parent := range parents {
 		record.Parents = append(record.Parents, parent.entry)
@@ -380,6 +380,9 @@ func ReadMerge(inspection Inspection) (*MergeRecord, error) {
 	var record MergeRecord
 	if data := index.docs[inspection.Origin.Source.Revision]; data == nil || json.Unmarshal(data, &record) != nil {
 		return nil, fmt.Errorf("model %q MERGE.json isn't in its history", inspection.Model.Name)
+	}
+	if record.Schema != 1 && record.Schema != 2 {
+		return nil, fmt.Errorf("model %q MERGE.json is schema %d, which this waldo can't read", inspection.Model.Name, record.Schema)
 	}
 	return &record, nil
 }

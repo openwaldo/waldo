@@ -72,8 +72,12 @@ func TestOuterMergeRecordsTheStepAndKeepsItsMomentum(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := MergeOuter{Method: OuterMethodDiLoCo, Momentum: 0, LearningRate: 1, Previous: MergeOuterPrevious{WeightsSHA256: weightsOf(t, base)}}
-	if record.Method != "mean-f32-v1" || record.Outer == nil || *record.Outer != want {
+	if record.Method != "mean-f32-v1" || record.Schema != 2 || record.Outer == nil || *record.Outer != want {
 		t.Fatalf("record = %+v, outer %+v", record, record.Outer)
+	}
+	// A plain merge's record is schema 1, as before the outer step.
+	if plainRecord, err := ReadMerge(plain); err != nil || plainRecord.Schema != 1 || plainRecord.Outer != nil {
+		t.Fatalf("plain record = %+v, %v", plainRecord, err)
 	}
 	stepped, err := builder.Compose(t.Context(), "stepped", outerOf("base", 0.5, 0.5, false, "left", "right"), nil)
 	if err != nil {
