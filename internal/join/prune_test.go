@@ -520,3 +520,34 @@ func TestPruneKeepsTheModelsOfARunWhoseNameReadsLikeARound(t *testing.T) {
 		t.Run(name, func(t *testing.T) { checkPruned(t, at, gone, kept) })
 	}
 }
+
+// A run joined before work went by run name kept it under its directory's name, which nothing reads now: it goes, unless
+// a run of that name owns it.
+func TestPruneDeletesTheWorkARunKeptUnderItsDirectorysName(t *testing.T) {
+	for name, test := range map[string]struct {
+		dirs map[string]string
+		gone bool
+	}{"no run of that name": {map[string]string{"code": "2026-12-code"}, true}, "a run of that name": {map[string]string{"code": "2026-12-code", "2026-12-code": "x"}, false}} {
+		home, store := t.TempDir(), t.TempDir()
+		runs := filepath.Join(home, "clone", "runs")
+		names := map[string]string{}
+		for run := range test.dirs {
+			names[run] = ""
+		}
+		writeRuns(t, runs, names, nil, test.dirs)
+		joiner := &Joiner{Home: home, Identity: "alice", Log: &bytes.Buffer{}, runDir: filepath.Join(runs, "2026-12-code"),
+			plan: Plan{Name: "code", Store: "file://" + store}}
+		old := []string{"home/work/2026-12-code/exports/waldo-code-r0000-go-alice"}
+		var gone, kept []string
+		if test.gone {
+			gone = old
+		} else {
+			kept = old
+		}
+		at := pruneFixture(t, home, store, gone, kept)
+
+		joiner.prune(State{Rounds: []Round{{Merge: &MergeRecord{}}, {}}})
+
+		t.Run(name, func(t *testing.T) { checkPruned(t, at, gone, kept) })
+	}
+}
