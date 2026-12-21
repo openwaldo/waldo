@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/openwaldo/waldo/internal/model"
+	"github.com/openwaldo/waldo/internal/modelweights"
 	"gopkg.in/yaml.v3"
 )
 
@@ -286,7 +287,7 @@ func (plan *Plan) check() error {
 		}
 		seen[gate.After] = true
 	}
-	if merge := plan.Merge; merge != nil && (merge.Method != model.OuterMethodDiLoCo || !(merge.Momentum >= 0 && merge.Momentum < 1) || !(merge.LearningRate > 0 && merge.LearningRate <= 2)) {
+	if merge := plan.Merge; merge != nil && (merge.Method != model.OuterMethodDiLoCo || !modelweights.ValidOuterStep(merge.Momentum, merge.LearningRate)) {
 		return fmt.Errorf("merge names method %s, a momentum from 0 to below 1, and a learning rate above 0 to 2", model.OuterMethodDiLoCo)
 	}
 	if file := plan.tokenizerFile(); file != "" && !plan.holds(file) {

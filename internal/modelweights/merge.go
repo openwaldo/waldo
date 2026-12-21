@@ -49,6 +49,11 @@ func Merge(sources []string, weights []float64, destination string) (map[string]
 	return merge(sources, weights, destination, nil)
 }
 
+// ValidOuterStep is an outer step's range: a momentum from 0 to below 1, and a learning rate above 0 to 2.
+func ValidOuterStep(mu, learningRate float64) bool {
+	return mu >= 0 && mu < 1 && learningRate > 0 && learningRate <= 2
+}
+
 // MergeOuter takes Merge's float32 mean, before it's rounded to the parameter dtype, and steps from the base by it:
 //
 //	delta = previous - mean
@@ -60,11 +65,8 @@ func Merge(sources []string, weights []float64, destination string) (map[string]
 // lr 1 it is previous - (previous - mean), which float64 holds exactly for float32 values within 2^29 of each other:
 // Merge's bytes.
 func MergeOuter(sources []string, weights []float64, destination string, outer Outer) (map[string]Descriptor, error) {
-	if !(outer.Mu >= 0 && outer.Mu < 1) {
-		return nil, fmt.Errorf("an outer step's momentum must be at least 0 and below 1; got %g", outer.Mu)
-	}
-	if !(outer.LearningRate > 0 && outer.LearningRate <= 2) {
-		return nil, fmt.Errorf("an outer step's learning rate must be above 0 and at most 2; got %g", outer.LearningRate)
+	if !ValidOuterStep(outer.Mu, outer.LearningRate) {
+		return nil, fmt.Errorf("an outer step needs a momentum from 0 to below 1 and a learning rate above 0 to 2; got %g and %g", outer.Mu, outer.LearningRate)
 	}
 	if outer.Previous == "" || outer.MomentumDestination == "" {
 		return nil, fmt.Errorf("an outer step needs the previous weights and a momentum destination")

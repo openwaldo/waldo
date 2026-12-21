@@ -661,7 +661,7 @@ func validateComposeMerge(base ComposeBase) error {
 		if outer.Method != OuterMethodDiLoCo {
 			return fmt.Errorf("base.outer.method must be %s", OuterMethodDiLoCo)
 		}
-		if !(outer.Momentum >= 0 && outer.Momentum < 1) || !(outer.LearningRate > 0 && outer.LearningRate <= 2) {
+		if !modelweights.ValidOuterStep(outer.Momentum, outer.LearningRate) {
 			return fmt.Errorf("base.outer needs a momentum from 0 to below 1 and a learning rate above 0 to 2")
 		}
 		if !validName.MatchString(outer.Previous) || seen[outer.Previous] {
