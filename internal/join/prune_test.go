@@ -476,6 +476,30 @@ func TestPruneLeavesARunWithRoundsLeftInItsPlan(t *testing.T) {
 	}
 }
 
+// A gate on a stage with no rounds adds none, as Schedule skips it: a run whose last round is the base has no rounds
+// left, and its work goes.
+func TestPruneCountsNoRoundsForAGateOnAStageWithout(t *testing.T) {
+	home, store := t.TempDir(), t.TempDir()
+	runs := filepath.Join(home, "clone", "runs")
+	writeRuns(t, runs, map[string]string{"code-2": "waldo-code-1-r0001-merge-0123456789ab"}, nil, nil)
+	if err := os.MkdirAll(filepath.Join(runs, "code-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runs, "code-1", RunFile), []byte("join:\n  name: code-1\n  base:\n    model: waldo-code-0-r0003-merge\n"+
+		"  rounds: {pretrain: 2}\n  gates:\n    - {after: posttrain, heldout_loss_at_most: 1, extra_rounds: 3}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	joiner := &Joiner{Home: home, Identity: "alice", Log: &bytes.Buffer{}, runDir: filepath.Join(runs, "code-2"),
+		plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-1-r0001-merge-0123456789ab"}}}
+	gone := []string{"store/code-1/bob/waldo-code-1-r0001-go-bob", "home/work/code-1/exports/waldo-code-1-r0001-go-alice"}
+	kept := []string{"store/code-1/bob/waldo-code-1-r0001-merge-0123456789ab"}
+	at := pruneFixture(t, home, store, gone, kept)
+
+	joiner.prune(State{Rounds: []Round{{}}})
+
+	checkPruned(t, at, gone, kept)
+}
+
 // A base is a merge as close names it, with its hash. The run it came from went on a round past it, then ended: before
 // this run's round 0 is agreed, the base stays, in the models and in the store its URL names, and the rest goes.
 func TestPruneKeepsTheBaseOfARunThatWentOnAndEnded(t *testing.T) {

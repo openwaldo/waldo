@@ -289,12 +289,15 @@ func (joiner *Joiner) runs() (map[string]knownRun, []string, map[string]bool, er
 		run.directories = append(run.directories, directory)
 		run.ended = ended && (!seen || run.ended)
 		// Its rounds as Schedule lays them out: a bootstrap without a base, each stage's, and every round its gates may add.
-		rounds := file.Join.Rounds.Pretrain + file.Join.Rounds.Posttrain
+		stages := map[string]int{"pretrain": file.Join.Rounds.Pretrain, "posttrain": file.Join.Rounds.Posttrain}
+		rounds := stages["pretrain"] + stages["posttrain"]
 		if file.Join.Base == nil {
 			rounds++
 		}
 		for _, gate := range file.Join.Gates {
-			rounds += max(gate.ExtraRounds, 0)
+			if stages[gate.After] > 0 {
+				rounds += max(gate.ExtraRounds, 0)
+			}
 		}
 		run.rounds = max(run.rounds, rounds)
 		runs[name] = run
