@@ -338,7 +338,8 @@ base:
 ```
 
 With `outer`, the merge treats the parents' mean as an update from `previous`,
-not as the new weights (DiLoCo's outer step, Nesterov momentum). For each
+not as the new weights (DiLoCo's outer step, Nesterov momentum;
+[ADR 0092](adr/0092-step-a-merge-from-its-base-with-an-outer-optimizer.md)). For each
 weight, with `mean` the merge's float32 mean before it is rounded to the
 parameter dtype, and `m` the momentum:
 

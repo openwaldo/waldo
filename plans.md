@@ -25,8 +25,8 @@ in a last commit before the push.
 - [ ] A last commit removes status.md and plans.md from join-utils.
 - [ ] The Mac: /container-sync join-utils out, review, copy the body to prs/, push join-utils to the
       fork, and change #49's title and body.
-- Open: `docs/JOIN-DILOCO-PLAN.md` (join-diloco's) goes upstream as it is, becomes an ADR (after
-  upstream's 0091), or stays out of the PR.
+- Decided (2026-12-21): `docs/JOIN-DILOCO-PLAN.md` stays out of the PR; ADR 0092 records the outer
+  step (renumber with the other open PRs' ADRs if they land first).
 
 ### Review on #49 (kyleishie, 2026-12-08, at 1449434)
 Eight inline comments and a title nit, on the three commits then in the PR (a44a68c bias_correction,

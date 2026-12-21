@@ -23,12 +23,11 @@ Done: waldo's main merged in (f82190f, no conflicts); kyleishie's review, all bu
   absolute tokenizer path, the tokenizer dedupe's bytes, and older waldo with `bias_correction` are
   in the PR's Compatibility section. `./testing/all.sh` passes at 99c6203 (Linux arm64). The PR
   description is below.
-Next: the ADR (the user's call, below); then the sign-off step (the user reads the commits first),
-  and the last commit that removes these two files; then re-review from gmk and kyleishie.
+  ADR 0092 records the outer step, and docs/JOIN-DILOCO-PLAN.md is out (the user's call).
+Next: the sign-off step (the user reads the commits first), the last commit that removes these two
+  files, then re-review from gmk and kyleishie.
 Needs me:
-- An ADR for the outer step (and pruning)? COMPATIBILITY.md: "Format changes require an ADR", and
-  MERGE.json schema 2 and `momentum.safetensors` are format changes. Either way
-  docs/JOIN-DILOCO-PLAN.md (internal, with private references) leaves the PR.
+- Read the commits, then the sign-off rebase.
 Found:
 - `internal/modelquant`'s `TestProbeVersionExcusesOnlyTheUsageRefusal` crashes a shell with SIGSEGV on
   purpose, and where core dumps are on (this container: `ulimit -c` unlimited, `core_pattern` core)
@@ -132,7 +131,7 @@ and TorchTitan suites skip there. [The Mac: macOS arm64, and join's e2e on Apple
 
 docs/MODEL-JOIN.md (merge methods, gates, pruning, run names), docs/MODEL-COMPOSE.md (`base.outer`,
 `MERGE.json` schema 2, `bias_correction`), docs/MODEL-EXPORTS.md (`momentum.safetensors`),
-docs/MODEL-LIFECYCLE.md (checkpoint minutes), ADR 0088. [An ADR for the outer step: the user's call.]
+docs/MODEL-LIFECYCLE.md (checkpoint minutes), ADR 0088, and ADR 0092 (new: the outer step).
 
 #### DCO
 
