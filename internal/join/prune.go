@@ -54,7 +54,7 @@ func (joiner *Joiner) prune(state State) {
 			decided = number
 		}
 	}
-	runs, bases, err := joiner.runs()
+	runs, bases, followed, err := joiner.runs()
 	if err != nil {
 		fmt.Fprintf(joiner.Log, "prune: %v\n", err) // without every live run's base, nothing goes this pass
 		return
@@ -65,7 +65,8 @@ func (joiner *Joiner) prune(state State) {
 			previous = match[1]
 			based, _ = strconv.Atoi(match[2])
 			directories := []string{filepath.Join(filepath.Dir(joiner.runDir), previous)} // a run file's name, or its directory's
-			if run, ok := runs[previous]; ok {
+			run, known := runs[previous]
+			if known {
 				directories = run.directories
 			}
 			for _, directory := range directories {
@@ -73,6 +74,8 @@ func (joiner *Joiner) prune(state State) {
 				_, ended := os.Stat(filepath.Join(directory, EndedFile))
 				going = going || directory != joiner.runDir && next == nil && ended != nil
 			}
+			// Its next round may not have begun yet: by its plan, it goes on past the base, or a gate may add rounds.
+			going = going || known && !run.ended && (based+1 < run.rounds || run.open)
 		}
 	}
 	var ended []string
@@ -169,20 +172,31 @@ func (joiner *Joiner) prune(state State) {
 	}
 	// Each ended run's rounds; whole, but for a live run's base among them.
 	for _, run := range ended {
+		work, store := filepath.Join(joiner.Home, "work", run), filepath.Join(filepath.Dir(joiner.store()), run)
 		gone, holds := false, false
 		for _, base := range bases {
 			_, ok := roundIn(base, run)
 			holds = holds || ok
 		}
+		keep := live
+		if !followed[run] { // nothing starts from it: its last merge is its line's latest, which a next segment would
+			directories := []string{joiner.models()}
+			for _, publisher := range list(store) {
+				directories = append(directories, filepath.Join(store, publisher.Name()))
+			}
+			if last := lastMerge(run, directories); last >= 0 {
+				final := fmt.Sprintf("waldo-%s-r%04d-merge", run, last)
+				keep, holds = func(name string) bool { return live(name) || strings.HasPrefix(name, final) }, true
+			}
+		}
 		sweepEnded := func(directory string) {
 			for _, entry := range list(directory) {
-				if _, ok := roundIn(entry.Name(), run); ok && !live(entry.Name()) {
+				if _, ok := roundIn(entry.Name(), run); ok && !keep(entry.Name()) {
 					gone = remove(filepath.Join(directory, entry.Name())) || gone
 				}
 			}
 		}
 		sweepEnded(joiner.models())
-		work, store := filepath.Join(joiner.Home, "work", run), filepath.Join(filepath.Dir(joiner.store()), run)
 		if holds {
 			sweepEnded(filepath.Join(work, "exports"))
 			for _, directory := range []string{filepath.Join(work, "fetched"), store} {
@@ -208,21 +222,32 @@ func (joiner *Joiner) prune(state State) {
 }
 
 // knownRun is a run beside this one, by the name its run file gives: the directories holding it (an edit in place can
-// leave one under another name), and whether every one has ended.
+// leave one under another name), whether every one has ended, and how many rounds its plan has, or whether a gate on
+// its last stage leaves that open.
 type knownRun struct {
 	directories []string
 	ended       bool
+	rounds      int
+	open        bool
 }
 
-// runs reads the run files beside this one: each valid run name's, and the merges the live runs start from, this
-// run's own aside.
-func (joiner *Joiner) runs() (map[string]knownRun, []string, error) {
+// runs reads the run files beside this one: each valid run name's, the merges the live runs start from, this run's own
+// aside, and the runs any run starts from, this one too.
+func (joiner *Joiner) runs() (map[string]knownRun, []string, map[string]bool, error) {
 	parent := filepath.Dir(joiner.runDir)
 	entries, err := os.ReadDir(parent)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	runs, bases := map[string]knownRun{}, []string{}
+	runs, bases, followed := map[string]knownRun{}, []string{}, map[string]bool{}
+	follow := func(base *PlanBase) {
+		if base != nil {
+			if match := mergeName.FindStringSubmatch(base.Model); match != nil {
+				followed[match[1]] = true
+			}
+		}
+	}
+	follow(joiner.plan.Base)
 	for _, entry := range entries {
 		directory := filepath.Join(parent, entry.Name())
 		if !entry.IsDir() || directory == joiner.runDir {
@@ -234,18 +259,23 @@ func (joiner *Joiner) runs() (map[string]knownRun, []string, error) {
 		}
 		var file struct {
 			Join struct {
-				Name string    `yaml:"name"`
-				Base *PlanBase `yaml:"base"`
+				Name   string     `yaml:"name"`
+				Base   *PlanBase  `yaml:"base"`
+				Rounds RoundsPlan `yaml:"rounds"`
+				Gates  []struct {
+					After string `yaml:"after"`
+				} `yaml:"gates"`
 			} `yaml:"join"`
 		}
 		if err == nil {
 			err = yaml.Unmarshal(data, &file)
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", filepath.Join(directory, RunFile), err)
+			return nil, nil, nil, fmt.Errorf("%s: %w", filepath.Join(directory, RunFile), err)
 		}
 		_, stat := os.Stat(filepath.Join(directory, EndedFile))
 		ended := stat == nil
+		follow(file.Join.Base)
 		if !ended && file.Join.Base != nil && file.Join.Base.Model != "" {
 			bases = append(bases, file.Join.Base.Model)
 		}
@@ -256,9 +286,35 @@ func (joiner *Joiner) runs() (map[string]knownRun, []string, error) {
 		run, seen := runs[name]
 		run.directories = append(run.directories, directory)
 		run.ended = ended && (!seen || run.ended)
+		// Its rounds as Schedule lays them out before any gate adds more: a bootstrap without a base, then each stage's.
+		rounds, last := file.Join.Rounds.Pretrain+file.Join.Rounds.Posttrain, "pretrain"
+		if file.Join.Base == nil {
+			rounds++
+		}
+		if file.Join.Rounds.Posttrain > 0 {
+			last = "posttrain"
+		}
+		run.rounds = max(run.rounds, rounds)
+		for _, gate := range file.Join.Gates {
+			run.open = run.open || gate.After == last
+		}
 		runs[name] = run
 	}
-	return runs, bases, nil
+	return runs, bases, followed, nil
+}
+
+// lastMerge is the latest round of run with a merge in any of directories, or -1.
+func lastMerge(run string, directories []string) int {
+	last := -1
+	for _, directory := range directories {
+		entries, _ := os.ReadDir(directory)
+		for _, entry := range entries {
+			if number, ok := roundIn(entry.Name(), run); ok && strings.HasPrefix(entry.Name(), fmt.Sprintf("waldo-%s-r%04d-merge", run, number)) {
+				last = max(last, number)
+			}
+		}
+	}
+	return last
 }
 
 func diskUsage(path string) (int64, error) {

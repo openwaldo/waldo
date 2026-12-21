@@ -277,8 +277,10 @@ func TestPruneDeletesAnEndedRunBesideAFirstSegment(t *testing.T) {
 	joiner := &Joiner{Home: home, Identity: "alice", Log: &log, runDir: filepath.Join(runs, "code-1"),
 		plan: Plan{Name: "code-1", Store: "file://" + store}}
 	writeRuns(t, runs, map[string]string{"code-1": "", "py-hello": ""}, []string{"py-hello"}, nil)
-	gone := []string{"home/models/waldo-py-hello-r0004-merge-0123456789ab", "store/py-hello/bob/waldo-py-hello-r0004-merge"}
-	kept := []string{"home/models/waldo-code-1-r0000-go-alice"}
+	gone := []string{"home/models/waldo-py-hello-r0003-merge-0123456789ab", "store/py-hello/bob/waldo-py-hello-r0004-go-bob"}
+	kept := []string{"home/models/waldo-code-1-r0000-go-alice",
+		"store/py-hello/bob/waldo-py-hello-r0004-merge", // nothing starts from py-hello yet: its final merge is its line's latest
+		"home/models/waldo-py-hello-r0004-merge-0123456789ab"}
 	at := pruneFixture(t, home, store, gone, kept)
 
 	joiner.prune(State{Rounds: []Round{{}}})
@@ -380,7 +382,8 @@ func TestPruneKnowsRunsByTheirRunFilesNames(t *testing.T) {
 	joiner := &Joiner{Home: home, Identity: "alice", Log: &log, runDir: filepath.Join(runs, "code-2"),
 		plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-1-r0003-merge"}}}
 	kept := []string{"store/code-1/bob/waldo-code-1-r0004-merge-0123456789ab", "home/work/code-1/exports/waldo-code-1-r0005-go-alice"}
-	gone := []string{"home/models/waldo-old-r0002-merge-0123456789ab"}
+	gone := []string{"home/models/waldo-old-r0001-merge-0123456789ab"}
+	kept = append(kept, "home/models/waldo-old-r0002-merge-0123456789ab") // old's latest merge, which nothing starts from
 	at := pruneFixture(t, home, store, gone, kept)
 
 	joiner.prune(State{Rounds: []Round{{}}})
@@ -413,5 +416,60 @@ func TestPruneDeletesNothingBesideARunFileItCannotRead(t *testing.T) {
 	checkPruned(t, at, nil, kept)
 	if !strings.Contains(log.String(), "broken") {
 		t.Errorf("logged %q", log.String())
+	}
+}
+
+// An ended run nothing starts from is the latest in its line: its last merge stays, in the models and the store, for
+// whoever plans the next segment from it. Once a run starts from it, it goes whole.
+func TestPruneKeepsTheLatestFinalMergeOfALine(t *testing.T) {
+	home, store := t.TempDir(), t.TempDir()
+	runs := filepath.Join(home, "clone", "runs")
+	writeRuns(t, runs, map[string]string{"code-1": "", "code-2": "waldo-code-1-r0003-merge", "other": ""}, []string{"code-1", "code-2"}, nil)
+	joiner := &Joiner{Home: home, Identity: "alice", Log: &bytes.Buffer{}, runDir: filepath.Join(runs, "other"),
+		plan: Plan{Name: "other", Store: "file://" + store}}
+	gone := []string{
+		"store/code-1/bob/waldo-code-1-r0003-merge-0123456789ab", // code-2 started from it
+		"home/models/waldo-code-1-r0003-merge-0123456789ab",
+		"store/code-2/bob/waldo-code-2-r0002-merge-0123456789ab",
+		"store/code-2/bob/waldo-code-2-r0003-go-bob",
+		"home/work/code-2/exports/waldo-code-2-r0003-go-alice",
+	}
+	kept := []string{
+		"store/code-2/bob/waldo-code-2-r0003-merge-0123456789ab",
+		"store/code-2/carol/waldo-code-2-r0003-merge-0123456789ab",
+		"home/models/waldo-code-2-r0003-merge-0123456789ab",
+	}
+	at := pruneFixture(t, home, store, gone, kept)
+
+	joiner.prune(State{Rounds: []Round{{}}})
+
+	checkPruned(t, at, gone, kept)
+}
+
+// A run with rounds left by its plan is still going, though its next round hasn't begun: one based on its latest
+// merge, between that round's decision and the next one's first claim, leaves its rounds from the base on.
+func TestPruneLeavesARunWithRoundsLeftInItsPlan(t *testing.T) {
+	for name, rounds := range map[string]string{
+		"rounds left":        "  rounds: {pretrain: 4}\n",
+		"a gate on its last": "  rounds: {pretrain: 2}\n  gates:\n    - {after: pretrain, heldout_loss_at_most: 1, extra_rounds: 2}\n",
+	} {
+		home, store := t.TempDir(), t.TempDir()
+		runs := filepath.Join(home, "clone", "runs")
+		writeRuns(t, runs, map[string]string{"code-2": "waldo-code-1-r0001-merge"}, nil, nil)
+		if err := os.MkdirAll(filepath.Join(runs, "code-1"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(runs, "code-1", RunFile), []byte("join:\n  name: code-1\n  base:\n    model: waldo-code-0-r0003-merge\n"+rounds), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		joiner := &Joiner{Home: home, Identity: "alice", Log: &bytes.Buffer{}, runDir: filepath.Join(runs, "code-2"),
+			plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-1-r0001-merge"}}}
+		gone := []string{"store/code-1/bob/waldo-code-1-r0000-merge-0123456789ab"}
+		kept := []string{"store/code-1/bob/waldo-code-1-r0001-go-bob", "home/work/code-1/exports/waldo-code-1-r0001-go-alice"}
+		at := pruneFixture(t, home, store, gone, kept)
+
+		joiner.prune(State{Rounds: []Round{{}}})
+
+		t.Run(name, func(t *testing.T) { checkPruned(t, at, gone, kept) })
 	}
 }
