@@ -690,6 +690,7 @@ must use one representation or the other, never both.
 | `seed` | no | default `0` | Controls deterministic shuffling, evaluation selection (unless `evaluation_seed` is set), initialization, and training randomness. Reference composes set it explicitly. |
 | `weight_decay` | no | default `0.1`; `0..1` | AdamW weight decay. Explicit zero disables it. |
 | `bias_correction` | no | unset (the backend's own), `true` or `false` | AdamW bias correction. The PyTorch backends always apply it and refuse `false` before anything launches. MLX applies it only when `true`; unset keeps MLX's uncorrected default, whose steps run 0.45x their size at step 1 and about 1.1x over steps 15-30 with WALDO's betas. |
+| `max_grad_norm` | no | unset (no clipping); a number above 0 | Scales each update's gradients down to this norm when theirs is above it, as PyTorch's `clip_grad_norm_` does. MLX only: the PyTorch backends refuse it before anything launches. Recorded in the run BOM's optimizer when set. |
 | `warmup_steps` | no | `min(100, steps/10)`; `0..steps` | Linear warmup duration. For runs longer than one step, the default is at least one. Explicit zero disables warmup. |
 | `warmdown_steps` | no | half of the run for `warmup-stable-warmdown`, otherwise `0` | Linear warmdown duration. Warmup plus warmdown cannot exceed the run. |
 | `minimum_learning_rate_ratio` | no | `0.1` for cosine, `0` for warmup-stable-warmdown; `0..1` | Final learning rate as a fraction of the peak. |

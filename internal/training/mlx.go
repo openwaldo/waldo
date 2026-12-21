@@ -39,6 +39,7 @@ func (backend MLX) Descriptor() Descriptor {
 		Capabilities: Capabilities{
 			Objectives: []string{"causal-language-modeling", "assistant-response-modeling"}, CheckpointResume: true, Safetensors: true,
 			UncorrectedAdamW: true,
+			GradientClipping: true,
 		},
 	}
 }

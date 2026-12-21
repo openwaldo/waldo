@@ -60,7 +60,7 @@ The roadmap's four tiny fixes (about 150 lines with tests), so they go up now ra
 their own; #49 waits for them, before the sign-off step. One commit each, then /vet-changes on just
 these commits. Join's three behaviour changes went to join-etc, since each needs a run, not only
 tests; whatever here turns out bigger than it looks goes there too: say so in the status section.
-- [ ] `max_grad_norm` in the MLX worker, recorded in the run BOM (python-byte-v1 diverged at 6e-4).
+- [x] `max_grad_norm` in the MLX worker, recorded in the run BOM (python-byte-v1 diverged at 6e-4).
 - [ ] Skip the checkpoint at a run's final step (mlx.py's `save_checkpoint`; ~91 MB to ~36 MB of
       writes a run).
 - [ ] Cache verified weight hashes in the ancestor search (internal/model/lineage.go: `lineageIndex`

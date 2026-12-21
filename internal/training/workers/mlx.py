@@ -120,6 +120,13 @@ def checkpoint_due(step, every, saved_at, now, minutes):
     return step % every == 0 or (number and minutes > 0 and now - saved_at >= minutes * 60)
 
 
+# max_grad_norm, as PyTorch's clip_grad_norm_: an update's gradients scale down to it when their norm is above it.
+def clip_scale(norm, max_norm):
+    if max_norm is None:
+        return 1.0
+    return min(max_norm / (norm + 1e-6), 1.0)
+
+
 # WALDO_GPU_THROTTLE is the ceiling; `waldo config set gpu.throttle` moves the live budget under it.
 def live_gpu_throttle():
     configured = live_setting("gpu", "throttle")
@@ -422,6 +429,7 @@ class Trainer:
             weight_decay=optimizer_parameters["weight_decay"],
             **correction,
         )
+        self.max_grad_norm = optimizer_parameters.get("max_grad_norm")
         self.resume = begin.get("resume")
         if self.resume is not None:
             self.restore_checkpoint(self.resume)
@@ -572,6 +580,9 @@ class Trainer:
         gradient_norm_value = float(gradient_norm.item())
         if not math.isfinite(gradient_norm_value):
             raise NumericalIntegrityError(f"non-finite gradient norm at optimizer step {next_step}; no optimizer update was applied")
+        scale = clip_scale(gradient_norm_value, self.max_grad_norm)
+        if scale < 1.0:
+            averaged_gradients = tree_map(lambda gradient: gradient * scale, averaged_gradients)
         update_started = time.perf_counter()
         self.optimizer.update(self.model, averaged_gradients)
         mx.eval(self.model.parameters(), self.optimizer.state)

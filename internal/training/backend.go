@@ -30,6 +30,8 @@ type Capabilities struct {
 	Compile                 bool     `json:"compile"`
 	// UncorrectedAdamW is an AdamW that can skip bias correction, as MLX's does by default.
 	UncorrectedAdamW bool `json:"uncorrected_adamw,omitempty"`
+	// GradientClipping scales each update's gradients to max_grad_norm when their norm is above it.
+	GradientClipping bool `json:"gradient_clipping,omitempty"`
 }
 
 // Supports is whether a backend can train with the resolved parameters, checked before anything launches.
@@ -43,6 +45,9 @@ func Supports(descriptor Descriptor, parameters ResolvedParameters) error {
 	}
 	if correction := parameters.Optimizer.BiasCorrection; correction != nil && !*correction && !capabilities.UncorrectedAdamW {
 		return fmt.Errorf("backend %s always corrects AdamW's bias; bias_correction: false is MLX-only", name)
+	}
+	if parameters.Optimizer.MaxGradNorm != nil && !capabilities.GradientClipping {
+		return fmt.Errorf("backend %s does not clip gradients; max_grad_norm is MLX-only", name)
 	}
 	return nil
 }
@@ -279,6 +284,7 @@ type Parameters struct {
 	Seed                    uint64            `json:"seed" yaml:"seed"`
 	WeightDecay             *float64          `json:"weight_decay,omitempty" yaml:"weight_decay,omitempty"`
 	BiasCorrection          *bool             `json:"bias_correction,omitempty" yaml:"bias_correction,omitempty"`
+	MaxGradNorm             *float64          `json:"max_grad_norm,omitempty" yaml:"max_grad_norm,omitempty"`
 	WarmupSteps             *int64            `json:"warmup_steps,omitempty" yaml:"warmup_steps,omitempty"`
 	WarmdownSteps           *int64            `json:"warmdown_steps,omitempty" yaml:"warmdown_steps,omitempty"`
 	MinimumRateRatio        *float64          `json:"minimum_learning_rate_ratio,omitempty" yaml:"minimum_learning_rate_ratio,omitempty"`
@@ -329,6 +335,8 @@ type Optimizer struct {
 	Epsilon     float64 `json:"epsilon"`
 	// BiasCorrection is set only when a plan asks; unset keeps earlier runs' records, and their MLX behavior, unchanged.
 	BiasCorrection *bool `json:"bias_correction,omitempty"`
+	// MaxGradNorm, set only when a plan asks, scales each update's gradients down to this norm when theirs is above it.
+	MaxGradNorm *float64 `json:"max_grad_norm,omitempty"`
 }
 
 type Schedule struct {

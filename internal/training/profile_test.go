@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1912,5 +1913,40 @@ func TestOnlyMLXTrainsWithoutBiasCorrection(t *testing.T) {
 	}
 	if err := Supports(MLX{}.Descriptor(), ResolvedParameters{Compile: true}); err == nil || !strings.Contains(err.Error(), "does not support compile") {
 		t.Errorf("compile on MLX: %v", err)
+	}
+}
+
+// max_grad_norm is recorded only when a plan sets it, so earlier runs' records stay as they were, and must be a
+// finite number above 0.
+func TestResolveParametersRecordsMaxGradNormOnlyWhenSet(t *testing.T) {
+	parameters := Parameters{Steps: 10, BatchSize: 1, SequenceLength: 8, LearningRate: 0.001}
+	resolved, err := ResolveParameters(parameters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if encoded, _ := json.Marshal(resolved.Optimizer); strings.Contains(string(encoded), "max_grad_norm") {
+		t.Fatalf("unset max_grad_norm changed the record: %s", encoded)
+	}
+	norm := 1.0
+	parameters.MaxGradNorm = &norm
+	if resolved, err = ResolveParameters(parameters); err != nil || resolved.Optimizer.MaxGradNorm == nil || *resolved.Optimizer.MaxGradNorm != 1 {
+		t.Fatalf("resolved optimizer = %+v, %v", resolved.Optimizer, err)
+	}
+	for _, bad := range []float64{0, -1, math.NaN(), math.Inf(1)} {
+		parameters.MaxGradNorm = &bad
+		if _, err := ResolveParameters(parameters); err == nil || !strings.Contains(err.Error(), "max_grad_norm") {
+			t.Errorf("max_grad_norm %v: %v", bad, err)
+		}
+	}
+}
+
+// Only MLX clips gradients; the PyTorch backends refuse max_grad_norm before anything launches.
+func TestOnlyMLXClipsGradients(t *testing.T) {
+	norm := 1.0
+	for _, backend := range []Backend{MLX{}, PyTorch{}, TorchTitan{}} {
+		err := Supports(backend.Descriptor(), ResolvedParameters{Optimizer: Optimizer{MaxGradNorm: &norm}})
+		if refused := backend.Descriptor().Identity.Name != "mlx"; refused != (err != nil) || refused && !strings.Contains(err.Error(), "max_grad_norm") {
+			t.Errorf("%s with max_grad_norm: %v", backend.Descriptor().Identity.Name, err)
+		}
 	}
 }
