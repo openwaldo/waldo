@@ -5,30 +5,38 @@ md/waldito (`git show md/waldito:plans.md`); these two files leave join-utils be
 
 ## join-utils
 Goal: join-utils as one upstream PR, #49, with join-diloco's DiLoCo work in it (plans.md).
-Done: waldo's main merged in (f82190f, no conflicts); kyleishie's review, all but the optional
-  rebase item: 9e6579f (the workers' live gpu.throttle), a4977e4 (a bad live setting stops all but the
-  set or unset that fixes it; one spelling of the key), 2e8cbba (bias_correction: false refused at
-  build on PyTorch backends, the keyword to MLX only when on, docs). /vet-changes (2026-12-21), the
-  user's picks fixed: 0212d2f (prune: a base's run part must be a run name, so `waldo-..-r0001-merge`
-  can't climb out of work/; runs known by their run files' names; every live run's base kept in every
-  sweep; nothing pruned beside an unreadable run file; plan.check refuses `-rNNNN` in run names),
-  8b6990b (no tokenizer through a linked directory), 7ee4b5c (the outer step refuses NaN/Inf or
-  overflowing momentum), 1765ca8 (MLX's checkpoint_minutes refuses a JSON bool), 2e294e3
-  (MODEL-JOIN). The rest of the vet, all fixed at the user's word (2026-12-21): 99c6203 (an ended
-  run keeps its last merge while no run starts from it, the latest in its line; a run with rounds
-  left in its plan, or a gate on its last stage, is still going before its next round begins),
-  bc2ad06 (an outer step's previous is each parent's round start), e4ad5cc (one outer range check),
-  f0c7b0c (momentum isn't a shard in a sharded pull; MODEL-EXPORTS names it), 98da815 (an outer
-  step's MERGE.json is schema 2; unknown merge schemas refused), a975122 (MLX worker r18). The
-  absolute tokenizer path, the tokenizer dedupe's bytes, and older waldo with `bias_correction` are
-  in the PR's Compatibility section. `./testing/all.sh` passes at 99c6203 (Linux arm64). The PR
-  description is below.
-  ADR 0092 records the outer step, and docs/JOIN-DILOCO-PLAN.md is out (the user's call).
-Next: plans.md's "More for #49" (added from the Mac 2026-12-20: four tiny fixes and the old patches'
-  check), /vet-changes on those commits; then the sign-off step (the user reads the commits first),
-  the last commit that removes these two files, then re-review from gmk and kyleishie.
+Done: rebased onto upstream main c07ed8a as a straight line (2026-12-21; the tree matched the old
+  tip byte for byte; the old tip is branch join-utils-before-rebase, to delete once the user is
+  happy). kyleishie's review, all of it, the rebase/standDown item too (7800968: a rebase stopped by
+  anything but a conflict in the run's records keeps the unpushed record). Three /vet-changes rounds
+  (2026-12-21), every real finding fixed; the last, on the whole branch: prune reads real merge
+  names with their hash (ee254d5: before it, the segment before was never pruned, and a base whose
+  run had ended could be deleted), older `-rNNNN` runs' models kept (be005bd), gates' extra rounds
+  counted (97e0ed2), one store per runs repo documented (8197a32), the old work/<directory> pruned
+  (fa04a2f), the gate's mean in unit order (a2d40d0), submissions pinning momentum or JOIN-ROUND.json
+  refused (4bac786), a stepped merge named by its step (867fad6), no outer step from NaN/Inf
+  (5ff00d3), the nits (b308aeb). "More for #49": max_grad_norm in MLX, PyTorch refusing it
+  (dc85a03); verified hashes cached per process (5d97ff0); a model from a base renamed into place
+  only with its weights (47f9d23). ADR 0092 records the outer step; docs/JOIN-DILOCO-PLAN.md is out.
+  `./testing/all.sh` passes at b308aeb (Linux arm64). The PR description is below.
+Next: the user's call on the old patches (below); /vet-changes on the "More for #49" commits
+  (dc85a03, 5d97ff0, 47f9d23, and 7800968); then the squash with the user's sign-off, the last
+  commit that removes these two files, and re-review from gmk and kyleishie.
 Needs me:
-- Read the commits, then the sign-off rebase.
+- Skipping the final step's checkpoint is bigger than it looks, so it goes to join-etc: Go's
+  observation check requires the selected step to match a persisted checkpoint
+  (internal/model/observation.go:101) and counts only checkpointed evaluations as eligible, so the
+  worker can't drop the last one without loosening that provenance check. Move it to join-etc's plan?
+- The Mac's old join patches. None applies (all were written against waldo-join-local, before #48),
+  and none is in already:
+  - join-small-simplifications: restores `telemetry()`, `complete()` and `State.PlanSHA256`, which
+    nothing calls now. Not worth taking.
+  - join-summarize: prints `waldo model summary` of the final model when a run completes (about 20
+    lines; fetches and imports the final merge). Small and harmless; worth taking if you'd like it.
+  - join-filter-units: units as record filters (`rust: {metadata: {...}}`), about 180 lines, a run
+    file format change; "only code-m1 used them". Fits join-etc's "pin each unit" step if wanted.
+  - join-round-minutes: a round deadline that closes late rounds with the units present, about 180
+    lines; it changes what merges, so it needs a run: join-etc, if wanted.
 Found:
 - `internal/modelquant`'s `TestProbeVersionExcusesOnlyTheUsageRefusal` crashes a shell with SIGSEGV on
   purpose, and where core dumps are on (this container: `ulimit -c` unlimited, `core_pattern` core)
@@ -52,24 +60,27 @@ it's one review.
   records the step; the momentum travels in the merge's package and the origin's
   `momentum.safetensors`, and closers agree on it as on the weights. Momentum carries within a
   segment, and `merge.across_segments: true` carries it into the next segment's first round. A round
-  of one accepted unit is copied, not stepped. Its `MERGE.json` is schema 2, and every parent must
-  have trained from `previous` with no merge since. Unset, a merge is the plain mean, as before.
+  of one accepted unit is copied, not stepped, and a submission can't pin a momentum of its own. Its
+  `MERGE.json` is schema 2, and every parent must have trained from `previous` with no merge since.
+  Where a weight is NaN or Inf there's no step, as in the plain mean. Unset, a merge is the plain
+  mean, as before.
 - **Pruning.** Once a round's merge is agreed, each identity deletes what earlier rounds left: models,
   exports, fetched copies and the store's. The segment before goes once the next one runs, all but
   its final merge in the store. A run with `ended.yaml` beside its run file goes whole, and so does
   every other ended run in the runs repo, all but a merge a live run's `base` names and, while no
-  run starts from it, its last merge, the latest in its line. A run with rounds left in its plan
-  counts as still going before its next round begins. A trained unit
+  run starts from it, its last merge, the latest in its line. A run with rounds left in its plan,
+  counting what its gates may add, is still going before its next round begins. A trained unit
   goes once its submission is in. Runs are known by the names their run files give, and a run name
   can't hold `-r` and four digits, which another run's models would read as their round. Before
   this, a week's soak left 175 GB per identity.
 - **Gates and scoring.** A closer scores the merge on each unit's held-out records and records the
   losses. A held-out gate reads those losses, rather than running waldo again, and can hold each unit
-  to its own loss (ADR 0088).
+  to its own loss (ADR 0088). Its mean sums the losses in unit order, so every closer agrees.
 - **Tokenizer.** A run's tokenizer `artifact_path` names a file in the run directory, not a link out
   of it, pinned with the run file. The tokenizer's training sample takes repeated content once.
 - **Git.** Unpushed records replay under the identity's name, so a rebase works on a machine with no
-  git identity of its own.
+  git identity of its own. A rebase stopped by anything but a conflict in the run's records keeps
+  the unpushed record and says why, rather than dropping it as a lost slot.
 
 **Training and config**
 - `bias_correction: true` in a compose's training parameters makes MLX's AdamW apply bias correction,
@@ -80,6 +91,12 @@ it's one review.
   bad one stops every command but the `waldo config set` or `unset` that fixes it, and the error says
   which. The MLX workers read a live `gpu.throttle` by the same rule: 0, or 0.01 to 1, never a JSON
   `true` or `false`.
+- `max_grad_norm` in a compose's training parameters makes MLX scale each update's gradients down to
+  it, as `clip_grad_norm_` does; the run BOM records it. The PyTorch backends refuse it at build.
+- A process hashes each artifact file once while its size and time stay as they were, so inspecting
+  a merge's ancestors no longer re-hashes every weights file each time.
+- A model composed from a base's weights is renamed into place only once they're copied in, so a
+  crash no longer leaves a model nothing can inspect.
 
 #### Does DiLoCo earn its place?
 
@@ -115,8 +132,12 @@ take in a follow-up.
 - A waldo from before this reads an outer step's schema-2 `MERGE.json` as its plain mean, and drops
   `momentum.safetensors` on pull; it refuses a run file with `merge:`, so every identity in a run
   with the outer step is on this one.
-- A waldo from before this can't re-hash a run BOM that records `bias_correction`, and refuses it.
-  The MLX worker's revision is r18.
+- A waldo from before this can't re-hash a run BOM that records `bias_correction` or
+  `max_grad_norm`, and refuses it. The MLX worker's revision is r18.
+- A merge stepped from its base is named by its step too, so a run that was already stepping makes
+  its next merge under a new name (a plain merge's name is unchanged).
+- Prune keeps work under `work/<run name>`: work an earlier waldo kept under the run's directory name
+  goes, unless a run has that name. A store, and an identity's home, serve one runs repo.
 - A run file whose tokenizer `artifact_path` is absolute, which a bootstrap read before, is now
   refused: the file moves beside the run file, where the pin covers it, and that starts the run
   afresh.
@@ -126,7 +147,7 @@ take in a follow-up.
 
 #### Verification
 
-`gofmt -l .` is empty, and `./testing/all.sh` passes on Linux arm64 at 99c6203 (before the sign-off rebase); the real MLX, CUDA
+`gofmt -l .` is empty, and `./testing/all.sh` passes on Linux arm64 at <the squash>; the real MLX, CUDA
 and TorchTitan suites skip there. [The Mac: macOS arm64, and join's e2e on Apple Silicon.]
 
 #### Contracts
