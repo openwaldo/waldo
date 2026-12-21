@@ -503,6 +503,17 @@ func TestATokenizerFileBesideTheRunFileTravelsWithIt(t *testing.T) {
 	if _, err := LoadRun(filepath.Join(linked, RunFile)); err == nil {
 		t.Fatal("a tokenizer linked from outside the run directory was accepted")
 	}
+	// Nor through a linked directory on its way.
+	through := t.TempDir()
+	if err := os.WriteFile(filepath.Join(through, RunFile), []byte(strings.Replace(pinned, "artifact_path: tokenizer.json", "artifact_path: sub/tokenizer.json", 1)+runJoin), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(outside), filepath.Join(through, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRun(filepath.Join(through, RunFile)); err == nil {
+		t.Fatal("a tokenizer reached through a linked directory was accepted")
+	}
 }
 
 func TestProbesDropScheduleLengths(t *testing.T) {

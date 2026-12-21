@@ -192,6 +192,22 @@ func LoadRun(path string) (Plan, error) {
 	return plan, nil
 }
 
+// holds is whether file is a regular file under the run directory, reached through no link, so every machine reads the
+// same bytes and the pin covers them.
+func (plan *Plan) holds(file string) bool {
+	if filepath.IsAbs(file) || strings.Contains(file, "..") {
+		return false
+	}
+	directory, err := filepath.EvalSymlinks(plan.Dir)
+	if err != nil {
+		return false
+	}
+	path := filepath.Join(plan.Dir, file)
+	resolved, err := filepath.EvalSymlinks(path)
+	info, statErr := os.Lstat(path)
+	return err == nil && statErr == nil && info.Mode().IsRegular() && resolved == filepath.Join(directory, file)
+}
+
 func (plan *Plan) check() error {
 	if plan.Replicas == 0 {
 		plan.Replicas = 1
@@ -273,11 +289,8 @@ func (plan *Plan) check() error {
 	if merge := plan.Merge; merge != nil && (merge.Method != model.OuterMethodDiLoCo || !(merge.Momentum >= 0 && merge.Momentum < 1) || !(merge.LearningRate > 0 && merge.LearningRate <= 2)) {
 		return fmt.Errorf("merge names method %s, a momentum from 0 to below 1, and a learning rate above 0 to 2", model.OuterMethodDiLoCo)
 	}
-	if file := plan.tokenizerFile(); file != "" {
-		info, err := os.Lstat(filepath.Join(plan.Dir, file))
-		if filepath.IsAbs(file) || strings.Contains(file, "..") || err != nil || !info.Mode().IsRegular() {
-			return fmt.Errorf("the tokenizer's artifact_path must name a file in the run directory, which pins it")
-		}
+	if file := plan.tokenizerFile(); file != "" && !plan.holds(file) {
+		return fmt.Errorf("the tokenizer's artifact_path must name a file in the run directory, which pins it")
 	}
 	if (plan.Base == nil || rounds.Pretrain > 0) && stageNode(plan.Compose, "pre-training") == nil {
 		return fmt.Errorf("a bootstrap or pretraining rounds need a pre-training stage")
