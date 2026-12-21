@@ -12,20 +12,22 @@ Done: rebased onto upstream main c07ed8a as a straight line (2026-12-21; the tre
   (2026-12-21), every real finding fixed; the last, on the whole branch: prune reads real merge
   names with their hash (ee254d5: before it, the segment before was never pruned, and a base whose
   run had ended could be deleted), older `-rNNNN` runs' models kept (be005bd), gates' extra rounds
-  counted (97e0ed2), one store per runs repo documented (8197a32), the old work/<directory> pruned
-  (fa04a2f), the gate's mean in unit order (a2d40d0), submissions pinning momentum or JOIN-ROUND.json
+  counted (97e0ed2), one store per runs repo documented (8197a32), the gate's mean in unit order (a2d40d0), submissions pinning momentum or JOIN-ROUND.json
   refused (4bac786), a stepped merge named by its step (867fad6), no outer step from NaN/Inf
   (5ff00d3), the nits (b308aeb). "More for #49": max_grad_norm in MLX, PyTorch refusing it
-  (dc85a03); verified hashes cached per process (5d97ff0); a model from a base renamed into place
-  only with its weights (47f9d23). ADR 0092 records the outer step; docs/JOIN-DILOCO-PLAN.md is out.
-  `./testing/all.sh` passes at b308aeb (Linux arm64). The PR description is below.
-Next: /vet-changes on the "More for #49" commits
-  (dc85a03, 5d97ff0, 47f9d23, and 7800968), running; then the user's sign-off with
+  (dc85a03); a model from a base renamed into place only with its weights (47f9d23). The vet of
+  those (2026-12-21), the user taking the recommended fixes: the hash cache (5d97ff0) and the old
+  work/<directory> removal (fa04a2f) reverted, since a key of path, size and time accepted other
+  bytes and an identity's home serves every runs repo it joins (05aae1a); a rebase stands down on
+  any run's lost slot (78da152); one NaN (d37e23b); a run BOM with bias_correction or max_grad_norm
+  is schema 2 (09c46c5); merge files refused in any case (ebf3ee0); a killed compose's leftovers
+  swept (bdffb50); a gate on a stage without rounds adds none (fc36e8a); a test nit (dac1152).
+  ADR 0092 records the outer step; docs/JOIN-DILOCO-PLAN.md is out. The PR description is below.
+Next: `./testing/all.sh`; then the user's sign-off with
   `git rebase --signoff` from upstream main, every commit kept, no squash (the user's call,
   2026-12-21), the last commit that removes these two files, and re-review from gmk and kyleishie.
 Needs me:
-- The vet of the new commits, running; then the user reads the commits and approves the sign-off
-  rebase.
+- The user reads the commits and approves the sign-off rebase.
 Found:
 - For join-etc (the user's word, 2026-12-21): skipping the final step's checkpoint is bigger than it
   looks. Go's observation check requires the selected step to match a persisted checkpoint
@@ -40,6 +42,16 @@ Found:
   join-filter-units makes units record filters (about 180 lines, a run-file format change; fits
   "pin each unit"). join-round-minutes closes late rounds with the units present (about 180 lines;
   changes what merges, so it needs a run).
+- For join-etc (the vet, 2026-12-21): caching verified hashes (reverted, 5d97ff0). A key of path,
+  size and time accepted a same-size rewrite 185 times in 200 (a coarse mtime clock). Propose: add
+  inode and ctime, skip files written in the last second (git's racy rule), and cache only within
+  one ancestor walk.
+- For join-etc (the vet, 2026-12-21): `mergeDigest` leaves out each unit's tokens, the merge's
+  weights, so a unit with the same sha and other tokens reuses an export built with other weights.
+  Propose: hash `Tokens` into each unit line (renames plain merges, so a mixed fleet needs one build).
+- For join-etc (the vet, 2026-12-21): work an earlier waldo kept under a run's directory name,
+  `work/<directory>`, is never removed; the removal was reverted (fa04a2f) because the home serves
+  every runs repo an identity joins. Propose: remove it only when every entry in it is that run's.
 - `internal/modelquant`'s `TestProbeVersionExcusesOnlyTheUsageRefusal` crashes a shell with SIGSEGV on
   purpose, and where core dumps are on (this container: `ulimit -c` unlimited, `core_pattern` core)
   each `./testing/all.sh` leaves a 400 KB `internal/modelquant/core`. Fix, on main: `ulimit -c 0`
@@ -81,8 +93,9 @@ it's one review.
 - **Tokenizer.** A run's tokenizer `artifact_path` names a file in the run directory, not a link out
   of it, pinned with the run file. The tokenizer's training sample takes repeated content once.
 - **Git.** Unpushed records replay under the identity's name, so a rebase works on a machine with no
-  git identity of its own. A rebase stopped by anything but a conflict in the run's records keeps
-  the unpushed record and says why, rather than dropping it as a lost slot.
+  git identity of its own. A rebase that stops on a conflict with another identity's record, of any
+  run the clone serves, stands down as a lost slot; one stopped by anything else keeps the unpushed
+  record and says why. A submission pinning a merge's file, in any case of its name, is refused.
 
 **Training and config**
 - `bias_correction: true` in a compose's training parameters makes MLX's AdamW apply bias correction,
@@ -95,10 +108,9 @@ it's one review.
   `true` or `false`.
 - `max_grad_norm` in a compose's training parameters makes MLX scale each update's gradients down to
   it, as `clip_grad_norm_` does; the run BOM records it. The PyTorch backends refuse it at build.
-- A process hashes each artifact file once while its size and time stay as they were, so inspecting
-  a merge's ancestors no longer re-hashes every weights file each time.
 - A model composed from a base's weights is renamed into place only once they're copied in, so a
-  crash no longer leaves a model nothing can inspect.
+  crash no longer leaves a model nothing can inspect; the next compose sweeps a killed one's
+  half-made directory once it's a day old.
 
 #### Does DiLoCo earn its place?
 
@@ -123,8 +135,8 @@ kyleishie, thank you; each comment is answered in its thread. The workers take G
 `gpu.throttle`; a bad live setting no longer locks out the command that fixes it; `bias_correction:
 false` on PyTorch fails before launch; MLX gets the keyword only when it's on; the docs name
 `bias_correction`'s default and say a short `checkpoint-minutes` saves every step; errors use one
-spelling of the key. The rebase point (any failed `pull --rebase` read as a lost slot) I'd like to
-take in a follow-up.
+spelling of the key; a `pull --rebase` stopped by anything but another identity's record no longer
+reads as a lost slot.
 
 #### Compatibility
 
@@ -134,13 +146,17 @@ take in a follow-up.
 - A waldo from before this reads an outer step's schema-2 `MERGE.json` as its plain mean, and drops
   `momentum.safetensors` on pull; it refuses a run file with `merge:`, so every identity in a run
   with the outer step is on this one.
-- A waldo from before this can't re-hash a run BOM that records `bias_correction` or
-  `max_grad_norm`, and refuses it. The MLX worker's revision is r18.
+- A run BOM that records `bias_correction` or `max_grad_norm` is schema 2, which a waldo from before
+  this refuses as a schema it doesn't know; any other is schema 1, as before. The MLX worker's
+  revision is r18.
+- A merge writes any NaN as the one NaN `0x7fc00000`, so closers on amd64 and arm64 write the same
+  bytes; a NaN from a source with other bits now writes other bytes.
 - A merge stepped from its base is named by its step too, so closers on an older waldo name the
   same merge differently: every identity in a run with the outer step needs the same build. A plain
   merge's name is unchanged.
-- Prune keeps work under `work/<run name>`: work an earlier waldo kept under the run's directory name
-  goes, unless a run has that name. A store, and an identity's home, serve one runs repo.
+- Prune keeps work under `work/<run name>`; work an earlier waldo kept under the run's directory name
+  stays. A store serves one runs repo; an identity's home serves every runs repo it joins, so those
+  repos don't share a run name.
 - A run file whose tokenizer `artifact_path` is absolute, which a bootstrap read before, is now
   refused: the file moves beside the run file, where the pin covers it, and that starts the run
   afresh.
