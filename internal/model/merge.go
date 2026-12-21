@@ -168,10 +168,21 @@ func checkMergeHistory(root string, parents []mergeParent, outer *outerStep, war
 	if err := walk.mergeBase(tips); err != nil {
 		return err
 	}
-	// The outer step's update is previous - mean, a step only if every parent trained from previous.
+	if outer == nil {
+		return nil
+	}
+	// The outer step's update is previous - mean, one step only if every parent trained from previous, with no merge
+	// since: previous is each parent's round start.
+	previous := outer.record.Previous.WeightsSHA256
 	for _, parent := range parents {
-		if outer != nil && !walk.ancestors(parent.entry.WeightsSHA256)[outer.record.Previous.WeightsSHA256] {
+		above := walk.ancestors(parent.entry.WeightsSHA256)
+		if parent.entry.WeightsSHA256 == previous || !above[previous] {
 			return fmt.Errorf("base.merge parent %q didn't train from base.outer.previous %q", parent.inspection.Model.Name, outer.name)
+		}
+		for weights := range above {
+			if weights != previous && walk.merged[weights] && walk.ancestors(weights)[previous] {
+				return fmt.Errorf("base.merge parent %q trained from a merge since base.outer.previous %q, so its update isn't one round's", parent.inspection.Model.Name, outer.name)
+			}
 		}
 	}
 	return nil

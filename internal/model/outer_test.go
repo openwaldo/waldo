@@ -148,6 +148,15 @@ func TestOuterMergeRefusesAPreviousTheParentsDidNotTrainFrom(t *testing.T) {
 	if _, err := builder.Compose(t.Context(), "stepped", outerOf("missing", 0.9, 0.7, false, "left", "right"), nil); err == nil {
 		t.Fatal("a missing previous merged")
 	}
+	// Nor a merge further back: two rounds' updates aren't one step.
+	if _, err := builder.Compose(t.Context(), "stepped", outerOf("base", 0.9, 0.7, false, "left", "right"), nil); err != nil {
+		t.Fatal(err)
+	}
+	tune(t, builder, ComposeBase{Model: "stepped"}, "left-2", "left-2")
+	tune(t, builder, ComposeBase{Model: "stepped"}, "right-2", "right-2")
+	if _, err := builder.Compose(t.Context(), "two-back", outerOf("base", 0.9, 0.7, false, "left-2", "right-2"), nil); err == nil || !strings.Contains(err.Error(), "merge since") {
+		t.Fatalf("previous two rounds back: %v", err)
+	}
 }
 
 // A model built by one outer step isn't rebuilt by another under its name.
