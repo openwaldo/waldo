@@ -47,7 +47,7 @@ join:
 | `name`, `units` | Run name, with no `-r` and four digits in it, which another run's models would read as their round (pruning leaves alone the models of a run named so before); unit to the sources its pre-training reads. Fine-tuning units take slices of the first corpus. |
 | `replicas`, `closers` | Identities per unit per round; identities closing each round (default 3, majority decides). |
 | `claim_minutes` | How long a claim holds its slot. Default 60. |
-| `store`, `identities` | `file:///path`; name to `{key: <ssh public key>}`. |
+| `store`, `identities` | `file:///path`, a store for one runs repo's runs, which it keeps by run name; name to `{key: <ssh public key>}`. |
 | `rounds` | `bootstrap_tokens`, `pretrain` rounds of `tokens_per_round`, `posttrain` rounds of `epochs_per_round`. |
 | `base` | Optional starting model instead of a bootstrap: `model`, `url` (`file://`), `model_sha256`, `files`. |
 | `gates` | Optional bar per stage; see [Gates](#gates). |
@@ -77,7 +77,9 @@ starts from it: the latest in its line, for whoever plans the next segment.
 Nothing goes that a live run's `base` names, whichever run made it. Runs are known by the `name` in their run files,
 whatever their directories are called, and a pass that meets a run file it
 can't read deletes nothing. An identity keeps a run's work under `work/<name>`,
-by the run's name.
+by the run's name. Run names are unique only within one runs repo, so a store,
+or an identity's home, serves one runs repo: another's run of the same name
+would share its directories, and an `ended.yaml` in one would prune the other.
 
 Every record pins a hash of the run file, its gate files and its tokenizer
 artifact, so editing the run starts it afresh. A unit already submitted trains
