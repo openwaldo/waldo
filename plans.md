@@ -48,7 +48,7 @@ gmk's review (2026-11-21, at 858e067) is answered by 581bf41; his runtime-identi
 - [x] `checkpoint_minutes` gets a lower bound (0.0001 means a checkpoint every step), or the docs say so (2e8cbba: the docs say so).
 - [x] One spelling in errors: Go says `training.checkpoint_minutes`, the CLI `training.checkpoint-minutes` (a4977e4).
 - [x] docs/MODEL-COMPOSE.md: `bias_correction`'s row names its default (unset, the backend's) (2e8cbba).
-- [ ] Optional here, a follow-up is fine: join's `rebase` treats any failed `pull --rebase` as a lost
+- [ ] join's `rebase` treats any failed `pull --rebase` as a lost
       slot, and `standDown` (`reset --hard @{u}`) drops the unpushed record; confirm a real conflict
       (unmerged paths, or `displaced`) first. Maybe also behind waldo-join's false "did not accept
       this merge".
