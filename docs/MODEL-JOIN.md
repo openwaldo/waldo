@@ -69,8 +69,8 @@ copies and the store's, its own and others' fetched into it. The run that
 `base` came from goes as soon as this one runs, all but that final merge; once
 round 0 is agreed, the merge goes too, all but its copies in the store. If that
 run goes on past the base (its next round is in the runs repo beside this
-one, its plan has rounds after the base, or a gate on its last stage may add
-some), only its rounds before the base go, until whoever ends it writes
+one, or its plan has rounds after the base, counting every round its gates
+may add), only its rounds before the base go, until whoever ends it writes
 `ended.yaml` beside its run file. Every other run beside this one with
 `ended.yaml` goes whole on each pass, all but its last merge while no run
 starts from it: the latest in its line, for whoever plans the next segment.

@@ -452,6 +452,8 @@ func TestPruneLeavesARunWithRoundsLeftInItsPlan(t *testing.T) {
 	for name, rounds := range map[string]string{
 		"rounds left":        "  rounds: {pretrain: 4}\n",
 		"a gate on its last": "  rounds: {pretrain: 2}\n  gates:\n    - {after: pretrain, heldout_loss_at_most: 1, extra_rounds: 2}\n",
+		// pretrain rounds 0-1, its gate failing once makes round 2 a third, and posttrain's round 3 is still to come
+		"a gate on an earlier stage": "  rounds: {pretrain: 1, posttrain: 1}\n  gates:\n    - {after: pretrain, heldout_loss_at_most: 1, extra_rounds: 2}\n",
 	} {
 		home, store := t.TempDir(), t.TempDir()
 		runs := filepath.Join(home, "clone", "runs")

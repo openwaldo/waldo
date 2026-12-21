@@ -74,8 +74,8 @@ func (joiner *Joiner) prune(state State) {
 				_, ended := os.Stat(filepath.Join(directory, EndedFile))
 				going = going || directory != joiner.runDir && next == nil && ended != nil
 			}
-			// Its next round may not have begun yet: by its plan, it goes on past the base, or a gate may add rounds.
-			going = going || known && !run.ended && (based+1 < run.rounds || run.open)
+			// Its next round may not have begun yet: by its plan, it goes on past the base, gates adding all they may.
+			going = going || known && !run.ended && based+1 < run.rounds
 		}
 	}
 	var ended []string
@@ -222,13 +222,11 @@ func (joiner *Joiner) prune(state State) {
 }
 
 // knownRun is a run beside this one, by the name its run file gives: the directories holding it (an edit in place can
-// leave one under another name), whether every one has ended, and how many rounds its plan has, or whether a gate on
-// its last stage leaves that open.
+// leave one under another name), whether every one has ended, and the most rounds its plan can have.
 type knownRun struct {
 	directories []string
 	ended       bool
 	rounds      int
-	open        bool
 }
 
 // runs reads the run files beside this one: each valid run name's, the merges the live runs start from, this run's own
@@ -263,7 +261,8 @@ func (joiner *Joiner) runs() (map[string]knownRun, []string, map[string]bool, er
 				Base   *PlanBase  `yaml:"base"`
 				Rounds RoundsPlan `yaml:"rounds"`
 				Gates  []struct {
-					After string `yaml:"after"`
+					After       string `yaml:"after"`
+					ExtraRounds int    `yaml:"extra_rounds"`
 				} `yaml:"gates"`
 			} `yaml:"join"`
 		}
@@ -289,18 +288,15 @@ func (joiner *Joiner) runs() (map[string]knownRun, []string, map[string]bool, er
 		run, seen := runs[name]
 		run.directories = append(run.directories, directory)
 		run.ended = ended && (!seen || run.ended)
-		// Its rounds as Schedule lays them out before any gate adds more: a bootstrap without a base, then each stage's.
-		rounds, last := file.Join.Rounds.Pretrain+file.Join.Rounds.Posttrain, "pretrain"
+		// Its rounds as Schedule lays them out: a bootstrap without a base, each stage's, and every round its gates may add.
+		rounds := file.Join.Rounds.Pretrain + file.Join.Rounds.Posttrain
 		if file.Join.Base == nil {
 			rounds++
 		}
-		if file.Join.Rounds.Posttrain > 0 {
-			last = "posttrain"
+		for _, gate := range file.Join.Gates {
+			rounds += max(gate.ExtraRounds, 0)
 		}
 		run.rounds = max(run.rounds, rounds)
-		for _, gate := range file.Join.Gates {
-			run.open = run.open || gate.After == last
-		}
 		runs[name] = run
 	}
 	return runs, bases, followed, nil
