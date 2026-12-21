@@ -236,15 +236,15 @@ func TestMergeOuterRefusesAMomentumThatOverflows(t *testing.T) {
 // holding an Inf the plain mean keeps, the outer step writes the mean's value with momentum 0, as the plain mean would,
 // and the next round's step takes up from there.
 func TestMergeOuterKeepsAValueTheMeanCarries(t *testing.T) {
-	inf := float32(math.Inf(-1))
+	inf := float32(math.Inf(1))
 	for name, test := range map[string]struct {
 		sources  [][]float32
 		previous []float32
 		want     float32
 	}{
-		"every source's -Inf": {[][]float32{{inf, 1}, {inf, 2}}, []float32{inf, 1.5}, inf},
-		"one source's +Inf":   {[][]float32{{-inf, 1}, {0, 2}}, []float32{0, 1.5}, -inf},
-		"the base's -Inf":     {[][]float32{{0, 1}, {0, 2}}, []float32{inf, 1.5}, 0},
+		"every source's -Inf": {[][]float32{{-inf, 1}, {-inf, 2}}, []float32{-inf, 1.5}, -inf},
+		"one source's +Inf":   {[][]float32{{inf, 1}, {0, 2}}, []float32{0, 1.5}, inf},
+		"the base's -Inf":     {[][]float32{{0, 1}, {0, 2}}, []float32{-inf, 1.5}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var sources []string
