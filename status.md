@@ -14,25 +14,21 @@ Done: waldo's main merged in (f82190f, no conflicts); kyleishie's review, all bu
   sweep; nothing pruned beside an unreadable run file; plan.check refuses `-rNNNN` in run names),
   8b6990b (no tokenizer through a linked directory), 7ee4b5c (the outer step refuses NaN/Inf or
   overflowing momentum), 1765ca8 (MLX's checkpoint_minutes refuses a JSON bool), 2e294e3
-  (MODEL-JOIN). `./testing/all.sh` passes here (Linux arm64). The PR description is below.
-Next: the user's calls below; then the sign-off step (the user reads the commits first), and the last
-  commit that removes these two files.
+  (MODEL-JOIN). The rest of the vet, all fixed at the user's word (2026-12-21): 99c6203 (an ended
+  run keeps its last merge while no run starts from it, the latest in its line; a run with rounds
+  left in its plan, or a gate on its last stage, is still going before its next round begins),
+  bc2ad06 (an outer step's previous is each parent's round start), e4ad5cc (one outer range check),
+  f0c7b0c (momentum isn't a shard in a sharded pull; MODEL-EXPORTS names it), 98da815 (an outer
+  step's MERGE.json is schema 2; unknown merge schemas refused), a975122 (MLX worker r18). The
+  absolute tokenizer path, the tokenizer dedupe's bytes, and older waldo with `bias_correction` are
+  in the PR's Compatibility section. `./testing/all.sh` passes at 99c6203 (Linux arm64). The PR
+  description is below.
+Next: the ADR (the user's call, below); then the sign-off step (the user reads the commits first),
+  and the last commit that removes these two files; then re-review from gmk and kyleishie.
 Needs me:
-- An ended run's final merge is deleted from the shared store (unless a live run's base names it):
-  its signed merge records' URLs dangle, and a run planned from it later can't fetch its base;
-  `ended.yaml` is unsigned. Keep each ended run's last decided merge in the store, or leave as is?
-- docs/JOIN-DILOCO-PLAN.md: an internal plan with private references (waldo-join's plans, waldito,
-  "the Mac Claude's notes"); there's no ADR for the outer-step merge method or for pruning, which
-  AGENTS.md asks for. Drop the plan and write an ADR (after upstream's 0091), or leave it out?
-- The rest of the vet, low, not fixed: an outer-stepped merge's MERGE.json says
-  `weighted-mean-f32-v1` (older waldo reads it as a plain mean); an absolute tokenizer
-  `artifact_path` that worked on main is now refused (say so in MODEL-JOIN?); MODEL-EXPORTS.md doesn't
-  name `momentum.safetensors`, and a sharded Hugging Face pull with one fails `validateShardIndex`;
-  older waldo can't re-hash provenance that records `bias_correction`, and MLXRevision isn't bumped;
-  the tokenizer dedupe changes tokenizer bytes for the same corpus; the outer-step range check is
-  written three times; `base.outer.previous` may name any ancestor, not only the parents' start;
-  prune's "still going" reads the next round's directory, racing a run between its decision and its
-  next claim. Which go in this PR?
+- An ADR for the outer step (and pruning)? COMPATIBILITY.md: "Format changes require an ADR", and
+  MERGE.json schema 2 and `momentum.safetensors` are format changes. Either way
+  docs/JOIN-DILOCO-PLAN.md (internal, with private references) leaves the PR.
 Found:
 - `internal/modelquant`'s `TestProbeVersionExcusesOnlyTheUsageRefusal` crashes a shell with SIGSEGV on
   purpose, and where core dumps are on (this container: `ulimit -c` unlimited, `core_pattern` core)
@@ -56,11 +52,14 @@ it's one review.
   records the step; the momentum travels in the merge's package and the origin's
   `momentum.safetensors`, and closers agree on it as on the weights. Momentum carries within a
   segment, and `merge.across_segments: true` carries it into the next segment's first round. A round
-  of one accepted unit is copied, not stepped. Unset, a merge is the plain mean, as before.
+  of one accepted unit is copied, not stepped. Its `MERGE.json` is schema 2, and every parent must
+  have trained from `previous` with no merge since. Unset, a merge is the plain mean, as before.
 - **Pruning.** Once a round's merge is agreed, each identity deletes what earlier rounds left: models,
   exports, fetched copies and the store's. The segment before goes once the next one runs, all but
   its final merge in the store. A run with `ended.yaml` beside its run file goes whole, and so does
-  every other ended run in the runs repo, all but a merge a live run's `base` names. A trained unit
+  every other ended run in the runs repo, all but a merge a live run's `base` names and, while no
+  run starts from it, its last merge, the latest in its line. A run with rounds left in its plan
+  counts as still going before its next round begins. A trained unit
   goes once its submission is in. Runs are known by the names their run files give, and a run name
   can't hold `-r` and four digits, which another run's models would read as their round. Before
   this, a week's soak left 175 GB per identity.
@@ -108,16 +107,32 @@ false` on PyTorch fails before launch; MLX gets the keyword only when it's on; t
 spelling of the key. The rebase point (any failed `pull --rebase` read as a lost slot) I'd like to
 take in a follow-up.
 
+#### Compatibility
+
+- Runs that don't use the new features write the same bytes and hashes as before: `outer`,
+  `bias_correction` and the new capability are omitempty, and a plain merge's `MERGE.json` is
+  unchanged at schema 1.
+- A waldo from before this reads an outer step's schema-2 `MERGE.json` as its plain mean, and drops
+  `momentum.safetensors` on pull, so a round with the outer step needs every closer on this one.
+- A waldo from before this can't re-hash a run BOM that records `bias_correction`, and refuses it.
+  The MLX worker's revision is r18.
+- A run file whose tokenizer `artifact_path` is absolute, which a bootstrap read before, is now
+  refused: the file moves beside the run file, where the pin covers it, and that starts the run
+  afresh.
+- The tokenizer's sample takes repeated records once, so training a tokenizer again on a corpus
+  with repeats gives other bytes; the artifact records its new training input's hash.
+- A run name can no longer hold `-r` and four digits.
+
 #### Verification
 
-`gofmt -l .` is empty, and `./testing/all.sh` passes on Linux arm64 at <commit>; the real MLX, CUDA
+`gofmt -l .` is empty, and `./testing/all.sh` passes on Linux arm64 at 99c6203 (before the sign-off rebase); the real MLX, CUDA
 and TorchTitan suites skip there. [The Mac: macOS arm64, and join's e2e on Apple Silicon.]
 
 #### Contracts
 
-docs/MODEL-JOIN.md (merge methods, gates, pruning), docs/MODEL-COMPOSE.md (`base.outer`,
-`bias_correction`), docs/MODEL-LIFECYCLE.md (checkpoint minutes), ADR 0088. [docs/JOIN-DILOCO-PLAN.md:
-the user's call.]
+docs/MODEL-JOIN.md (merge methods, gates, pruning, run names), docs/MODEL-COMPOSE.md (`base.outer`,
+`MERGE.json` schema 2, `bias_correction`), docs/MODEL-EXPORTS.md (`momentum.safetensors`),
+docs/MODEL-LIFECYCLE.md (checkpoint minutes), ADR 0088. [An ADR for the outer step: the user's call.]
 
 #### DCO
 
