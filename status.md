@@ -8,12 +8,31 @@ Goal: join-utils as one upstream PR, #49, with join-diloco's DiLoCo work in it (
 Done: waldo's main merged in (f82190f, no conflicts); kyleishie's review, all but the optional
   rebase item: 9e6579f (the workers' live gpu.throttle), a4977e4 (a bad live setting stops all but the
   set or unset that fixes it; one spelling of the key), 2e8cbba (bias_correction: false refused at
-  build on PyTorch backends, the keyword to MLX only when on, docs). `gofmt` clean, `./testing/all.sh`
-  passes here (Linux arm64). The PR description is below.
-Next: the user types /vet-changes (it's user-invoked only); fix its real findings. Then the sign-off
-  step (the user reads the commits first), and the last commit that removes these two files.
-Needs me: /vet-changes; whether docs/JOIN-DILOCO-PLAN.md goes upstream as it is, becomes an ADR, or
-  stays out (plans.md, "Open").
+  build on PyTorch backends, the keyword to MLX only when on, docs). /vet-changes (2026-12-21), the
+  user's picks fixed: 0212d2f (prune: a base's run part must be a run name, so `waldo-..-r0001-merge`
+  can't climb out of work/; runs known by their run files' names; every live run's base kept in every
+  sweep; nothing pruned beside an unreadable run file; plan.check refuses `-rNNNN` in run names),
+  8b6990b (no tokenizer through a linked directory), 7ee4b5c (the outer step refuses NaN/Inf or
+  overflowing momentum), 1765ca8 (MLX's checkpoint_minutes refuses a JSON bool), 2e294e3
+  (MODEL-JOIN). `./testing/all.sh` passes here (Linux arm64). The PR description is below.
+Next: the user's calls below; then the sign-off step (the user reads the commits first), and the last
+  commit that removes these two files.
+Needs me:
+- An ended run's final merge is deleted from the shared store (unless a live run's base names it):
+  its signed merge records' URLs dangle, and a run planned from it later can't fetch its base;
+  `ended.yaml` is unsigned. Keep each ended run's last decided merge in the store, or leave as is?
+- docs/JOIN-DILOCO-PLAN.md: an internal plan with private references (waldo-join's plans, waldito,
+  "the Mac Claude's notes"); there's no ADR for the outer-step merge method or for pruning, which
+  AGENTS.md asks for. Drop the plan and write an ADR (after upstream's 0091), or leave it out?
+- The rest of the vet, low, not fixed: an outer-stepped merge's MERGE.json says
+  `weighted-mean-f32-v1` (older waldo reads it as a plain mean); an absolute tokenizer
+  `artifact_path` that worked on main is now refused (say so in MODEL-JOIN?); MODEL-EXPORTS.md doesn't
+  name `momentum.safetensors`, and a sharded Hugging Face pull with one fails `validateShardIndex`;
+  older waldo can't re-hash provenance that records `bias_correction`, and MLXRevision isn't bumped;
+  the tokenizer dedupe changes tokenizer bytes for the same corpus; the outer-step range check is
+  written three times; `base.outer.previous` may name any ancestor, not only the parents' start;
+  prune's "still going" reads the next round's directory, racing a run between its decision and its
+  next claim. Which go in this PR?
 Found:
 - `internal/modelquant`'s `TestProbeVersionExcusesOnlyTheUsageRefusal` crashes a shell with SIGSEGV on
   purpose, and where core dumps are on (this container: `ulimit -c` unlimited, `core_pattern` core)
@@ -42,7 +61,9 @@ it's one review.
   exports, fetched copies and the store's. The segment before goes once the next one runs, all but
   its final merge in the store. A run with `ended.yaml` beside its run file goes whole, and so does
   every other ended run in the runs repo, all but a merge a live run's `base` names. A trained unit
-  goes once its submission is in. Before this, a week's soak left 175 GB per identity.
+  goes once its submission is in. Runs are known by the names their run files give, and a run name
+  can't hold `-r` and four digits, which another run's models would read as their round. Before
+  this, a week's soak left 175 GB per identity.
 - **Gates and scoring.** A closer scores the merge on each unit's held-out records and records the
   losses. A held-out gate reads those losses, rather than running waldo again, and can hold each unit
   to its own loss (ADR 0088).
