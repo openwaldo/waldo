@@ -115,7 +115,9 @@ def live_setting(section, key):
 def checkpoint_due(step, every, saved_at, now, minutes):
     if every <= 0:
         return False
-    return step % every == 0 or (isinstance(minutes, (int, float)) and minutes > 0 and now - saved_at >= minutes * 60)
+    # Go's config.ValidCheckpointMinutes: a positive number, and never a JSON true or false.
+    number = isinstance(minutes, (int, float)) and not isinstance(minutes, bool)
+    return step % every == 0 or (number and minutes > 0 and now - saved_at >= minutes * 60)
 
 
 # WALDO_GPU_THROTTLE is the ceiling; `waldo config set gpu.throttle` moves the live budget under it.
