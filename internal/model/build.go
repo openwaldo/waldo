@@ -2146,10 +2146,22 @@ func copyArtifactFile(source, destination string) error {
 
 // initializeModel writes a new model's records, and whatever prepare puts beside them, under a temporary name, then
 // renames it into place: a model appears whole, its base's weights in it, or not at all.
+// sweepLeftovers removes the half-made model directories a killed compose left, which may hold a copy of its base's
+// weights, once they're a day old: a younger one may be another compose's, under way.
+func sweepLeftovers(root string) {
+	leftovers, _ := filepath.Glob(filepath.Join(root, ".waldo-model-*"))
+	for _, leftover := range leftovers {
+		if info, err := os.Stat(leftover); err == nil && info.IsDir() && time.Since(info.ModTime()) > 24*time.Hour {
+			_ = os.RemoveAll(leftover)
+		}
+	}
+}
+
 func initializeModel(root, destination string, plan Plan, record ModelRecord, prepare func(directory string) error) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
+	sweepLeftovers(root)
 	temporary, err := os.MkdirTemp(root, ".waldo-model-*")
 	if err != nil {
 		return err
