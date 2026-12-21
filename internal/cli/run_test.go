@@ -1067,6 +1067,52 @@ func TestConfigGPUThrottleRoundTrip(t *testing.T) {
 	}
 }
 
+// A bad live setting in config.json stops every command but the one that fixes it: set or unset of that key.
+func TestConfigSetAndUnsetFixABadLiveSetting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("WALDO_CONFIG", path)
+	run := func(args ...string) (string, int) {
+		var stdout, stderr bytes.Buffer
+		code := Run(args, &stdout, &stderr)
+		return stderr.String(), code
+	}
+	if err := os.WriteFile(path, []byte(`{"schema":1,"gpu":{"throttle":2},"training":{"checkpoint_minutes":-1}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if stderr, code := run("config", "get", "index"); code != 1 || !strings.Contains(stderr, "waldo config unset training.checkpoint-minutes") {
+		t.Fatalf("get: code = %d, stderr = %q", code, stderr)
+	}
+	// Each fix is saved only once the file is valid: the other bad key still stops it, and says so.
+	if stderr, code := run("config", "set", "gpu.throttle", "0.5"); code != 1 || !strings.Contains(stderr, "training.checkpoint-minutes must be") {
+		t.Fatalf("set with the other still bad: code = %d, stderr = %q", code, stderr)
+	}
+	if stderr, code := run("config", "unset", "training.checkpoint-minutes"); code != 1 || !strings.Contains(stderr, "gpu.throttle must be") {
+		t.Fatalf("unset with the other still bad: code = %d, stderr = %q", code, stderr)
+	}
+	if err := os.WriteFile(path, []byte(`{"schema":1,"gpu":{"throttle":2}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if stderr, code := run("config", "set", "gpu.throttle", "0.5"); code != 0 {
+		t.Fatalf("set: %s", stderr)
+	}
+	if loaded, err := config.Load(); err != nil || *loaded.GPU.Throttle != 0.5 {
+		t.Fatalf("after set: %+v, %v", loaded.GPU, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"schema":1,"training":{"checkpoint_minutes":-1}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if stderr, code := run("config", "unset", "training.checkpoint-minutes"); code != 0 {
+		t.Fatalf("unset: %s", stderr)
+	}
+	// Any other key's set still refuses the file.
+	if err := os.WriteFile(path, []byte(`{"schema":1,"gpu":{"throttle":2}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if stderr, code := run("config", "set", "training.checkpoint-minutes", "5"); code != 1 || !strings.Contains(stderr, "gpu.throttle must be") {
+		t.Fatalf("set another key: code = %d, stderr = %q", code, stderr)
+	}
+}
+
 func TestConfigRejectsUnknownKey(t *testing.T) {
 	t.Setenv("WALDO_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	var stdout, stderr bytes.Buffer

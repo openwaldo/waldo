@@ -44,6 +44,14 @@ var configKeys = []string{
 	"gpu.throttle",
 }
 
+// loadToChange loads the configuration to set or unset key: a bad live setting doesn't stop the command that fixes it.
+func loadToChange(key string) (config.Config, error) {
+	if key == "training.checkpoint-minutes" || key == "gpu.throttle" {
+		return config.LoadForLiveSetting()
+	}
+	return config.Load()
+}
+
 func runConfigShow(context Context, _ []string, stdout, _ io.Writer) error {
 	configuration, err := config.Load()
 	if err != nil {
@@ -154,7 +162,7 @@ func matchingConfigValues(configuration config.Config, selector string) ([]confi
 
 func runConfigSet(context Context, args []string, stdout, _ io.Writer) error {
 	key, values := args[0], args[1:]
-	configuration, err := config.Load()
+	configuration, err := loadToChange(key)
 	if err != nil {
 		return err
 	}
@@ -376,7 +384,7 @@ func runConfigSet(context Context, args []string, stdout, _ io.Writer) error {
 
 func runConfigUnset(context Context, args []string, stdout, _ io.Writer) error {
 	key := args[0]
-	configuration, err := config.Load()
+	configuration, err := loadToChange(key)
 	if err != nil {
 		return err
 	}

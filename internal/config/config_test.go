@@ -206,8 +206,8 @@ func TestLoadAndSaveRejectInvalidLiveSettings(t *testing.T) {
 		config Config
 		want   string
 	}{
-		{`"training":{"checkpoint_minutes":-5}`, Config{Training: Training{CheckpointMinutes: ptr(-5)}}, "checkpoint_minutes"},
-		{`"training":{"checkpoint_minutes":0}`, Config{Training: Training{CheckpointMinutes: ptr(0)}}, "checkpoint_minutes"},
+		{`"training":{"checkpoint_minutes":-5}`, Config{Training: Training{CheckpointMinutes: ptr(-5)}}, "training.checkpoint-minutes"},
+		{`"training":{"checkpoint_minutes":0}`, Config{Training: Training{CheckpointMinutes: ptr(0)}}, "training.checkpoint-minutes"},
 		{`"gpu":{"throttle":2}`, Config{GPU: GPU{Throttle: ptr(2)}}, "gpu.throttle"},
 		{`"gpu":{"throttle":0.005}`, Config{GPU: GPU{Throttle: ptr(0.005)}}, "gpu.throttle"},
 		{`"gpu":{"throttle":-1}`, Config{GPU: GPU{Throttle: ptr(-1)}}, "gpu.throttle"},
@@ -215,7 +215,7 @@ func TestLoadAndSaveRejectInvalidLiveSettings(t *testing.T) {
 		if err := os.WriteFile(path, []byte(`{"schema":1,`+test.json+`}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := Load(); err == nil || !strings.Contains(err.Error(), test.want) {
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), "waldo config unset "+test.want) {
 			t.Fatalf("Load %s: error = %v", test.json, err)
 		}
 		if err := Save(test.config); err == nil || !strings.Contains(err.Error(), test.want) {

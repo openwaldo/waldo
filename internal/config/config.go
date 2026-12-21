@@ -98,7 +98,13 @@ func Path() (string, error) {
 	return filepath.Join(dir, "waldo", "config.json"), nil
 }
 
-func Load() (Config, error) {
+func Load() (Config, error) { return load(true) }
+
+// LoadForLiveSetting is Load without the live settings' checks, so `waldo config set` or `unset` of one can fix it;
+// Save still checks them all.
+func LoadForLiveSetting() (Config, error) { return load(false) }
+
+func load(live bool) (Config, error) {
 	path, err := Path()
 	if err != nil {
 		return Config{}, err
@@ -138,6 +144,9 @@ func Load() (Config, error) {
 	}
 	if err := validateSigning(config.Signing); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if !live {
+		return config, nil
 	}
 	if err := validateLiveSettings(config); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
@@ -383,10 +392,10 @@ func ValidThrottle(value float64) bool { return value == 0 || value >= 0.01 && v
 
 func validateLiveSettings(config Config) error {
 	if minutes := config.Training.CheckpointMinutes; minutes != nil && !ValidCheckpointMinutes(*minutes) {
-		return fmt.Errorf("training.checkpoint_minutes must be a positive number of minutes")
+		return fmt.Errorf("training.checkpoint-minutes must be a positive number of minutes; fix it with `waldo config set training.checkpoint-minutes <minutes>` or `waldo config unset training.checkpoint-minutes`")
 	}
 	if throttle := config.GPU.Throttle; throttle != nil && !ValidThrottle(*throttle) {
-		return fmt.Errorf("gpu.throttle must be a decimal from 0.01 to 1, or 0 to pause")
+		return fmt.Errorf("gpu.throttle must be a decimal from 0.01 to 1, or 0 to pause; fix it with `waldo config set gpu.throttle <share>` or `waldo config unset gpu.throttle`")
 	}
 	return nil
 }
