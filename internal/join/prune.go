@@ -19,7 +19,7 @@ import (
 const EndedFile = "ended.yaml"
 
 var (
-	mergeName   = regexp.MustCompile(`^waldo-(.+)-r(\d{4})-merge$`)
+	mergeName   = regexp.MustCompile(`^waldo-(.+)-r(\d{4})-merge(-[0-9a-f]{12})?$`) // a merge, as close names it
 	roundPrefix = regexp.MustCompile(`^(\d{4})-`)
 	roundPart   = regexp.MustCompile(`-r\d{4}(-|$)`)
 )

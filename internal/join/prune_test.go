@@ -51,33 +51,33 @@ func TestPruneDeletesWhatEarlierRoundsAndTheSegmentBeforeLeft(t *testing.T) {
 	home, store := t.TempDir(), t.TempDir()
 	var log bytes.Buffer
 	joiner := &Joiner{Home: home, Identity: "alice", Log: &log, runDir: filepath.Join(home, "clone", "runs", "code-2"),
-		plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-1-r0039-merge"}}}
+		plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-1-r0039-merge-0123456789ab"}}}
 	gone := []string{
 		"home/models/waldo-code-2-r0000-all-alice",
 		"home/models/waldo-code-2-r0000-merge-0123456789ab",
-		"home/work/code-2/exports/waldo-code-2-r0000-merge",
-		"home/work/code-2/fetched/bob/waldo-code-2-r0000-merge",
-		"store/code-2/alice/waldo-code-2-r0000-merge",
+		"home/work/code-2/exports/waldo-code-2-r0000-merge-0123456789ab",
+		"home/work/code-2/fetched/bob/waldo-code-2-r0000-merge-0123456789ab",
+		"store/code-2/alice/waldo-code-2-r0000-merge-0123456789ab",
 		"store/code-2/bob/waldo-code-2-r0000-go-bob",                  // another's, as waldo-join fetched it into this store
 		"store/code-2/r2026/waldo-code-2-r0000-go-r2026-0123456789ab", // an identity whose name reads like a round
 		// the segment before: its models, its work and the plan base's fetched copy, its store copies
 		"home/models/waldo-code-1-r0039-merge-0123456789ab",
 		"home/models/waldo-code-1-r0038-go-alice",
-		"home/work/code-1/exports/waldo-code-1-r0039-merge",
-		"home/work/code-2/fetched/_plan/waldo-code-1-r0039-merge",
-		"store/code-1/alice/waldo-code-1-r0038-merge",
+		"home/work/code-1/exports/waldo-code-1-r0039-merge-0123456789ab",
+		"home/work/code-2/fetched/_plan/waldo-code-1-r0039-merge-0123456789ab",
+		"store/code-1/alice/waldo-code-1-r0038-merge-0123456789ab",
 		"store/code-1/bob/waldo-code-1-r0038-go-bob",
 	}
 	kept := []string{
 		"home/models/waldo-code-2-r0001-merge-0123456789ab",
 		"home/models/waldo-code-2-r0001-go-bob-0123456789ab",
 		"home/models/waldo-code-2-r0002-go-alice",
-		"home/work/code-2/exports/waldo-code-2-r0001-merge",
-		"home/work/code-2/fetched/bob/waldo-code-2-r0001-merge",
-		"store/code-2/alice/waldo-code-2-r0001-merge",
-		"store/code-1/alice/waldo-code-1-r0039-merge", // the segment's final merge: the next one's base
+		"home/work/code-2/exports/waldo-code-2-r0001-merge-0123456789ab",
+		"home/work/code-2/fetched/bob/waldo-code-2-r0001-merge-0123456789ab",
+		"store/code-2/alice/waldo-code-2-r0001-merge-0123456789ab",
+		"store/code-1/alice/waldo-code-1-r0039-merge-0123456789ab", // the segment's final merge: the next one's base
 		"store/code-2/bob/waldo-code-2-r0001-go-bob",
-		"home/models/waldo-other-r0000-merge", // another series
+		"home/models/waldo-other-r0000-merge-0123456789ab", // another series
 	}
 	if err := os.MkdirAll(joiner.runDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -104,19 +104,19 @@ func TestPruneDeletesTheSegmentBeforeAllButItsFinalMergeOnceTheNextRuns(t *testi
 	home, store := t.TempDir(), t.TempDir()
 	var log bytes.Buffer
 	joiner := &Joiner{Home: home, Identity: "alice", Log: &log, runDir: filepath.Join(home, "clone", "runs", "code-2"),
-		plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-1-r0004-merge"}}}
+		plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-1-r0004-merge-0123456789ab"}}}
 	gone := []string{
 		"home/models/waldo-code-1-r0003-merge-0123456789ab",
 		"home/models/waldo-code-1-r0004-python-alice",
 		"home/work/code-1/exports/waldo-code-1-r0004-python-alice",
 		"store/code-1/alice/waldo-code-1-r0004-python-alice",
-		"store/code-1/bob/waldo-code-1-r0003-merge",
+		"store/code-1/bob/waldo-code-1-r0003-merge-0123456789ab",
 	}
 	kept := []string{
 		"home/models/waldo-code-1-r0004-merge-0123456789ab", // round 0 trains from it
-		"home/work/code-2/fetched/_plan/waldo-code-1-r0004-merge",
+		"home/work/code-2/fetched/_plan/waldo-code-1-r0004-merge-0123456789ab",
 		"home/models/waldo-code-2-r0000-go-alice",
-		"store/code-1/bob/waldo-code-1-r0004-merge",
+		"store/code-1/bob/waldo-code-1-r0004-merge-0123456789ab",
 	}
 	if err := os.MkdirAll(joiner.runDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -138,12 +138,12 @@ func TestPruneLeavesARunStillGoingPastTheBase(t *testing.T) {
 	var log bytes.Buffer
 	runs := filepath.Join(home, "clone", "runs")
 	joiner := &Joiner{Home: home, Identity: "alice", Log: &log, runDir: filepath.Join(runs, "code-2"),
-		plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-1-r0003-merge"}}}
+		plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-1-r0003-merge-0123456789ab"}}}
 	if err := os.MkdirAll(roundDir(filepath.Join(runs, "code-1"), 4), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	gone := []string{
-		"store/code-1/bob/waldo-code-1-r0002-merge",
+		"store/code-1/bob/waldo-code-1-r0002-merge-0123456789ab",
 		"home/models/waldo-code-1-r0002-go-alice",
 	}
 	kept := []string{
@@ -180,7 +180,7 @@ func TestPruneLeavesARunStillGoingPastTheBase(t *testing.T) {
 func TestPruneKeepsTheRunsOwnWorkWhenItsDirectoryHadTheRunBefore(t *testing.T) {
 	home, store := t.TempDir(), t.TempDir()
 	joiner := &Joiner{Home: home, Identity: "alice", Log: &bytes.Buffer{}, runDir: filepath.Join(home, "clone", "runs", "code"),
-		plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-r0009-merge"}}}
+		plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-r0009-merge-0123456789ab"}}}
 	if err := os.MkdirAll(joiner.runDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -206,10 +206,10 @@ func TestPruneDeletesEveryEndedSegmentAllButALiveRunsBase(t *testing.T) {
 	var log bytes.Buffer
 	runs := filepath.Join(home, "clone", "runs")
 	joiner := &Joiner{Home: home, Identity: "alice", Log: &log, runDir: filepath.Join(runs, "code-7"),
-		plan: Plan{Name: "code-7", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-6-r0003-merge"}}}
-	for run, base := range map[string]string{"code-3": "", "code-4": "waldo-code-3-r0003-merge", "code-5": "waldo-code-4-r0003-merge",
-		"diloco-1": "waldo-code-4-r0003-merge", "code-6": "waldo-diloco-1-r0003-merge", "diloco-2": "waldo-code-5-r0003-merge",
-		"code-7": "waldo-code-6-r0003-merge"} {
+		plan: Plan{Name: "code-7", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-6-r0003-merge-0123456789ab"}}}
+	for run, base := range map[string]string{"code-3": "", "code-4": "waldo-code-3-r0003-merge-0123456789ab", "code-5": "waldo-code-4-r0003-merge-0123456789ab",
+		"diloco-1": "waldo-code-4-r0003-merge-0123456789ab", "code-6": "waldo-diloco-1-r0003-merge-0123456789ab", "diloco-2": "waldo-code-5-r0003-merge-0123456789ab",
+		"code-7": "waldo-code-6-r0003-merge-0123456789ab"} {
 		file := "join:\n  name: " + run + "\n"
 		if base != "" {
 			file += "  base:\n    model: " + base + "\n"
@@ -233,21 +233,21 @@ func TestPruneDeletesEveryEndedSegmentAllButALiveRunsBase(t *testing.T) {
 		"home/models/waldo-code-5-r0003-mix-2-alice",
 		"home/models/waldo-diloco-1-r0003-merge-0123456789ab",
 		"home/work/code-5/exports/waldo-code-5-r0003-mix-2-alice",
-		"home/work/code-5/fetched/bob/waldo-code-5-r0002-merge",
-		"home/work/diloco-1/exports/waldo-diloco-1-r0003-merge",
-		"store/code-4/bob/waldo-code-4-r0003-merge",
+		"home/work/code-5/fetched/bob/waldo-code-5-r0002-merge-0123456789ab",
+		"home/work/diloco-1/exports/waldo-diloco-1-r0003-merge-0123456789ab",
+		"store/code-4/bob/waldo-code-4-r0003-merge-0123456789ab",
 		"store/code-5/bob/waldo-code-5-r0003-mix-1-bob",
-		"store/diloco-1/alice/waldo-diloco-1-r0003-merge",
+		"store/diloco-1/alice/waldo-diloco-1-r0003-merge-0123456789ab",
 	}
 	kept := []string{
 		"home/models/waldo-code-5-r0003-merge-0123456789ab", // diloco-2, still live, starts from it
-		"home/work/code-5/exports/waldo-code-5-r0003-merge",
-		"store/code-5/bob/waldo-code-5-r0003-merge",
+		"home/work/code-5/exports/waldo-code-5-r0003-merge-0123456789ab",
+		"store/code-5/bob/waldo-code-5-r0003-merge-0123456789ab",
 		"home/models/waldo-code-6-r0003-merge-0123456789ab", // this run's round 0 trains from it
 		"home/models/waldo-code-7-r0000-mix-1-alice",
 		"home/models/waldo-diloco-2-r0000-mix-1-alice",
 		"store/diloco-2/bob/waldo-diloco-2-r0000-mix-1-bob",
-		"home/models/waldo-other-r0000-merge", // no run of that name in this runs repo
+		"home/models/waldo-other-r0000-merge-0123456789ab", // no run of that name in this runs repo
 	}
 	at := pruneFixture(t, home, store, gone, kept)
 
@@ -279,7 +279,7 @@ func TestPruneDeletesAnEndedRunBesideAFirstSegment(t *testing.T) {
 	writeRuns(t, runs, map[string]string{"code-1": "", "py-hello": ""}, []string{"py-hello"}, nil)
 	gone := []string{"home/models/waldo-py-hello-r0003-merge-0123456789ab", "store/py-hello/bob/waldo-py-hello-r0004-go-bob"}
 	kept := []string{"home/models/waldo-code-1-r0000-go-alice",
-		"store/py-hello/bob/waldo-py-hello-r0004-merge", // nothing starts from py-hello yet: its final merge is its line's latest
+		"store/py-hello/bob/waldo-py-hello-r0004-merge-0123456789ab", // nothing starts from py-hello yet: its final merge is its line's latest
 		"home/models/waldo-py-hello-r0004-merge-0123456789ab"}
 	at := pruneFixture(t, home, store, gone, kept)
 
@@ -321,7 +321,7 @@ func writeRuns(t *testing.T, runs string, bases map[string]string, ended []strin
 // A base whose run part is "." or ".." names no run: nothing goes outside this run's own rounds, not the home it would
 // climb to.
 func TestPruneTakesOnlyARunNameFromTheBase(t *testing.T) {
-	for _, base := range []string{"waldo-..-r0001-merge", "waldo-.-r0001-merge"} {
+	for _, base := range []string{"waldo-..-r0001-merge-0123456789ab", "waldo-.-r0001-merge-0123456789ab"} {
 		home, store := t.TempDir(), t.TempDir()
 		var log bytes.Buffer
 		joiner := &Joiner{Home: home, Identity: "alice", Log: &log, runDir: filepath.Join(home, "clone", "runs", "code-2"),
@@ -347,8 +347,8 @@ func TestPruneKeepsEveryLiveRunsBase(t *testing.T) {
 	home, store := t.TempDir(), t.TempDir()
 	runs := filepath.Join(home, "clone", "runs")
 	// code-1 goes on at round 5; fork starts from its round 3. b and c both start from a, which isn't going on.
-	writeRuns(t, runs, map[string]string{"code-1": "", "fork": "waldo-code-1-r0003-merge", "a": "",
-		"b": "waldo-a-r0005-merge", "c": "waldo-a-r0003-merge"}, nil, nil)
+	writeRuns(t, runs, map[string]string{"code-1": "", "fork": "waldo-code-1-r0003-merge-0123456789ab", "a": "",
+		"b": "waldo-a-r0005-merge-0123456789ab", "c": "waldo-a-r0003-merge-0123456789ab"}, nil, nil)
 	kept := []string{
 		"store/code-1/bob/waldo-code-1-r0003-merge-0123456789ab",
 		"home/models/waldo-code-1-r0003-merge-0123456789ab",
@@ -362,7 +362,7 @@ func TestPruneKeepsEveryLiveRunsBase(t *testing.T) {
 	(&Joiner{Home: home, Identity: "alice", Log: &bytes.Buffer{}, runDir: filepath.Join(runs, "code-1"),
 		plan: Plan{Name: "code-1", Store: "file://" + store}}).prune(State{Rounds: []Round{merged, merged, merged, merged, merged, {}}})
 	(&Joiner{Home: home, Identity: "alice", Log: &bytes.Buffer{}, runDir: filepath.Join(runs, "b"),
-		plan: Plan{Name: "b", Store: "file://" + store, Base: &PlanBase{Model: "waldo-a-r0005-merge"}}}).prune(State{Rounds: []Round{{}}})
+		plan: Plan{Name: "b", Store: "file://" + store, Base: &PlanBase{Model: "waldo-a-r0005-merge-0123456789ab"}}}).prune(State{Rounds: []Round{{}}})
 
 	checkPruned(t, at, gone, kept)
 }
@@ -374,13 +374,13 @@ func TestPruneKnowsRunsByTheirRunFilesNames(t *testing.T) {
 	home, store := t.TempDir(), t.TempDir()
 	var log bytes.Buffer
 	runs := filepath.Join(home, "clone", "runs")
-	writeRuns(t, runs, map[string]string{"code-1": "", "old": "", "code-2": "waldo-code-1-r0003-merge"}, []string{"old"},
+	writeRuns(t, runs, map[string]string{"code-1": "", "old": "", "code-2": "waldo-code-1-r0003-merge-0123456789ab"}, []string{"old"},
 		map[string]string{"code-1": "exp", "old": "code-1-was"})
 	if err := os.MkdirAll(roundDir(filepath.Join(runs, "exp"), 4), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	joiner := &Joiner{Home: home, Identity: "alice", Log: &log, runDir: filepath.Join(runs, "code-2"),
-		plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-1-r0003-merge"}}}
+		plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-1-r0003-merge-0123456789ab"}}}
 	kept := []string{"store/code-1/bob/waldo-code-1-r0004-merge-0123456789ab", "home/work/code-1/exports/waldo-code-1-r0005-go-alice"}
 	gone := []string{"home/models/waldo-old-r0001-merge-0123456789ab"}
 	kept = append(kept, "home/models/waldo-old-r0002-merge-0123456789ab") // old's latest merge, which nothing starts from
@@ -424,7 +424,7 @@ func TestPruneDeletesNothingBesideARunFileItCannotRead(t *testing.T) {
 func TestPruneKeepsTheLatestFinalMergeOfALine(t *testing.T) {
 	home, store := t.TempDir(), t.TempDir()
 	runs := filepath.Join(home, "clone", "runs")
-	writeRuns(t, runs, map[string]string{"code-1": "", "code-2": "waldo-code-1-r0003-merge", "other": ""}, []string{"code-1", "code-2"}, nil)
+	writeRuns(t, runs, map[string]string{"code-1": "", "code-2": "waldo-code-1-r0003-merge-0123456789ab", "other": ""}, []string{"code-1", "code-2"}, nil)
 	joiner := &Joiner{Home: home, Identity: "alice", Log: &bytes.Buffer{}, runDir: filepath.Join(runs, "other"),
 		plan: Plan{Name: "other", Store: "file://" + store}}
 	gone := []string{
@@ -455,7 +455,7 @@ func TestPruneLeavesARunWithRoundsLeftInItsPlan(t *testing.T) {
 	} {
 		home, store := t.TempDir(), t.TempDir()
 		runs := filepath.Join(home, "clone", "runs")
-		writeRuns(t, runs, map[string]string{"code-2": "waldo-code-1-r0001-merge"}, nil, nil)
+		writeRuns(t, runs, map[string]string{"code-2": "waldo-code-1-r0001-merge-0123456789ab"}, nil, nil)
 		if err := os.MkdirAll(filepath.Join(runs, "code-1"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -463,7 +463,7 @@ func TestPruneLeavesARunWithRoundsLeftInItsPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 		joiner := &Joiner{Home: home, Identity: "alice", Log: &bytes.Buffer{}, runDir: filepath.Join(runs, "code-2"),
-			plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-1-r0001-merge"}}}
+			plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: "waldo-code-1-r0001-merge-0123456789ab"}}}
 		gone := []string{"store/code-1/bob/waldo-code-1-r0000-merge-0123456789ab"}
 		kept := []string{"store/code-1/bob/waldo-code-1-r0001-go-bob", "home/work/code-1/exports/waldo-code-1-r0001-go-alice"}
 		at := pruneFixture(t, home, store, gone, kept)
@@ -472,4 +472,22 @@ func TestPruneLeavesARunWithRoundsLeftInItsPlan(t *testing.T) {
 
 		t.Run(name, func(t *testing.T) { checkPruned(t, at, gone, kept) })
 	}
+}
+
+// A base is a merge as close names it, with its hash. The run it came from went on a round past it, then ended: before
+// this run's round 0 is agreed, the base stays, in the models and in the store its URL names, and the rest goes.
+func TestPruneKeepsTheBaseOfARunThatWentOnAndEnded(t *testing.T) {
+	home, store := t.TempDir(), t.TempDir()
+	runs := filepath.Join(home, "clone", "runs")
+	base := "waldo-code-1-r0003-merge-0123456789ab"
+	writeRuns(t, runs, map[string]string{"code-1": "", "code-2": base}, []string{"code-1"}, nil)
+	joiner := &Joiner{Home: home, Identity: "alice", Log: &bytes.Buffer{}, runDir: filepath.Join(runs, "code-2"),
+		plan: Plan{Name: "code-2", Store: "file://" + store, Base: &PlanBase{Model: base}}}
+	gone := []string{"store/code-1/bob/waldo-code-1-r0004-merge-aaaaaaaaaaaa", "home/models/waldo-code-1-r0004-merge-aaaaaaaaaaaa-fedcba987654"}
+	kept := []string{"store/code-1/bob/" + base, "home/models/" + base + "-fedcba987654"}
+	at := pruneFixture(t, home, store, gone, kept)
+
+	joiner.prune(State{Rounds: []Round{{}}})
+
+	checkPruned(t, at, gone, kept)
 }
