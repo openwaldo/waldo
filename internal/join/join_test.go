@@ -811,7 +811,8 @@ func TestASubmissionPinningAMergesFilesIsRefused(t *testing.T) {
 	if !validSubmission(submissionFixture("all", "alice"), plan, 0, "bootstrap") {
 		t.Fatal("the fixture is refused")
 	}
-	for _, file := range []string{model.MomentumFile, model.RoundFile} {
+	// In any case: a case-insensitive filesystem, as the Macs', takes Momentum.safetensors for momentum.safetensors.
+	for _, file := range []string{model.MomentumFile, model.RoundFile, "Momentum.safetensors", "join-round.json"} {
 		submission := submissionFixture("all", "mallory")
 		submission.Files[file] = strings.Repeat("c", 64)
 		if validSubmission(submission, plan, 0, "bootstrap") {

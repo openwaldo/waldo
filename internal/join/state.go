@@ -287,7 +287,18 @@ func validFiles(files map[string]string, modelSHA256 string) bool {
 func validSubmission(record Submission, plan Plan, number int, stage string) bool {
 	return record.Kind == SubmissionKind && record.Schema == RecordSchema && record.Run == plan.Name && record.Stage == stage &&
 		slices.Contains(plan.RoundUnits(stage), record.Unit) && record.Model == roundModel(plan.Name, number, record.Unit+"-"+record.Identity) &&
-		validFiles(record.Files, record.ModelSHA256) && record.Files[model.MomentumFile] == "" && record.Files[model.RoundFile] == "" // a merge's, not trained weights'
+		validFiles(record.Files, record.ModelSHA256) && !pinsAMergesFile(record.Files)
+}
+
+// pinsAMergesFile is true for a file a merge writes, not trained weights, in any case: a case-insensitive filesystem,
+// as the Macs', takes Momentum.safetensors for momentum.safetensors.
+func pinsAMergesFile(files map[string]string) bool {
+	for name := range files {
+		if strings.EqualFold(name, model.MomentumFile) || strings.EqualFold(name, model.RoundFile) {
+			return true
+		}
+	}
+	return false
 }
 
 func gated(record MergeRecord, gate *Gate) bool {
