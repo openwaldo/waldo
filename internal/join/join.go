@@ -273,16 +273,22 @@ func (joiner *Joiner) rebase(ctx context.Context) (bool, error) {
 			}
 			return false, nil
 		}
-		unmerged, unmergedErr := joiner.git(ctx, joiner.clone, "ls-files", "--unmerged")
+		unmerged, unmergedErr := joiner.git(ctx, joiner.clone, "ls-files", "--unmerged", "-z")
 		if _, abortErr := joiner.git(ctx, joiner.clone, "rebase", "--abort"); abortErr != nil {
 			return false, err // no rebase stopped on a conflict; the pull itself failed
 		}
 		// The first stop may be a rebase a killed pass left under way.
 		if attempt > 0 {
-			// Joiners commit only records, so a conflict is another identity's record, of this run or another the
-			// clone serves, at the path of an unpushed one: its slot is lost. A stop without one keeps the record.
-			if unmergedErr != nil || strings.TrimSpace(unmerged) == "" {
+			if unmergedErr != nil || unmerged == "" {
 				return false, fmt.Errorf("pull --rebase stopped without a conflict in %s: %w", joiner.clone, err)
+			}
+			// A claim's path is the only one two honest identities both write: another's claim there, of this run
+			// or another the clone serves, won its slot. Anything else conflicting lost no slot, and the record stays.
+			for _, entry := range strings.Split(strings.TrimSuffix(unmerged, "\x00"), "\x00") {
+				_, path, _ := strings.Cut(entry, "\t")
+				if filepath.Base(filepath.Dir(path)) != "claims" {
+					return false, fmt.Errorf("the runs repo's %s conflicts with this clone's unpushed commits; settle it in %s: %w", path, joiner.clone, err)
+				}
 			}
 			return true, joiner.standDown(ctx)
 		}

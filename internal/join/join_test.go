@@ -821,6 +821,56 @@ func TestASubmissionPinningAMergesFilesIsRefused(t *testing.T) {
 	}
 }
 
+// Only a claim's path is one two honest identities both write. A conflict anywhere else, a file outside the records
+// or another identity's junk at this one's own submission path, lost no slot: the unpushed record stays, and the
+// pass says why it can't go on.
+func TestSyncKeepsARecordWhenTheConflictIsntAClaim(t *testing.T) {
+	for _, path := range []string{"README", "runs/r/rounds/round-0000/submissions/u0-bob.yaml"} {
+		t.Run(path, func(t *testing.T) {
+			work := t.TempDir()
+			run := func(directory string, args ...string) {
+				t.Helper()
+				command := exec.Command("git", args...)
+				command.Dir = directory
+				command.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+				if output, err := command.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v: %s", args, err, output)
+				}
+			}
+			write := func(path, text string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run(work, "init", "-q", "--bare", "-b", "main", "runs.git")
+			run(work, "clone", "-q", "runs.git", "seed")
+			run(filepath.Join(work, "seed"), "commit", "-q", "--allow-empty", "-m", "seed")
+			run(filepath.Join(work, "seed"), "push", "-q", "origin", "main")
+			for _, identity := range []string{"bob", "carol"} {
+				run(work, "clone", "-q", "runs.git", identity)
+				write(filepath.Join(work, identity, path), identity+"\n")
+				run(filepath.Join(work, identity), "add", ".")
+				run(filepath.Join(work, identity), "commit", "-q", "-m", "by "+identity)
+			}
+			run(filepath.Join(work, "carol"), "push", "-q")
+			joiner := &Joiner{clone: filepath.Join(work, "bob"), run: "runs/r"}
+
+			err := joiner.sync(t.Context())
+
+			if err == nil || !strings.Contains(err.Error(), path) {
+				t.Fatalf("sync = %v; it must say the conflict at %s stops it", err, path)
+			}
+			if data, err := os.ReadFile(filepath.Join(work, "bob", path)); err != nil || string(data) != "bob\n" {
+				t.Fatalf("bob's clone holds %q, %v; his unpushed commit stays", data, err)
+			}
+		})
+	}
+}
+
 // A clone serves every run of its repo. A cut-short pass of another run left a claim that lost its slot: this run's
 // sync stands down and carries on, as that run's own would.
 func TestSyncRecoversFromAnotherRunsClaimThatLostItsSlot(t *testing.T) {
