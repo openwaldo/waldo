@@ -142,7 +142,11 @@ func verifyConfiguration(value any) error {
 	switch v := value.(type) {
 	case map[string]any:
 		for key, item := range v {
-			if key == "auto_map" || key == "_attn_implementation_internal" || key == "trust_remote_code" || key == "custom_pipelines" || key == "_auto_class" {
+			switch key {
+			case "auto_map", "trust_remote_code", "custom_pipelines", "_auto_class",
+				"_attn_implementation", "_attn_implementation_internal", "attn_implementation",
+				"_experts_implementation", "_experts_implementation_internal", "experts_implementation",
+				"quantization_config":
 				return fmt.Errorf("published JSON contains remote-code hook %s", key)
 			}
 			if err := verifyConfiguration(item); err != nil {

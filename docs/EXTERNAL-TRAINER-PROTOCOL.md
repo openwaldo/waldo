@@ -53,7 +53,9 @@ hash-verified checkpoints; a PyTorch trainer must use `weights_only=True`.
 
 Completion names exactly one `model.safetensors` and optionally JSON
 configuration/tokenizer assets. WALDO parses headers, scans floating tensors
-for NaN/Inf, checks all file hashes and rejects remote-code hooks. With held-out
+for NaN/Inf, checks all file hashes and rejects remote-code hooks and kernel
+selectors (the [published JSON key list](MODEL-EXPORTS.md#external-trainer-models)),
+including `quantization_config`; published weights are unquantized. With held-out
 evaluation, the selection is the lowest loss (earliest tie), or the final step
 when requested. The selected file must be reloaded and evaluated; its loss
 must agree with the selected checkpoint within max(0.02, 1%).

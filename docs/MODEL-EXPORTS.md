@@ -549,9 +549,13 @@ External models support `waldo` export for either trainer output profile.
 `huggingface` export requires the manifest's `output: huggingface`, including
 `config.json`, `tokenizer.json` and the verified `model.safetensors`. These
 files are copied without conversion or generated Python bindings. Published
-JSON rejects `auto_map`, `_attn_implementation_internal` and
-`trust_remote_code`, including nested hooks. The trainer promises a built-in
-Transformers architecture and tokenizer that load without remote code.
+JSON rejects `auto_map`, `trust_remote_code`, `custom_pipelines`, `_auto_class`,
+`_attn_implementation`, `_attn_implementation_internal`, `attn_implementation`,
+`_experts_implementation`, `_experts_implementation_internal`,
+`experts_implementation` and `quantization_config`, including nested keys.
+WALDO publishes unquantized Safetensors; these selectors can load Hub kernels.
+The trainer promises a built-in Transformers architecture and tokenizer that
+load without remote code.
 `mlx`, `gguf` and `ollama` refuse external models.
 
 For `output: huggingface`, completion requires published `config.json` with a

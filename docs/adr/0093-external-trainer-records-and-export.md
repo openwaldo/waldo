@@ -53,8 +53,11 @@ require validation and export without WALDO's built-in tensor converters.
   restores them without tensor normalization or changing plan identity. Other
   historical public artifacts retain their paths; recovery files are omitted.
   A local import name is a directory alias, not a new immutable model name.
-- Reject auto_map, _attn_implementation_internal and remote-code hooks in
-  configuration/tokenizer JSON; loading must not require trust_remote_code.
+- Reject `auto_map`, `trust_remote_code`, `custom_pipelines`, `_auto_class`,
+  `_attn_implementation`, `_attn_implementation_internal`, `attn_implementation`,
+  `_experts_implementation`, `_experts_implementation_internal`,
+  `experts_implementation` and `quantization_config` in configuration/tokenizer
+  JSON, including nested keys; publish unquantized weights without remote code.
   mlx, gguf and ollama exports refuse external models before conversion.
 
 ## Consequences

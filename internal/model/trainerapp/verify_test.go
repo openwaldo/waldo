@@ -4,6 +4,7 @@ package trainerapp
 
 import (
 	"encoding/binary"
+	"fmt"
 	"github.com/openwaldo/waldo/internal/model/application"
 	"github.com/openwaldo/waldo/internal/training"
 	"math"
@@ -370,4 +371,60 @@ func TestPublishedHuggingFaceProfile(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCompletionRejectsKernelSelectors(t *testing.T) {
+	ctx, req := setup(t, "ok")
+	c, err := Open(ctx, req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := begin(t, c)
+	candidates := map[int64]CheckpointReference{}
+	complete, err := c.Train(ctx, b, evals(), source, func(e Event) error {
+		if e.DurableCheckpoint != nil {
+			candidates[e.Step] = *e.DurableCheckpoint
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := append([]Artifact(nil), complete.Artifacts...)
+	check := func(t *testing.T, raw []byte, key string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(b.Paths.Artifacts, "config.json"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		complete.Artifacts = append(append([]Artifact(nil), original...), Artifact{Artifact: training.Artifact{Path: "config.json", SHA256: application.Digest(raw), Bytes: int64(len(raw))}, Role: "configuration", Format: "json"})
+		err := verifyCompletionFiles(complete, b, candidates, nil)
+		if key == "" {
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		if training.WorkerErrorClass(err) != training.WorkerErrorArtifactIntegrity || !strings.Contains(err.Error(), key) {
+			t.Fatalf("expected integrity refusal for %s, got %v", key, err)
+		}
+	}
+	for _, key := range []string{"_attn_implementation", "attn_implementation", "_experts_implementation", "_experts_implementation_internal", "experts_implementation", "quantization_config"} {
+		for _, nested := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/nested=%t", key, nested), func(t *testing.T) {
+				raw := fmt.Sprintf(`{"%s":null}`, key)
+				if nested {
+					raw = `{"text_config":[` + raw + `]}`
+				}
+				check(t, []byte(raw), key)
+			})
+		}
+	}
+	t.Run("plain", func(t *testing.T) { check(t, []byte(`{"model_type":"qwen3"}`), "") })
+	t.Run("reference", func(t *testing.T) {
+		raw, err := os.ReadFile("../testdata/qwen3-published-config.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, raw, "")
+	})
 }

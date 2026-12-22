@@ -12,7 +12,25 @@ import (
 )
 
 func TestExternalPublicationRevalidatesAssets(t *testing.T) {
+	reference, err := os.ReadFile("testdata/qwen3-published-config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct{ name, filename, content string }{
+		{"_attn_implementation", "config.json", `{"_attn_implementation":null}`},
+		{"_attn_implementation-nested", "config.json", `{"text_config":[{"_attn_implementation":null}]}`},
+		{"attn_implementation", "config.json", `{"attn_implementation":null}`},
+		{"attn_implementation-nested", "config.json", `{"text_config":[{"attn_implementation":null}]}`},
+		{"_experts_implementation", "config.json", `{"_experts_implementation":null}`},
+		{"_experts_implementation-nested", "config.json", `{"text_config":[{"_experts_implementation":null}]}`},
+		{"_experts_implementation_internal", "config.json", `{"_experts_implementation_internal":null}`},
+		{"_experts_implementation_internal-nested", "config.json", `{"text_config":[{"_experts_implementation_internal":null}]}`},
+		{"experts_implementation", "config.json", `{"experts_implementation":null}`},
+		{"experts_implementation-nested", "config.json", `{"text_config":[{"experts_implementation":null}]}`},
+		{"quantization_config", "config.json", `{"quantization_config":null}`},
+		{"quantization_config-nested", "config.json", `{"text_config":[{"quantization_config":null}]}`},
+		{"plain", "config.json", `{"model_type":"qwen3"}`},
+		{"reference", "config.json", string(reference)},
 		{"auto-map", "config.json", `{"auto_map":{}}`},
 		{"attention", "config.json", `{"_attn_implementation_internal":"custom"}`},
 		{"nested-hook", "tokenizer_config.json", `{"nested":[{"trust_remote_code":false}]}`},
@@ -38,7 +56,14 @@ func TestExternalPublicationRevalidatesAssets(t *testing.T) {
 				}
 			}
 			destination := filepath.Join(t.TempDir(), "package")
-			if _, err := Export(root, "fixture", destination); err == nil {
+			_, err := Export(root, "fixture", destination)
+			if test.name == "plain" || test.name == "reference" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil {
 				t.Fatal("unsafe publication accepted")
 			}
 			if _, err := os.Stat(destination); !os.IsNotExist(err) {
