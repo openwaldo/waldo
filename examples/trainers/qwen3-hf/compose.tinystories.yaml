@@ -4,13 +4,13 @@ schema: 1
 trainer:
   source:
     repository: https://github.com/kyleishie/waldo.git
-    commit: 1c04a9e88fde843b78399f295c91d5742f439b97
+    commit: ad34e11cb8a2be7fd22e88f59bbd88a97e2e053c
     path: examples/trainers/qwen3-hf
   environment: cuda
 tokenizer:
   source:
     repository: https://github.com/kyleishie/waldo.git
-    commit: 1c04a9e88fde843b78399f295c91d5742f439b97
+    commit: ad34e11cb8a2be7fd22e88f59bbd88a97e2e053c
     path: examples/trainers/qwen3-hf/qwen3_hf/qwen_tokenizer
   configuration:
     tokenizer.json: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
