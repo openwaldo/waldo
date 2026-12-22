@@ -95,7 +95,6 @@ titan_python=""
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
 . "$repo_root/testing/interpreter.sh"
-[ -n "$(waldo_test_python_candidates)" ] || { echo "testing: TorchTitan hostfile acceptance skipped (no python3 or python on PATH; set WALDO_PYTHON)"; exit 0; }
 for candidate in $(waldo_test_python_candidates); do
   [ -n "$candidate" ] && [ -x "$candidate" ] || continue
   if "$candidate" -c 'import torch,torchtitan; from torchtitan.distributed import ParallelDims; assert torch.cuda.is_available() and torch.cuda.device_count() > 0' >/dev/null 2>&1; then
