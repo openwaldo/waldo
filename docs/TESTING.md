@@ -313,9 +313,9 @@ WALDO_E2E_EXTERNAL_QWEN3=1 WALDO_APPLICATION_PYTHON=/path/to/python3.12 \
   --output /path/to/new-results --commit <full-source-commit> --environment cpu
 ```
 
-Use `cuda` on GB10, or `cuda-amd64 --processes 2` on an allocated two-GPU Linux
-AMD64 host with `CUDA_VISIBLE_DEVICES=0,1`. The reference locks require Python
-3.12.3. Hosts without Go need nothing extra; `WALDO_TEST_PYTHON_HELPER` may still name
+The `cpu` and `cuda` environments install on Linux ARM64 and AMD64. Use `cuda`
+on GB10, or `cuda --processes 2` on an allocated two-GPU host with
+`CUDA_VISIBLE_DEVICES=0,1`. The reference locks require Python 3.12.3. Hosts without Go need nothing extra; `WALDO_TEST_PYTHON_HELPER` may still name
 an executable that prints the interpreter path.
 The harness checks interrupted/complete attempts, unchanged run BOMs,
 byte-identical control/resume weights, step-zero evaluation without new runs,

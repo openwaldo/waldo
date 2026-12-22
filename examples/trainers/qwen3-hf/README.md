@@ -16,9 +16,10 @@ remote code. Generated Hugging Face tokenizer assets encode the same bytes. Spec
 are reserved by WALDO/model configuration; literal special-token spellings
 remain ordinary text, and the codec adds no special tokens automatically.
 
-Select `cpu` or `cuda` on Linux ARM64; `cpu-amd64` or `cuda-amd64` on Linux AMD64.
-All four locks pin Python 3.12.3, PyTorch 2.10.0 and Transformers 5.3.0; CUDA
-uses the cu128 wheels. Regenerate each lock with the command in its header.
+Select `cpu` or `cuda` on Linux ARM64 or AMD64. Each lock is universal: it lists
+the wheels for both architectures and WALDO installs the ones matching the host.
+Both locks pin Python 3.12.3, PyTorch 2.10.0 and Transformers 5.3.0; CUDA uses
+the cu128 wheels. Regenerate each lock with the command in its header.
 Set `WALDO_APPLICATION_PYTHON` to a Python 3.12.3 interpreter with pip and venv;
 WALDO installs and verifies the named lock itself.
 
