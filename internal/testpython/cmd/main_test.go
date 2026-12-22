@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -154,9 +155,10 @@ func TestShellEnvironmentHelperWithoutGo(t *testing.T) {
 	}
 }
 
-// The hostfile acceptance script skips with a reason, never exit 1, when the
-// host has no interpreter at all (here: only the tools the script itself needs).
-func TestHostfileScriptSkipsWithoutInterpreter(t *testing.T) {
+// The hostfile acceptance script runs only when a hostfile is passed, so a host
+// with no interpreter at all (here: only the tools the script itself needs) is a
+// failure with a reason, never a skip.
+func TestHostfileScriptFailsWithoutInterpreter(t *testing.T) {
 	bin := t.TempDir()
 	for _, tool := range []string{"awk", "dirname", "uname"} {
 		path, err := exec.LookPath(tool)
@@ -181,8 +183,10 @@ func TestHostfileScriptSkipsWithoutInterpreter(t *testing.T) {
 	command := exec.Command("/bin/sh", script, hostfile, "indexes/small")
 	command.Env = []string{"PATH=" + bin}
 	output, err := command.CombinedOutput()
-	if err != nil || !strings.Contains(string(output), "skipped") {
-		t.Fatalf("expected clean skip: %q %v", output, err)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || strings.Contains(string(output), "skipped") ||
+		!strings.Contains(string(output), "requires a usable GPU TorchTitan runtime") {
+		t.Fatalf("expected exit 1 with a reason: %q %v", output, err)
 	}
 }
 
