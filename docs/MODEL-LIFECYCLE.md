@@ -566,7 +566,7 @@ attempt without one remains terminal and is restarted as a new run.
   architecture, backend, objective, parameters, and execution environment
   before launch. It is schema 1, or schema 2 when its optimizer records
   `bias_correction` or `max_grad_norm`, which a waldo from before them can't
-  re-hash. It also pins `PREFLIGHT.json`, which records the exact
+  re-hash ([ADR 0093](adr/0093-mark-a-run-bom-with-newer-optimizer-settings.md)). It also pins `PREFLIGHT.json`, which records the exact
   held-out row selection, any partial-record byte split, any available exact
   row-selection accounting, and any epoch-derived optimizer-step count. An exact
   retry reuses that verified result instead of repeating its indexed reads (or

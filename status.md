@@ -21,7 +21,11 @@ Done: rebased onto upstream main c07ed8a as a straight line (2026-12-21; the tre
   bytes and an identity's home serves every runs repo it joins (05aae1a); a rebase stands down on
   any run's lost slot (78da152); one NaN (d37e23b); a run BOM with bias_correction or max_grad_norm
   is schema 2 (09c46c5); merge files refused in any case (ebf3ee0); a killed compose's leftovers
-  swept (bdffb50); a gate on a stage without rounds adds none (fc36e8a); a test nit (dac1152).
+  swept (bdffb50); a gate on a stage without rounds adds none (fc36e8a); a test nit (dac1152). A
+  vet of those (2026-12-22), fixes 1-5 the user's pick: a rebase stands down only on claims
+  (1e43fe4: standing down on any conflict let junk at an identity's own path drop its submission),
+  two names for one file refused (5c93869), the sweep lists the root (adcbf4c), ADR 0093 for run BOM
+  schema 2 and the PR draft's account of it corrected.
   ADR 0092 records the outer step; docs/JOIN-DILOCO-PLAN.md is out. The PR description is below.
 Next: (`./testing/all.sh` passes at 0879acb, Linux arm64) the user's sign-off with
   `git rebase --signoff` from upstream main, every commit kept, no squash (the user's call,
@@ -52,6 +56,18 @@ Found:
 - For join-etc (the vet, 2026-12-21): work an earlier waldo kept under a run's directory name,
   `work/<directory>`, is never removed; the removal was reverted (fa04a2f) because the home serves
   every runs repo an identity joins. Propose: remove it only when every entry in it is that run's.
+- For join-etc (the vet, 2026-12-22): `standDown` resets the clone to upstream, so an unpushed commit
+  that conflicts with nothing goes too, when a clone holds two (two runs of one repo, or two `join`
+  processes in one clone). Repro: the vet's TestAdversaryStandDownDropsANonConflictingRecord, saved
+  at /tmp/claude-1000/s/658423086450/scratchpad/vet5-tests/adversary_join_test.go. Propose: skip only
+  the stopped commit (`git rebase --skip`) and keep the rest; a lock on the clone.
+- For join-etc (the vet, 2026-12-22; older than this branch's fixes): a pass killed between writing a
+  signed record and committing it leaves the file untracked: the clone reads it as valid, and once
+  another identity commits that path every sync fails ("untracked working tree files would be
+  overwritten"). Propose: sync cleans uncommitted files under the runs tree first.
+- For join-etc (the vet, 2026-12-22; on main since 2a24a44): any file at `merges/<identity>.yaml`,
+  signed or not, marks that identity merged (internal/join/state.go:167), so junk there stops it
+  closing the slot it won. Propose: count only validly signed merges.
 - `internal/modelquant`'s `TestProbeVersionExcusesOnlyTheUsageRefusal` crashes a shell with SIGSEGV on
   purpose, and where core dumps are on (this container: `ulimit -c` unlimited, `core_pattern` core)
   each `./testing/all.sh` leaves a 400 KB `internal/modelquant/core`. Fix, on main: `ulimit -c 0`
@@ -93,9 +109,10 @@ it's one review.
 - **Tokenizer.** A run's tokenizer `artifact_path` names a file in the run directory, not a link out
   of it, pinned with the run file. The tokenizer's training sample takes repeated content once.
 - **Git.** Unpushed records replay under the identity's name, so a rebase works on a machine with no
-  git identity of its own. A rebase that stops on a conflict with another identity's record, of any
-  run the clone serves, stands down as a lost slot; one stopped by anything else keeps the unpushed
-  record and says why. A submission pinning a merge's file, in any case of its name, is refused.
+  git identity of its own. A rebase that stops only on other identities' claims, of any run the clone
+  serves, stands down as a lost slot; one stopped by anything else keeps the unpushed record and says
+  where. A submission pinning a merge's file, in any case of its name, is refused, and so is any record
+  pinning two file names that differ only in case.
 
 **Training and config**
 - `bias_correction: true` in a compose's training parameters makes MLX's AdamW apply bias correction,
@@ -135,7 +152,7 @@ kyleishie, thank you; each comment is answered in its thread. The workers take G
 `gpu.throttle`; a bad live setting no longer locks out the command that fixes it; `bias_correction:
 false` on PyTorch fails before launch; MLX gets the keyword only when it's on; the docs name
 `bias_correction`'s default and say a short `checkpoint-minutes` saves every step; errors use one
-spelling of the key; a `pull --rebase` stopped by anything but another identity's record no longer
+spelling of the key; a `pull --rebase` stopped by anything but another identity's claim no longer
 reads as a lost slot.
 
 #### Compatibility
@@ -146,9 +163,10 @@ reads as a lost slot.
 - A waldo from before this reads an outer step's schema-2 `MERGE.json` as its plain mean, and drops
   `momentum.safetensors` on pull; it refuses a run file with `merge:`, so every identity in a run
   with the outer step is on this one.
-- A run BOM that records `bias_correction` or `max_grad_norm` is schema 2, which a waldo from before
-  this refuses as a schema it doesn't know; any other is schema 1, as before. The MLX worker's
-  revision is r18.
+- A run BOM that records `bias_correction` or `max_grad_norm` is schema 2 (ADR 0093); any other is
+  schema 1, as before. A waldo from before this can't re-hash it, and refuses it as a run that
+  doesn't match its model pin; from this one on, a schema waldo doesn't know is refused by name. The
+  MLX worker's revision is r18.
 - A merge writes any NaN as the one NaN `0x7fc00000`, so closers on amd64 and arm64 write the same
   bytes; a NaN from a source with other bits now writes other bytes.
 - A merge stepped from its base is named by its step too, so closers on an older waldo name the
@@ -173,7 +191,8 @@ and TorchTitan suites skip there. [The Mac: macOS arm64, and join's e2e on Apple
 
 docs/MODEL-JOIN.md (merge methods, gates, pruning, run names), docs/MODEL-COMPOSE.md (`base.outer`,
 `MERGE.json` schema 2, `bias_correction`), docs/MODEL-EXPORTS.md (`momentum.safetensors`),
-docs/MODEL-LIFECYCLE.md (checkpoint minutes), ADR 0088, and ADR 0092 (new: the outer step).
+docs/MODEL-LIFECYCLE.md (checkpoint minutes, run BOM schema 2), ADR 0088, ADR 0092 (new: the outer
+step), and ADR 0093 (new: run BOM schema 2).
 
 #### DCO
 

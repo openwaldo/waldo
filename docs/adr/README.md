@@ -89,3 +89,4 @@ Superseded and historical ADRs are removed. Missing numbers are intentional.
 - [0090: Default explicit TorchTitan RDMA to verified GPUDirect](0090-torchtitan-gpudirect-default.md)
 - [0091: Size multi-node DDP buckets for large FP32 gradients](0091-size-multinode-ddp-buckets.md)
 - [0092: Step a merge from its base with an outer optimizer](0092-step-a-merge-from-its-base-with-an-outer-optimizer.md)
+- [0093: Mark a run BOM that records newer optimizer settings](0093-mark-a-run-bom-with-newer-optimizer-settings.md)
