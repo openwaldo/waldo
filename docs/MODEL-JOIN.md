@@ -112,8 +112,9 @@ carries its base's momentum too, when the base holds one (the last segment's fin
 merge, by the outer step), so momentum built over one segment goes on into the next.
 A round of one accepted unit takes it whole, so the next
 round's momentum starts at 0 again: a submission that pins `momentum.safetensors`
-or `JOIN-ROUND.json`, a merge's files and never a trained unit's, is refused. The merge record's `method` is
-`diloco-nesterov-f32-v1`.
+or `JOIN-ROUND.json` in any case of its name, a merge's files and never a trained unit's, is refused. The
+merge record's `method` is `diloco-nesterov-f32-v1`. Any record pinning two file names that differ only in case,
+one file on a case-insensitive filesystem, is refused too.
 
 The round is decided by the first merge a majority of closing slots sign: the
 same weights, configuration, tokenizer, provenance, and outer momentum.

@@ -276,10 +276,13 @@ func validFiles(files map[string]string, modelSHA256 string) bool {
 	if !sha256Value.MatchString(modelSHA256) || files["model.safetensors"] != modelSHA256 {
 		return false
 	}
+	folded := map[string]bool{}
 	for name, digest := range files {
-		if !fileName.MatchString(name) || !sha256Value.MatchString(digest) {
+		// Two names for one file on a case-insensitive filesystem, as the Macs', would split its closers from Linux's.
+		if !fileName.MatchString(name) || !sha256Value.MatchString(digest) || folded[strings.ToLower(name)] {
 			return false
 		}
+		folded[strings.ToLower(name)] = true
 	}
 	return true
 }

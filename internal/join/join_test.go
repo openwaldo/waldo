@@ -806,13 +806,14 @@ func TestLateSubmissionKeepsTheJudgedReplicaSet(t *testing.T) {
 // A unit's export is trained weights, which carry neither a merge's link to its round nor an outer step's momentum. A
 // submission pinning either is refused: in a round of one unit, the merge would be its files as they are, and the next
 // round's outer step would carry a momentum no step left.
-func TestASubmissionPinningAMergesFilesIsRefused(t *testing.T) {
+func TestASubmissionPinningAMergesFilesOrTwoNamesForOneFileIsRefused(t *testing.T) {
 	plan := Plan{Name: "run", Units: []string{"all"}}
 	if !validSubmission(submissionFixture("all", "alice"), plan, 0, "bootstrap") {
 		t.Fatal("the fixture is refused")
 	}
-	// In any case: a case-insensitive filesystem, as the Macs', takes Momentum.safetensors for momentum.safetensors.
-	for _, file := range []string{model.MomentumFile, model.RoundFile, "Momentum.safetensors", "join-round.json"} {
+	// In any case: a case-insensitive filesystem, as the Macs', takes Momentum.safetensors for momentum.safetensors,
+	// and Config.json beside config.json for one file, so its closers would refuse what Linux closers accept.
+	for _, file := range []string{model.MomentumFile, model.RoundFile, "Momentum.safetensors", "join-round.json", "Config.json", "Model.safetensors"} {
 		submission := submissionFixture("all", "mallory")
 		submission.Files[file] = strings.Repeat("c", 64)
 		if validSubmission(submission, plan, 0, "bootstrap") {
