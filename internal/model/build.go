@@ -2144,19 +2144,23 @@ func copyArtifactFile(source, destination string) error {
 	return errors.Join(copyErr, closeErr)
 }
 
-// initializeModel writes a new model's records, and whatever prepare puts beside them, under a temporary name, then
-// renames it into place: a model appears whole, its base's weights in it, or not at all.
 // sweepLeftovers removes the half-made model directories a killed compose left, which may hold a copy of its base's
-// weights, once they're a day old: a younger one may be another compose's, under way.
+// weights, once they're a day old: a younger one may be another compose's, under way. An export's are its own.
 func sweepLeftovers(root string) {
-	leftovers, _ := filepath.Glob(filepath.Join(root, ".waldo-model-*"))
-	for _, leftover := range leftovers {
-		if info, err := os.Stat(leftover); err == nil && info.IsDir() && time.Since(info.ModTime()) > 24*time.Hour {
-			_ = os.RemoveAll(leftover)
+	entries, _ := os.ReadDir(root)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || !strings.HasPrefix(name, ".waldo-model-") || strings.HasPrefix(name, ".waldo-model-export-") {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
+			_ = os.RemoveAll(filepath.Join(root, name))
 		}
 	}
 }
 
+// initializeModel writes a new model's records, and whatever prepare puts beside them, under a temporary name, then
+// renames it into place: a model appears whole, its base's weights in it, or not at all.
 func initializeModel(root, destination string, plan Plan, record ModelRecord, prepare func(directory string) error) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err

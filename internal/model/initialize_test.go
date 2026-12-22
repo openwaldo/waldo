@@ -31,18 +31,23 @@ func TestAModelFromABaseAppearsOnlyWithItsWeights(t *testing.T) {
 }
 
 // A model directory a killed compose left half made, with a copy of its base's weights, is swept by a later one once
-// it's a day old; one younger may be another compose's, under way.
+// it's a day old; one younger may be another compose's, under way. An export's temporary directory isn't a compose's,
+// and a root whose name reads as a pattern sweeps only its own.
 func TestAComposeSweepsAKilledOnesLeftovers(t *testing.T) {
-	root := t.TempDir()
+	parent := t.TempDir()
+	root, sibling := filepath.Join(parent, "models[1]"), filepath.Join(parent, "models1")
 	old, young := filepath.Join(root, ".waldo-model-old"), filepath.Join(root, ".waldo-model-young")
-	for _, directory := range []string{old, young} {
+	export, theirs := filepath.Join(root, ".waldo-model-export-old"), filepath.Join(sibling, ".waldo-model-old")
+	day := time.Now().Add(-25 * time.Hour)
+	for _, directory := range []string{old, young, export, theirs} {
 		if err := os.MkdirAll(filepath.Join(directory, "weights"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-	}
-	day := time.Now().Add(-25 * time.Hour)
-	if err := os.Chtimes(old, day, day); err != nil {
-		t.Fatal(err)
+		if directory != young {
+			if err := os.Chtimes(directory, day, day); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	if _, err := (Builder{Root: root}).Initialize("smoke", testArchitecture()); err != nil {
 		t.Fatal(err)
@@ -50,7 +55,9 @@ func TestAComposeSweepsAKilledOnesLeftovers(t *testing.T) {
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Errorf("a day-old leftover stays: %v", err)
 	}
-	if _, err := os.Stat(young); err != nil {
-		t.Errorf("a compose under way lost its directory: %v", err)
+	for _, kept := range []string{young, export, theirs} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("%s was swept: %v", kept, err)
+		}
 	}
 }
