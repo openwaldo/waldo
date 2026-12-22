@@ -27,7 +27,7 @@ Done: rebased onto upstream main c07ed8a as a straight line (2026-12-21; the tre
   two names for one file refused (5c93869), the sweep lists the root (adcbf4c), ADR 0093 for run BOM
   schema 2 and the PR draft's account of it corrected.
   ADR 0092 records the outer step; docs/JOIN-DILOCO-PLAN.md is out. The PR description is below.
-Next: (`./testing/all.sh` passes at 0879acb, Linux arm64) the user's sign-off with
+Next: (`./testing/all.sh` passes at eaa34b8, Linux arm64) the user's sign-off with
   `git rebase --signoff` from upstream main, every commit kept, no squash (the user's call,
   2026-12-21), the last commit that removes these two files, and re-review from gmk and kyleishie.
 Needs me:
