@@ -19,6 +19,28 @@ import (
 	"github.com/openwaldo/waldo/internal/training"
 )
 
+func TestForecastRefusesExternalArchitecture(t *testing.T) {
+	compose, err := loadExternalFixture(t, externalComposeFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, forecast := range map[string]func() error{
+		"architecture": func() error { _, err := compose.Architecture.Forecast(); return err },
+		"compose":      func() error { _, err := ForecastCompose(compose); return err },
+		"fitness":      func() error { _, err := AnalyzeArchitecture(compose.Architecture); return err },
+		"backend": func() error {
+			_, err := (Builder{}).ResolveBackend(context.Background(), compose.Architecture, nil)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := forecast(); err == nil || !strings.Contains(err.Error(), "forecast does not support external trainers") {
+				t.Fatalf("forecast error = %v", err)
+			}
+		})
+	}
+}
+
 func TestForecastPlanFiltersNonFitsAndSortsSlowestFirst(t *testing.T) {
 	recipe := validCompose()
 	architecture, err := recipe.Architecture.Forecast()

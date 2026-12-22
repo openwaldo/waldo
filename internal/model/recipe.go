@@ -949,6 +949,9 @@ func (architecture Architecture) ResolveTokenizer() (training.TokenizerSpec, tra
 }
 
 func (architecture Architecture) Forecast() (ArchitectureForecast, error) {
+	if architecture.External != nil {
+		return ArchitectureForecast{}, fmt.Errorf("forecast does not support external trainers")
+	}
 	embedding, err := multiply(architecture.VocabularySize, architecture.HiddenSize)
 	if err != nil {
 		return ArchitectureForecast{}, err

@@ -895,8 +895,10 @@ A tokenizer declares the same source shape, an opaque `configuration` map, and
 an optional environment name (otherwise it shares the trainer environment).
 A tokenizer application requires a trainer application.
 
-With a trainer, `architecture` is an opaque JSON-compatible object. Each stage
-puts application settings under `parameters.external_trainer_parameters`.
+With a trainer, `architecture` is an opaque JSON-compatible object.
+`model forecast` refuses external composes because the native estimator cannot
+interpret their architecture.
+Each stage puts application settings under `parameters.external_trainer_parameters`.
 The map cannot override WALDO's shared fields. Optimizer, schedule, learning
 rate, gradient accumulation, precision, compilation and parallelism settings
 at the outer parameter level are refused with guidance to move them into that

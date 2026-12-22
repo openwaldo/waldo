@@ -91,6 +91,9 @@ func runModelComposeForecast(context Context, path string, stdout, progress io.W
 	if err != nil {
 		return err
 	}
+	if compose.Trainer != nil {
+		return fmt.Errorf("forecast does not support external trainers")
+	}
 	var preflight *composePreflightReport
 	if measureTokenizerOption(context) {
 		cache, err := lookaside.DefaultCache()
