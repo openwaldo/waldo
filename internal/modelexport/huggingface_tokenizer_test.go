@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/openwaldo/waldo/internal/model"
+	"github.com/openwaldo/waldo/internal/testpython"
 	waldotokenizer "github.com/openwaldo/waldo/internal/tokenizer"
 	"github.com/openwaldo/waldo/internal/training"
 )
@@ -52,10 +53,8 @@ func TestExportTokenizerArtifactPreservesTrainedBPE(t *testing.T) {
 }
 
 func TestHuggingFaceTrainedBPETokenizerMatchesNativeCodec(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 is unavailable")
-	}
+	interpreter := testpython.Require(t)
+	python := interpreter.Path
 	artifact, artifactPath := writeExportTokenizerFixture(t)
 	modulePath := filepath.Join(t.TempDir(), "tokenization_openwaldo.py")
 	if err := os.WriteFile(modulePath, []byte(huggingFaceTokenizerPython()), 0o644); err != nil {

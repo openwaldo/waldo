@@ -95,8 +95,10 @@ func (identity *Identity) UnmarshalYAML(node *yaml.Node) error {
 
 // LoadRun reads a run file, a valid compose whose join block is decoded strictly.
 func LoadRun(path string) (Plan, error) {
-	if _, _, err := model.LoadCompose(path); err != nil {
+	if compose, _, err := model.LoadCompose(path); err != nil {
 		return Plan{}, err
+	} else if compose.Trainer != nil {
+		return Plan{}, fmt.Errorf("model join does not support external trainers")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

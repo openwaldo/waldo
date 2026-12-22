@@ -115,6 +115,9 @@ func ExportOllama(ctx context.Context, inspection model.Inspection, destination 
 }
 
 func exportGGUFPackage(ctx context.Context, inspection model.Inspection, destination string, options Options, ollama bool) (string, error) {
+	if inspection.Model.Kind == model.ExternalModelKind {
+		return "", fmt.Errorf("gguf/ollama export does not support external models")
+	}
 	record := inspection.Model
 	record.Interaction = inspection.EffectiveInteraction()
 	artifacts, err := inference.ResolveArtifacts(inspection)

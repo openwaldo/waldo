@@ -31,16 +31,21 @@ const (
 )
 
 type Plan struct {
-	Kind               string               `json:"kind"`
-	Schema             int                  `json:"schema"`
-	Name               string               `json:"name"`
-	ArchitectureSHA256 string               `json:"architecture_sha256"`
-	Architecture       Architecture         `json:"architecture"`
-	Interaction        Interaction          `json:"interaction,omitzero"`
-	Forecast           ArchitectureForecast `json:"forecast"`
-	Stages             []PlannedStage       `json:"stages,omitempty"`
-	OriginBOMSHA256    string               `json:"origin_bom_sha256,omitempty"`
-	Parent             *ModelParent         `json:"parent,omitempty"`
+	Trainer            *ApplicationSourcePin   `json:"trainer,omitempty"`
+	Environment        *ApplicationEnvironment `json:"environment,omitempty"`
+	Tokenizer          *TokenizerIdentity      `json:"tokenizer,omitempty"`
+	TrainerSchemas     *TrainerSchemas         `json:"trainer_schemas,omitempty"`
+	Output             string                  `json:"output,omitempty"`
+	Kind               string                  `json:"kind"`
+	Schema             int                     `json:"schema"`
+	Name               string                  `json:"name"`
+	ArchitectureSHA256 string                  `json:"architecture_sha256"`
+	Architecture       Architecture            `json:"architecture"`
+	Interaction        Interaction             `json:"interaction,omitzero"`
+	Forecast           ArchitectureForecast    `json:"forecast"`
+	Stages             []PlannedStage          `json:"stages,omitempty"`
+	OriginBOMSHA256    string                  `json:"origin_bom_sha256,omitempty"`
+	Parent             *ModelParent            `json:"parent,omitempty"`
 }
 
 type ModelParent struct {
@@ -78,16 +83,18 @@ type OriginBOM struct {
 }
 
 type PlannedStage struct {
-	Name            string              `json:"name"`
-	Type            string              `json:"type"`
-	Objective       string              `json:"objective"`
-	CorpusBOMSHA256 string              `json:"corpus_bom_sha256"`
-	Files           int                 `json:"files"`
-	Docs            int64               `json:"docs"`
-	Tokens          int64               `json:"tokens"`
-	Bytes           int64               `json:"bytes"`
-	Parameters      training.Parameters `json:"parameters"`
-	PlannedTokens   int64               `json:"planned_token_capacity"`
+	ExternalTrainerParametersSHA256 string                         `json:"external_trainer_parameters_sha256,omitempty"`
+	Conversation                    training.ConversationTransform `json:"conversation,omitzero"`
+	Name                            string                         `json:"name"`
+	Type                            string                         `json:"type"`
+	Objective                       string                         `json:"objective"`
+	CorpusBOMSHA256                 string                         `json:"corpus_bom_sha256"`
+	Files                           int                            `json:"files"`
+	Docs                            int64                          `json:"docs"`
+	Tokens                          int64                          `json:"tokens"`
+	Bytes                           int64                          `json:"bytes"`
+	Parameters                      training.Parameters            `json:"parameters"`
+	PlannedTokens                   int64                          `json:"planned_token_capacity"`
 }
 
 type ModelRecord struct {
@@ -132,25 +139,26 @@ type RunPin struct {
 }
 
 type RunBOM struct {
-	Kind               string                         `json:"kind"`
-	Schema             int                            `json:"schema"`
-	Subject            string                         `json:"subject"`
-	ID                 string                         `json:"id"`
-	ModelID            string                         `json:"model_id"`
-	Stage              string                         `json:"stage"`
-	StageType          string                         `json:"stage_type"`
-	Ordinal            int                            `json:"ordinal"`
-	Objective          string                         `json:"objective"`
-	Conversation       training.ConversationTransform `json:"conversation,omitzero"`
-	Execution          training.Execution             `json:"execution"`
-	ArchitectureSHA256 string                         `json:"architecture_sha256"`
-	CorpusBOMSHA256    string                         `json:"corpus_bom_sha256"`
-	CorpusBOM          corpus.BOM                     `json:"corpus_bom"`
-	Parameters         training.ResolvedParameters    `json:"parameters"`
-	EvaluationSet      *training.EvaluationSet        `json:"evaluation_set,omitempty"`
-	Preflight          *training.Artifact             `json:"preflight,omitempty"`
-	Initialization     *training.Initialization       `json:"initialization,omitempty"`
-	DistributionReview *corpus.DistributionReview     `json:"distribution_review,omitempty"`
+	ExternalTrainerParametersSHA256 string                         `json:"external_trainer_parameters_sha256,omitempty"`
+	Kind                            string                         `json:"kind"`
+	Schema                          int                            `json:"schema"`
+	Subject                         string                         `json:"subject"`
+	ID                              string                         `json:"id"`
+	ModelID                         string                         `json:"model_id"`
+	Stage                           string                         `json:"stage"`
+	StageType                       string                         `json:"stage_type"`
+	Ordinal                         int                            `json:"ordinal"`
+	Objective                       string                         `json:"objective"`
+	Conversation                    training.ConversationTransform `json:"conversation,omitzero"`
+	Execution                       training.Execution             `json:"execution"`
+	ArchitectureSHA256              string                         `json:"architecture_sha256"`
+	CorpusBOMSHA256                 string                         `json:"corpus_bom_sha256"`
+	CorpusBOM                       corpus.BOM                     `json:"corpus_bom"`
+	Parameters                      training.ResolvedParameters    `json:"parameters"`
+	EvaluationSet                   *training.EvaluationSet        `json:"evaluation_set,omitempty"`
+	Preflight                       *training.Artifact             `json:"preflight,omitempty"`
+	Initialization                  *training.Initialization       `json:"initialization,omitempty"`
+	DistributionReview              *corpus.DistributionReview     `json:"distribution_review,omitempty"`
 }
 
 // EffectiveInteraction returns the immutable model interaction plus the
@@ -179,6 +187,7 @@ const MultiNodePlanSchema = 3
 const MultiNodePlanKind = "openwaldo-multinode-plan"
 
 type MultiNodePlan struct {
+	External           *ExternalNodePlan              `json:"external,omitempty"`
 	Kind               string                         `json:"kind"`
 	Schema             int                            `json:"schema"`
 	ModelID            string                         `json:"model_id"`
@@ -207,6 +216,7 @@ func MultiNodePlanPath(root, rendezvousID string) string {
 }
 
 type RunRecord struct {
+	External     *ExternalProgress     `json:"external,omitempty"`
 	Kind         string                `json:"kind"`
 	Schema       int                   `json:"schema"`
 	ID           string                `json:"id"`
@@ -297,14 +307,22 @@ func Inspect(root, nameOrPath string) (Inspection, error) {
 	if err := readJSON(filepath.Join(directory, "MODEL.json"), &record); err != nil {
 		return Inspection{}, err
 	}
-	if record.Kind != "waldo-model" || record.Schema != ModelSchema || !validName.MatchString(record.Name) || record.ID == "" {
+	external := record.Kind == ExternalModelKind
+	planKind, runKind, bomKind := "waldo-model-plan", "waldo-training-run", "openwaldo-bom"
+	if external {
+		planKind, runKind, bomKind = ExternalPlanKind, ExternalRunKind, ExternalBOMKind
+	}
+	if (record.Kind != "waldo-model" && !external) || record.Schema != ModelSchema || !validName.MatchString(record.Name) || record.ID == "" {
 		return Inspection{}, fmt.Errorf("%s has an invalid model record", directory)
 	}
 	architectureHash, err := hashJSON(record.Architecture)
 	if err != nil {
 		return Inspection{}, err
 	}
-	forecast, err := record.Architecture.Forecast()
+	forecast := record.Forecast
+	if !external {
+		forecast, err = record.Architecture.Forecast()
+	}
 	if err != nil || architectureHash != record.ArchitectureSHA256 || !reflect.DeepEqual(forecast, record.Forecast) {
 		return Inspection{}, fmt.Errorf("%s has inconsistent architecture identity or forecast", directory)
 	}
@@ -316,7 +334,14 @@ func Inspect(root, nameOrPath string) (Inspection, error) {
 	if err != nil {
 		return Inspection{}, err
 	}
-	if plan.Kind != "waldo-model-plan" || plan.Schema != PlanSchema || planHash != record.PlanSHA256 || record.ID != planHash || plan.Name != record.Name || plan.ArchitectureSHA256 != record.ArchitectureSHA256 || plan.OriginBOMSHA256 != record.OriginBOMSHA256 || !reflect.DeepEqual(plan.Parent, record.Parent) || !reflect.DeepEqual(plan.Architecture, record.Architecture) || !reflect.DeepEqual(plan.Interaction, record.Interaction) || !reflect.DeepEqual(plan.Forecast, record.Forecast) {
+	if external {
+		if err := validateExternalPlan(plan); err != nil {
+			return Inspection{}, err
+		}
+	} else if plan.Trainer != nil || plan.Environment != nil || plan.Tokenizer != nil || plan.Architecture.External != nil {
+		return Inspection{}, fmt.Errorf("unsupported plan kind or schema")
+	}
+	if plan.Kind != planKind || plan.Schema != PlanSchema || planHash != record.PlanSHA256 || record.ID != planHash || plan.Name != record.Name || plan.ArchitectureSHA256 != record.ArchitectureSHA256 || plan.OriginBOMSHA256 != record.OriginBOMSHA256 || !reflect.DeepEqual(plan.Parent, record.Parent) || !reflect.DeepEqual(plan.Architecture, record.Architecture) || !reflect.DeepEqual(plan.Interaction, record.Interaction) || !reflect.DeepEqual(plan.Forecast, record.Forecast) {
 		return Inspection{}, fmt.Errorf("%s has an invalid immutable model plan", directory)
 	}
 	if record.Parent != nil && record.OriginBOMSHA256 != "" {
@@ -359,7 +384,7 @@ func Inspect(root, nameOrPath string) (Inspection, error) {
 	if err := readJSON(bomPath, &bom); err != nil {
 		return Inspection{}, err
 	}
-	if bom.Kind != "openwaldo-bom" || bom.Schema != ModelBOMSchema || bom.Subject != "model" || bom.ModelID != record.ID || bom.Name != record.Name || bom.PlanSHA256 != record.PlanSHA256 || bom.ArchitectureSHA256 != record.ArchitectureSHA256 || !reflect.DeepEqual(bom.Interaction, record.Interaction) || bom.Generated != record.Updated {
+	if bom.Kind != bomKind || bom.Schema != ModelBOMSchema || bom.Subject != "model" || bom.ModelID != record.ID || bom.Name != record.Name || bom.PlanSHA256 != record.PlanSHA256 || bom.ArchitectureSHA256 != record.ArchitectureSHA256 || !reflect.DeepEqual(bom.Interaction, record.Interaction) || bom.Generated != record.Updated {
 		return Inspection{}, fmt.Errorf("%s has an invalid model OpenWALDO BOM", directory)
 	}
 	originalPins := append([]RunPin(nil), record.Runs...)
@@ -382,7 +407,20 @@ func Inspect(root, nameOrPath string) (Inspection, error) {
 		if err != nil {
 			return Inspection{}, err
 		}
-		if run.Kind != "waldo-training-run" || run.Schema != RunSchema || run.ID != pin.ID || run.State != pin.State || run.BOMSHA256 != pin.BOMSHA256 || runBOMHash != pin.BOMSHA256 || runBOM.ID != pin.ID || runBOM.ModelID != record.ID || runBOM.Stage != pin.Stage || runBOM.Ordinal != pin.Ordinal {
+		if external {
+			if err := validateExternalRunPlan(runBOM, plan); err != nil {
+				return Inspection{}, err
+			}
+			if run.Observation != nil {
+				if err := validateExternalWeights(run.Observation.Artifacts); err != nil {
+					return Inspection{}, err
+				}
+			}
+		}
+		if runBOM.Kind != bomKind || runBOM.Schema != 1 || runBOM.Subject != "training-run" {
+			return Inspection{}, fmt.Errorf("invalid run BOM kind, schema or subject")
+		}
+		if run.Kind != runKind || run.Schema != RunSchema || run.ID != pin.ID || run.State != pin.State || run.BOMSHA256 != pin.BOMSHA256 || runBOMHash != pin.BOMSHA256 || runBOM.ID != pin.ID || runBOM.ModelID != record.ID || runBOM.Stage != pin.Stage || runBOM.Ordinal != pin.Ordinal {
 			return Inspection{}, fmt.Errorf("run %s does not match its model pin", pin.ID)
 		}
 		persistedBackend := pin.Backend
@@ -468,6 +506,13 @@ func Inspect(root, nameOrPath string) (Inspection, error) {
 }
 
 func validateAttemptCorrections(run RunRecord, runBOM RunBOM) error {
+	if runBOM.Kind == ExternalBOMKind {
+		for _, attempt := range run.Attempts {
+			if attempt.Correction != "" || attempt.EffectiveParameters != nil {
+				return fmt.Errorf("external resume requires the immutable run parameters and execution")
+			}
+		}
+	}
 	for _, attempt := range run.Attempts {
 		if attempt.EffectiveParameters == nil {
 			if attempt.Correction != "" {
@@ -645,6 +690,9 @@ func modelBOM(record ModelRecord) ModelBOM {
 		ModelID: record.ID, Name: record.Name, PlanSHA256: record.PlanSHA256,
 		ArchitectureSHA256: record.ArchitectureSHA256, Interaction: record.Interaction, PathBase: "model-root", Generated: record.Updated,
 	}
+	if record.Kind == ExternalModelKind {
+		bom.Kind = ExternalBOMKind
+	}
 	if record.OriginBOMSHA256 != "" {
 		bom.Origin = &ModelBOMOrigin{BOM: "ORIGIN-BOM.json", SHA256: record.OriginBOMSHA256}
 		for _, artifact := range record.OriginArtifacts {
@@ -803,4 +851,23 @@ func formatTime(value time.Time) string { return value.UTC().Format(time.RFC3339
 
 func sortPins(pins []RunPin) {
 	sort.Slice(pins, func(i, j int) bool { return pins[i].Ordinal < pins[j].Ordinal })
+}
+
+// decodePinnedRunBOM is shared by published provenance and pull normalization.
+// RunBOM.UnmarshalJSON dispatches by kind before canonical hashing.
+func decodePinnedRunBOM(data []byte, digest string) (RunBOM, error) {
+	var run RunBOM
+	if err := json.Unmarshal(data, &run); err != nil {
+		return RunBOM{}, fmt.Errorf("not a run BOM: %w", err)
+	}
+	if actual, err := hashJSON(run); err != nil || actual != digest {
+		return RunBOM{}, fmt.Errorf("does not hash to the run BOM it names")
+	}
+	if err := decodeLifecycleRecord(data, &run); err != nil {
+		return RunBOM{}, err
+	}
+	if actual, err := hashJSON(run.CorpusBOM); err != nil || actual != run.CorpusBOMSHA256 {
+		return RunBOM{}, fmt.Errorf("does not hash to the corpus BOM it records")
+	}
+	return run, nil
 }

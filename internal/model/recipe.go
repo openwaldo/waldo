@@ -31,12 +31,14 @@ const ComposeSchema = 1
 var validName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 type Compose struct {
-	Kind         string       `json:"kind" yaml:"kind"`
-	Schema       int          `json:"schema" yaml:"schema"`
-	Base         *ComposeBase `json:"base,omitempty" yaml:"base,omitempty"`
-	Architecture Architecture `json:"architecture" yaml:"architecture"`
-	Interaction  Interaction  `json:"interaction,omitzero" yaml:"interaction,omitempty"`
-	Stages       []Stage      `json:"stages" yaml:"stages"`
+	Trainer      *TrainerApplication   `json:"trainer,omitempty" yaml:"trainer,omitempty"`
+	Tokenizer    *TokenizerApplication `json:"tokenizer,omitempty" yaml:"tokenizer,omitempty"`
+	Kind         string                `json:"kind" yaml:"kind"`
+	Schema       int                   `json:"schema" yaml:"schema"`
+	Base         *ComposeBase          `json:"base,omitempty" yaml:"base,omitempty"`
+	Architecture Architecture          `json:"architecture" yaml:"architecture"`
+	Interaction  Interaction           `json:"interaction,omitzero" yaml:"interaction,omitempty"`
+	Stages       []Stage               `json:"stages" yaml:"stages"`
 	// Join is read only by `waldo model join`, which runs this compose as a
 	// distributed run; every other command ignores it, and it is no part of the
 	// compose's identity.
@@ -147,20 +149,21 @@ type ComposeMergeParent struct {
 }
 
 type Architecture struct {
-	Family           string    `json:"family" yaml:"family"`
-	ContextTokens    uint64    `json:"context_tokens" yaml:"context_tokens"`
-	VocabularySize   uint64    `json:"vocabulary_size" yaml:"vocabulary_size"`
-	HiddenSize       uint64    `json:"hidden_size" yaml:"hidden_size"`
-	IntermediateSize uint64    `json:"intermediate_size" yaml:"intermediate_size"`
-	Layers           uint64    `json:"layers" yaml:"layers"`
-	AttentionHeads   uint64    `json:"attention_heads" yaml:"attention_heads"`
-	KeyValueHeads    uint64    `json:"key_value_heads" yaml:"key_value_heads"`
-	Dropout          float64   `json:"dropout,omitempty" yaml:"dropout,omitempty"`
-	TieEmbeddings    bool      `json:"tie_embeddings" yaml:"tie_embeddings"`
-	QKNormalization  bool      `json:"qk_normalization,omitempty" yaml:"qk_normalization,omitempty"`
-	Initialization   string    `json:"initialization,omitempty" yaml:"initialization,omitempty"`
-	ParameterDType   string    `json:"parameter_dtype" yaml:"parameter_dtype"`
-	Tokenizer        Tokenizer `json:"tokenizer" yaml:"tokenizer"`
+	External         *ExternalArchitecture `json:"-" yaml:"-"`
+	Family           string                `json:"family" yaml:"family"`
+	ContextTokens    uint64                `json:"context_tokens" yaml:"context_tokens"`
+	VocabularySize   uint64                `json:"vocabulary_size" yaml:"vocabulary_size"`
+	HiddenSize       uint64                `json:"hidden_size" yaml:"hidden_size"`
+	IntermediateSize uint64                `json:"intermediate_size" yaml:"intermediate_size"`
+	Layers           uint64                `json:"layers" yaml:"layers"`
+	AttentionHeads   uint64                `json:"attention_heads" yaml:"attention_heads"`
+	KeyValueHeads    uint64                `json:"key_value_heads" yaml:"key_value_heads"`
+	Dropout          float64               `json:"dropout,omitempty" yaml:"dropout,omitempty"`
+	TieEmbeddings    bool                  `json:"tie_embeddings" yaml:"tie_embeddings"`
+	QKNormalization  bool                  `json:"qk_normalization,omitempty" yaml:"qk_normalization,omitempty"`
+	Initialization   string                `json:"initialization,omitempty" yaml:"initialization,omitempty"`
+	ParameterDType   string                `json:"parameter_dtype" yaml:"parameter_dtype"`
+	Tokenizer        Tokenizer             `json:"tokenizer" yaml:"tokenizer"`
 }
 
 type Tokenizer struct {
@@ -187,6 +190,7 @@ type TokenizerTraining struct {
 }
 
 type Stage struct {
+	external     bool
 	Name         string                          `json:"name" yaml:"name"`
 	Type         string                          `json:"type" yaml:"type"`
 	Objective    string                          `json:"objective" yaml:"objective"`
@@ -357,6 +361,9 @@ func (stage Stage) ResolveParameters() (training.ResolvedParameters, error) {
 	if err != nil {
 		return training.ResolvedParameters{}, err
 	}
+	if stage.external {
+		return training.ResolveExternalParameters(parameters, false, 0)
+	}
 	return training.ResolveParameters(parameters)
 }
 
@@ -365,6 +372,9 @@ func (stage Stage) ResolvePlanningParameters() (training.ResolvedParameters, err
 	if err != nil {
 		return training.ResolvedParameters{}, err
 	}
+	if stage.external {
+		return training.ResolveExternalParameters(parameters, true, 0)
+	}
 	return training.ResolvePlanningParameters(parameters)
 }
 
@@ -372,6 +382,9 @@ func (stage Stage) ResolveParametersForSteps(steps int64) (training.ResolvedPara
 	parameters, err := stage.trainingParameters()
 	if err != nil {
 		return training.ResolvedParameters{}, err
+	}
+	if stage.external {
+		return training.ResolveExternalParameters(parameters, false, steps)
 	}
 	return training.ResolveParametersForSteps(parameters, steps)
 }
@@ -525,6 +538,9 @@ func LoadCompose(path string) (Compose, string, error) {
 			return Compose{}, "", fmt.Errorf("%s: %w", absolute, err)
 		}
 	}
+	for i := range compose.Stages {
+		compose.Stages[i].external = compose.Trainer != nil
+	}
 	compose.normalizeLegacyInteraction()
 	if err := resolveComposeTokenizerArtifact(&compose, filepath.Dir(absolute)); err != nil {
 		return Compose{}, "", fmt.Errorf("%s: %w", absolute, err)
@@ -536,6 +552,9 @@ func LoadCompose(path string) (Compose, string, error) {
 }
 
 func resolveComposeTokenizerArtifact(compose *Compose, directory string) error {
+	if compose.Trainer != nil {
+		return nil
+	}
 	tokenizer := &compose.Architecture.Tokenizer
 	if tokenizer.ArtifactPath == "" {
 		return nil
@@ -654,7 +673,10 @@ func (compose Compose) Validate() error {
 		return err
 	}
 	inheritedArchitecture := compose.Base != nil && compose.Architecture == (Architecture{})
-	if !inheritedArchitecture {
+	if err := compose.validateApplications(); err != nil {
+		return err
+	}
+	if !inheritedArchitecture && compose.Trainer == nil {
 		if err := compose.Architecture.Validate(); err != nil {
 			return err
 		}
@@ -694,6 +716,7 @@ func (compose Compose) Validate() error {
 	seen := map[string]bool{}
 	hasToolTraining := false
 	for i, stage := range compose.Stages {
+		stage.external = compose.Trainer != nil
 		if !validName.MatchString(stage.Name) || seen[stage.Name] {
 			return fmt.Errorf("stage %d has invalid or duplicate name %q", i+1, stage.Name)
 		}
@@ -762,7 +785,7 @@ func (compose Compose) Validate() error {
 				}
 			}
 		}
-		if !inheritedArchitecture && uint64(stage.Parameters.SequenceLength) > compose.Architecture.ContextTokens {
+		if compose.Trainer == nil && !inheritedArchitecture && uint64(stage.Parameters.SequenceLength) > compose.Architecture.ContextTokens {
 			return fmt.Errorf("stage %s sequence_length exceeds architecture context_tokens", stage.Name)
 		}
 	}
@@ -783,6 +806,9 @@ func stageWithInteraction(stage Stage, interaction Interaction) Stage {
 }
 
 func (architecture Architecture) Validate() error {
+	if architecture.External != nil {
+		return fmt.Errorf("external architecture requires its pinned trainer schema")
+	}
 	if architecture.Family != "decoder-transformer" {
 		return fmt.Errorf("unsupported architecture family %q", architecture.Family)
 	}
@@ -923,6 +949,9 @@ func (architecture Architecture) ResolveTokenizer() (training.TokenizerSpec, tra
 }
 
 func (architecture Architecture) Forecast() (ArchitectureForecast, error) {
+	if architecture.External != nil {
+		return ArchitectureForecast{}, fmt.Errorf("forecast does not support external trainers")
+	}
 	embedding, err := multiply(architecture.VocabularySize, architecture.HiddenSize)
 	if err != nil {
 		return ArchitectureForecast{}, err

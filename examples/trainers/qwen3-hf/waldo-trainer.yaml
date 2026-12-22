@@ -1,0 +1,13 @@
+kind: waldo-trainer
+schema: 1
+name: qwen3-hf
+protocol: 1
+entrypoint: {module: qwen3_hf.train_cli}
+commands: {resolve: resolve, train: train, evaluate: evaluate}
+launch_profiles: [single-process, distributed]
+objectives: [causal-language-modeling, assistant-response-modeling]
+output: huggingface
+schemas: {architecture: architecture.json, parameters: parameters.json}
+environments:
+  cpu: {kind: python-lock, lock: env/cpu/pylock.toml, python: 3.12.3}
+  cuda: {kind: python-lock, lock: env/cuda/pylock.toml, python: 3.12.3}

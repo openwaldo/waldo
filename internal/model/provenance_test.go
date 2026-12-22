@@ -151,7 +151,7 @@ func releasePackage(t *testing.T, salt byte) string {
 	directory := t.TempDir()
 	files := mergeableFixture(t, lineageArchitecture(), salt)
 	// Published run BOMs are pinned, like a model's runs, by the hash of their canonical JSON.
-	runBOM := RunBOM{Kind: "openwaldo-bom", Subject: "training-run", ID: fmt.Sprintf("run-%d", salt),
+	runBOM := RunBOM{Kind: "openwaldo-bom", Schema: 1, Subject: "training-run", ID: fmt.Sprintf("run-%d", salt),
 		CorpusBOM: corpus.BOM{Kind: "openwaldo-bom", Schema: 1, Subject: "corpus", Paths: []string{fmt.Sprintf("code/run-%d", salt)}}}
 	corpusDigest, err := hashJSON(runBOM.CorpusBOM)
 	if err != nil {
@@ -247,7 +247,7 @@ func TestPullRefusesProvenanceThatDoesNotMatchItsName(t *testing.T) {
 // belong to the releases it came from.
 func TestPullKeepsEveryRunATrainedReleasePublishes(t *testing.T) {
 	left, _, base := familyPackages(t, lineageArchitecture(), nil)
-	earlier := RunBOM{Kind: "openwaldo-bom", Subject: "training-run", ID: "run-earlier",
+	earlier := RunBOM{Kind: "openwaldo-bom", Schema: 1, Subject: "training-run", ID: "run-earlier",
 		CorpusBOM: corpus.BOM{Kind: "openwaldo-bom", Schema: 1, Subject: "corpus", Paths: []string{"code/run-earlier"}}}
 	corpusDigest, err := hashJSON(earlier.CorpusBOM)
 	if err != nil {

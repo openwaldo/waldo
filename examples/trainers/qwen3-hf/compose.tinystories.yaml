@@ -1,0 +1,61 @@
+# TinyStories demo recipe: a fresh experiment on the rebuilt trainer contract.
+kind: waldo-model-compose
+schema: 1
+trainer:
+  source:
+    repository: https://github.com/kyleishie/waldo.git
+    commit: ad34e11cb8a2be7fd22e88f59bbd88a97e2e053c
+    path: examples/trainers/qwen3-hf
+  environment: cuda
+tokenizer:
+  source:
+    repository: https://github.com/kyleishie/waldo.git
+    commit: ad34e11cb8a2be7fd22e88f59bbd88a97e2e053c
+    path: examples/trainers/qwen3-hf/qwen3_hf/qwen_tokenizer
+  configuration:
+    tokenizer.json: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4
+    tokenizer_config.json: d5d09f07b48c3086c508b30d1c9114bd1189145b74e982a265350c923acd8101
+architecture:
+  vocab_size: 151936
+  hidden_size: 384
+  intermediate_size: 1152
+  num_hidden_layers: 6
+  num_attention_heads: 6
+  num_key_value_heads: 2
+  head_dim: 64
+  max_position_embeddings: 512
+  tie_word_embeddings: true
+  pad_token_id: 151643
+  bos_token_id: 151643
+  eos_token_id: 151645
+stages:
+  - name: pretrain
+    type: pre-training
+    objective: causal-language-modeling
+    corpora: [core/synthetic/tinystories-reference]
+    parameters:
+      profile: causal-pretrain-shuffled
+      tokens: 150011904
+      batch_size: 32
+      sequence_length: 512
+      seed: 42
+      checkpoint_every: 250
+      evaluate_every: 250
+      shuffle_buffer_records: 1024
+      shuffle_buffer_bytes: 67108864
+      evaluation_selection: indexed-sample-v1
+      evaluation_fraction: 0.01
+      evaluation_max_records: 128
+      evaluation_max_bytes: 524288
+      evaluation_seed: 42
+      external_trainer_parameters:
+        learning_rate: 0.0003
+        weight_decay: 0.1
+        adam_beta1: 0.9
+        adam_beta2: 0.999
+        adam_epsilon: 1.0e-8
+        max_grad_norm: 1.0
+        init_seed: 42
+        precision: bf16
+        lr_schedule: cosine
+        warmup_steps: 300

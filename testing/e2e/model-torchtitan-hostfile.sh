@@ -92,7 +92,10 @@ nodes=$(awk '!/^[[:space:]]*(#|$)/ { count++ } END { print count+0 }' "$hostfile
 [ "$nodes" -ge 2 ] || { echo "hostfile must list at least two hosts" >&2; exit 1; }
 
 titan_python=""
-for candidate in "$(command -v python3 2>/dev/null || true)" "$(command -v python 2>/dev/null || true)"; do
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
+. "$repo_root/testing/interpreter.sh"
+for candidate in $(waldo_test_python_candidates); do
   [ -n "$candidate" ] && [ -x "$candidate" ] || continue
   if "$candidate" -c 'import torch,torchtitan; from torchtitan.distributed import ParallelDims; assert torch.cuda.is_available() and torch.cuda.device_count() > 0' >/dev/null 2>&1; then
     titan_python=$candidate
@@ -103,8 +106,6 @@ done
 local_gpus=$("$titan_python" -c 'import torch; print(torch.cuda.device_count())')
 world_size=$((nodes * local_gpus))
 
-script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
 temporary_base=${TMPDIR:-/tmp}
 work=$(mktemp -d "$temporary_base/waldo-torchtitan-hostfile-e2e.XXXXXX")
 binary="$work/waldo"

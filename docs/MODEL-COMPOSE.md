@@ -879,3 +879,44 @@ plan is not accepted schema-1 compose syntax.
 See the measured examples in [`composes/`](../composes/), the broader
 [model lifecycle](MODEL-LIFECYCLE.md), and the
 [model export guide](MODEL-EXPORTS.md).
+
+## External trainers
+
+Schema 1 also decodes optional top-level `trainer` and `tokenizer` application
+blocks (ADR 0092). Single-process training, checkpoint continuation, same-trainer
+external bases and `--evaluate-only` use the native lifecycle records. Tokenizer
+applications use a long-lived codec. Distributed training uses the runtime
+`--launch-profile distributed --processes-per-node N` flags or hostfile/Fuzzball
+orchestration; topology belongs to run evidence, not compose identity.
+A trainer declares `source: {repository, commit, path}` and a named `environment`.
+The repository is an HTTPS URL without embedded credentials, query or fragment;
+`commit` is a full lowercase SHA-1 Git commit hash (SHA-256 repositories are refused) and `path` is repository-relative.
+A tokenizer declares the same source shape, an opaque `configuration` map, and
+an optional environment name (otherwise it shares the trainer environment).
+A tokenizer application requires a trainer application.
+
+With a trainer, `architecture` is an opaque JSON-compatible object.
+`model forecast` refuses external composes because the native estimator cannot
+interpret their architecture.
+Each stage puts application settings under `parameters.external_trainer_parameters`.
+The map cannot override WALDO's shared fields. Optimizer, schedule, learning
+rate, gradient accumulation, precision, compilation and parallelism settings
+at the outer parameter level are refused with guidance to move them into that
+map. WALDO applies only its shared data/lifecycle checks and defaults: budgets,
+`batch_size` (global sequences per optimizer step), `sequence_length`, ordering,
+seed, held-out selection, `evaluation_seed`, checkpoint/evaluation cadence,
+`artifact_selection`, distribution policy, conversation and corpus filters,
+including slices. There is no `global_batch_sequences` alias.
+
+Without a trainer, the nested map is refused and native defaults are unchanged.
+Older strict compose readers refuse the new top-level blocks. External
+`base.merge`, `model join`, origin bases, and native composes consuming external
+bases are refused. External base compatibility requires the same trainer source
+and architecture hash. Without a tokenizer application, the opaque architecture
+includes the native `tokenizer` declaration and `vocabulary_size`; WALDO owns
+its tokenization and packing. Static schema validation never launches trainer
+code. See [the trainer protocol](EXTERNAL-TRAINER-PROTOCOL.md).
+
+The [Qwen3 reference](../examples/trainers/qwen3-hf/README.md) supplies static
+schemas and named CPU/CUDA locks. Its byte codec is an optional tokenizer app
+in the same environment; its optimizer settings belong only in the nested map.

@@ -1,0 +1,12 @@
+kind: waldo-tokenizer
+schema: 1
+name: qwen3-byte
+protocol: 1
+entrypoint: {module: qwen3_hf.tokenizer_cli}
+commands: {serve: serve}
+schemas: {configuration: configuration.json}
+tokenizer:
+  name: qwen3-byte
+  vocabulary_size: 259
+  special_tokens: {pad: 0, bos: 1, eos: 2}
+  deterministic: true

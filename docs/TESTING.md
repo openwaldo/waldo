@@ -23,6 +23,37 @@ For an explicitly CPU-only suite, use `WALDO_TEST_CPU_ONLY=1 ./testing/all.sh`.
 This hides CUDA devices from the conformance test and skips accelerator lifecycle
 scripts, including MLX. Skipped hardware coverage is not a hardware qualification.
 
+## Python interpreter selection
+
+Go fixtures use `internal/testpython`: Python 3.11 or newer with pip, venv and
+ensurepip. Shell entry points use `testing/interpreter.sh`, which is pure shell
+and needs no Go. Native PyTorch, TorchTitan, MLX and worker harnesses select as
+they did before external trainers: `WALDO_PYTHON`, then `python3`, then
+`python`, and need only what the script itself checks (for example PyTorch).
+Entry points that build environments (`testing/python.sh`, the Qwen3
+qualification) also require Python >= 3.11 with pip, venv and ensurepip.
+`WALDO_APPLICATION_PYTHON` selects one explicit interpreter first; for
+environment builds an unsuitable override reports a skip without falling back.
+Discovery reports the actual interpreter path and version. Python-dependent
+checks skip clearly when no candidate qualifies; required hardware/conformance
+harnesses still fail when their runtime is required but unavailable.
+The fixed-batch and precision/resume harnesses preserve the actual Python
+version in their fixture and result evidence.
+
+A Python 3.9-only host can run the Go, vet, documentation and fake lifecycle
+checks; Python fixture and worker coverage is explicitly skipped. This is
+portability evidence, not a pass for skipped Python or accelerator checks.
+
+Reproduce the old-interpreter check on Linux with Docker:
+
+```bash
+docker build -t waldo-python39 -f testing/containers/python39.Dockerfile .
+docker run --rm -u "$(id -u):$(id -g)" \
+  -v /etc/passwd:/etc/passwd:ro -v /etc/group:/etc/group:ro \
+  -e HOME=/tmp -v "$PWD":/src -w /src waldo-python39 \
+  sh -ec 'git config --global --add safe.directory /src; python3 --version; ./testing/all.sh'
+```
+
 ## Fixed-global-batch FP32 qualification
 
 `testing/training-fixed-batch.sh` exercises the production PyTorch worker's
@@ -251,3 +282,73 @@ remaining independent cells to run. Launch, checkpoint-interruption, or worker
 cleanup errors still stop the matrix. The verifier recomputes each positive or
 negative verdict; numerical thresholds and the bitwise resume requirement are
 unchanged.
+
+### External distributed qualification
+
+The opt-in `TestExternalDistributedGPU` lifecycle test requires two visible CUDA
+GPUs and a Python 3.11+ environment with pip, venv and PyTorch. Select it with
+`WALDO_EXTERNAL_GPU_TEST=1 WALDO_APPLICATION_PYTHON=/path/to/env/bin/python
+CUDA_VISIBLE_DEVICES=0,1 go test ./internal/model -run '^TestExternalDistributedGPU$'
+-v -count=1`. It runs real torchrun/NCCL FP64 updates and compares interrupted/
+resumed artifacts with an uninterrupted control. Its source/environment providers
+are fixtures; application acquisition is covered separately. It does not qualify
+arbitrary trainer architectures or multi-host hardware. Run hostfile regressions
+with `go test ./internal/cli -run TestHostfile -count=30`.
+
+### Qwen3 reference protocol tests
+
+`testing/python/test_external_qwen3.py` checks codec round trips, world-independent
+recipe resolution, interrupted/resumed CPU weights with dropout, and step-zero
+evaluation. It runs through `testing/python.sh` and the shared interpreter helper;
+the numerical tests explicitly skip without torch and transformers. Select the
+reference CPU environment using `WALDO_APPLICATION_PYTHON` to run them.
+
+The opt-in real CLI qualification uses an already built WALDO binary and a
+published full source commit. It creates its own raw manifest, index, lookaside,
+model root and provider fixture under a new output directory:
+
+```bash
+WALDO_E2E_EXTERNAL_QWEN3=1 WALDO_APPLICATION_PYTHON=/path/to/python3.12 \
+  ./testing/e2e/external-qwen3.sh --binary /path/to/waldo \
+  --output /path/to/new-results --commit <full-source-commit> --environment cpu
+```
+
+The `cpu` and `cuda` environments install on Linux ARM64 and AMD64. Use `cuda`
+on GB10, or `cuda --processes 2` on an allocated two-GPU host with
+`CUDA_VISIBLE_DEVICES=0,1`. The reference locks require Python 3.12.3. Hosts without Go need nothing extra; `WALDO_TEST_PYTHON_HELPER` may still name
+an executable that prints the interpreter path.
+The harness checks interrupted/complete attempts, unchanged run BOMs,
+byte-identical control/resume weights, step-zero evaluation without new runs,
+base fine-tuning, native-shaped records, both exports, provenance/closure and
+Transformers loading without remote code. It preserves commands, logs, models
+and a result receipt. `--finish` retries post-training checks in a retained
+workspace. `--prepared` retries training after a preflight failure without
+recreating the fixture or its verified environment. Do not count a partial
+workspace as a qualification pass.
+
+### Pinned older-reader compatibility
+
+Build the pre-external-trainer reader from local Git objects at
+`c07ed8a41c144474a67f252952fe3dd32c672f89`, with Go and Git available (use the
+project build container where Go is not installed on the host):
+
+```bash
+./testing/build-old-reader.sh /tmp/waldo-c07ed8a
+WALDO_OLD_BINARY=/tmp/waldo-c07ed8a go test -count=1 -v ./internal/cli \
+  -run 'Test(PinnedOldReaderRefusesExternalHuggingFaceRelease|ExternalLlamaReleaseCurrentReader)$'
+```
+
+The build uses a temporary local clone outside the repository and removes it
+on exit; the output binary must also be outside the repository. The test checks
+its embedded Git revision and clean-tree flag, and skips with a reason when
+`WALDO_OLD_BINARY` is unset. An explicitly supplied invalid binary fails.
+
+The fixture trains and exports a tiny external model through the CLI with
+Llama-compatible configuration, tokenizer metadata and tensor shapes. A local
+HTTP hub serves the complete release. The old binary refuses its provenance
+because decoding discards external fields and changes the canonical run-BOM
+hash. The identical runtime assets without WALDO metadata import successfully
+as a positive control. Direct old `model summary`, `model bom` and `model gate`
+reads of the release refuse its external model kind; this pinned CLI has no
+`model lineage` command. Current directory and hub imports preserve identity
+and validate the full history and closure. No new release marker is needed.

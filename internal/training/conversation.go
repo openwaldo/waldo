@@ -112,6 +112,9 @@ func (transform ConversationTransform) render(conversation record.Conversation, 
 			appendPart("<|im_end|>\n", supervised)
 		}
 	}
+	if err := TokenCodecError(codec); err != nil {
+		return nil, nil, err
+	}
 	if len(tokens) == 0 {
 		return nil, nil, fmt.Errorf("conversation transformation produced no tokens")
 	}
@@ -149,6 +152,9 @@ func tokenizeRecord(record Record, codec TokenCodec, objective string, transform
 		return nil, nil, fmt.Errorf("assistant-response-modeling requires structured conversation records")
 	}
 	tokens := codec.Encode(record.Text)
+	if err := TokenCodecError(codec); err != nil {
+		return nil, nil, err
+	}
 	mask := make([]bool, len(tokens)+1)
 	for index := range mask {
 		mask[index] = true

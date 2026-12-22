@@ -11,6 +11,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -170,7 +171,14 @@ func (backend TorchTitan) launchArguments(workerPath string, request Request) []
 }
 
 func (backend TorchTitan) environment() ([]string, error) {
-	environment := append(os.Environ(), "PYTHONUNBUFFERED=1")
+	return NCCLEnvironment(append(os.Environ(), "PYTHONUNBUFFERED=1"), backend.Nodes, backend.Rendezvous, backend.Interface, backend.HCA, backend.GDRLevel)
+}
+
+// NCCLEnvironment applies the shared native/external transport policy to an explicit environment.
+// Callers executing applications must supply an allowlist, never os.Environ().
+func NCCLEnvironment(environment []string, nodes int, rendezvous, networkInterface, hca, level string) ([]string, error) {
+	backend := TorchTitan{Nodes: nodes, Rendezvous: rendezvous, Interface: networkInterface, HCA: hca, GDRLevel: level}
+	environment = append([]string(nil), environment...)
 	gdrLevel := strings.ToLower(strings.TrimSpace(backend.GDRLevel))
 	switch gdrLevel {
 	case "", "auto", "loc", "pix", "pxb", "phb", "sys":
@@ -702,6 +710,73 @@ func InspectTorchTitanHost(ctx context.Context) (TorchTitanHost, error) {
 		host.Accelerators = append(host.Accelerators, Accelerator{
 			Manufacturer: device.Manufacturer, Model: device.Model, MemoryBytes: device.MemoryBytes,
 		})
+	}
+	return host, nil
+}
+
+// InspectExternalDistributedHost runs environment code only with explicit launch
+// isolation. It reuses native device/network probing without requiring TorchTitan.
+func InspectExternalDistributedHost(ctx context.Context, python, directory string, environment []string) (TorchTitanHost, error) {
+	if !filepath.IsAbs(python) || !filepath.IsAbs(directory) || environment == nil {
+		return TorchTitanHost{}, fmt.Errorf("external host check requires explicit paths and environment")
+	}
+	program := torchTitanProbeProgram
+	start := strings.Index(program, "import torchtitan")
+	end := strings.Index(program, "manufacturer =")
+	program = program[:start] + "if not torch.cuda.is_available() or not torch.distributed.is_nccl_available():\n    raise RuntimeError('external distributed training requires CUDA and NCCL')\n" + program[end:]
+	program = strings.ReplaceAll(program, `importlib.metadata.version("torchtitan")`, `"external"`)
+	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, python, "-E", "-s", "-B", "-c", program)
+	cmd.Dir, cmd.Env = directory, append([]string{}, environment...)
+	// Own the pipes: exec.Cmd must wait for the leader, not descendants
+	// holding its output open. Kill the group before finishing either drain.
+	stdoutReader, stdoutWriter, err := os.Pipe()
+	if err != nil {
+		return TorchTitanHost{}, err
+	}
+	defer stdoutReader.Close()
+	defer stdoutWriter.Close()
+	stderrReader, stderrWriter, err := os.Pipe()
+	if err != nil {
+		return TorchTitanHost{}, err
+	}
+	defer stderrReader.Close()
+	defer stderrWriter.Close()
+	var stdout bytes.Buffer
+	var stderr cappedBuffer
+	cmd.Stdout, cmd.Stderr = stdoutWriter, stderrWriter
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	if err := cmd.Start(); err != nil {
+		return TorchTitanHost{}, err
+	}
+	stdoutWriter.Close()
+	stderrWriter.Close()
+	drained := make(chan error, 2)
+	go func() { _, err := io.Copy(&stdout, stdoutReader); drained <- err }()
+	go func() { _, err := io.Copy(&stderr, stderrReader); drained <- err }()
+	err = cmd.Wait()
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	for range 2 {
+		if drainErr := <-drained; err == nil {
+			err = drainErr
+		}
+	}
+	output := stdout.Bytes()
+	if err != nil {
+		return TorchTitanHost{}, fmt.Errorf("external distributed host check: %w%s", err, workerStderr(stderr.String()))
+	}
+	var facts torchTitanProbe
+	if err := json.Unmarshal(output, &facts); err != nil {
+		return TorchTitanHost{}, err
+	}
+	if facts.PythonVersion == "" || facts.TorchVersion == "" || len(facts.Devices) == 0 {
+		return TorchTitanHost{}, fmt.Errorf("incomplete external host probe")
+	}
+	host := TorchTitanHost{Python: python, PythonVersion: facts.PythonVersion, TorchVersion: facts.TorchVersion, TorchTitanVersion: "external", MemlockSoftBytes: facts.MemlockSoftBytes, NetworkInterfaces: facts.NetworkInterfaces, RDMADevices: facts.RDMADevices, LocalInterconnect: facts.LocalInterconnect}
+	for _, d := range facts.Devices {
+		host.Accelerators = append(host.Accelerators, Accelerator{Manufacturer: d.Manufacturer, Model: d.Model, MemoryBytes: d.MemoryBytes})
 	}
 	return host, nil
 }

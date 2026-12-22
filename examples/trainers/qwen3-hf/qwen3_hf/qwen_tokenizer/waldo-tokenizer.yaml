@@ -1,0 +1,12 @@
+kind: waldo-tokenizer
+schema: 1
+name: qwen3-pinned
+protocol: 1
+entrypoint: {script: codec.py}
+commands: {serve: serve}
+schemas: {configuration: configuration.json}
+tokenizer:
+  name: qwen3-pinned
+  vocabulary_size: 151936
+  special_tokens: {pad: 151643, bos: 151643, eos: 151645}
+  deterministic: true

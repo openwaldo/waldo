@@ -135,6 +135,47 @@ func (puller Puller) Pull(ctx context.Context, name, source string) (Inspection,
 	if err != nil {
 		return Inspection{}, err
 	}
+	for _, sibling := range metadata.Siblings {
+		if sibling.Name != "MODEL.json" {
+			continue
+		}
+		baseURL := endpoint + "/" + repository + "/resolve/" + metadata.SHA + "/"
+		var header struct {
+			Kind string `json:"kind"`
+		}
+		if err := getJSON(ctx, client, baseURL+"MODEL.json", token, &header); err != nil || header.Kind != ExternalModelKind {
+			break
+		}
+		sourceDirectory := filepath.Join(temporary, ".external")
+		if err := os.MkdirAll(sourceDirectory, 0755); err != nil {
+			return Inspection{}, err
+		}
+		if _, _, err := downloadFile(ctx, client, baseURL+"BOM.json", token, filepath.Join(sourceDirectory, "BOM.json"), 0); err != nil {
+			return Inspection{}, err
+		}
+		var release externalRelease
+		if err := readJSON(filepath.Join(sourceDirectory, "BOM.json"), &release); err != nil {
+			return Inspection{}, err
+		}
+		if release.Kind != "openwaldo-bom" || release.Schema != 1 || release.Subject != "model-release" || release.Format != "huggingface" {
+			return Inspection{}, fmt.Errorf("unsupported external release")
+		}
+		seen := map[string]bool{}
+		for _, a := range release.Artifacts {
+			if !safeExternalPath(a.Path) || seen[a.Path] || a.Path == "BOM.json" {
+				return Inspection{}, fmt.Errorf("invalid external release inventory")
+			}
+			seen[a.Path] = true
+			target := filepath.Join(sourceDirectory, filepath.FromSlash(a.Path))
+			if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+				return Inspection{}, err
+			}
+			if _, _, err := downloadFile(ctx, client, baseURL+escapePath(a.Path), token, target, a.Bytes); err != nil {
+				return Inspection{}, err
+			}
+		}
+		return puller.importExternalDirectory(name, sourceDirectory)
+	}
 	names, err := selectModelFiles(metadata)
 	if err != nil {
 		return Inspection{}, err
@@ -192,6 +233,9 @@ func (puller Puller) PullDirectory(name, directory string, source OriginSource) 
 	}
 	if _, err := os.Stat(filepath.Join(puller.Root, name)); err == nil {
 		return Inspection{}, fmt.Errorf("model %q already exists", name)
+	}
+	if isExternalPackage(directory) {
+		return puller.importExternalDirectory(name, directory)
 	}
 	entries, err := os.ReadDir(directory)
 	if err != nil {
@@ -310,19 +354,13 @@ func (puller Puller) importSource(name, temporary, sourceDirectory string, names
 		}
 		// Run BOMs are pinned by the hash of their canonical JSON, as models pin their runs.
 		path := filepath.Join(sourceDirectory, name)
-		var runBOM RunBOM
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		if json.Unmarshal(data, &runBOM) != nil {
-			return fmt.Errorf("%s is not a run BOM", name)
-		}
-		if digest, err := hashJSON(runBOM); err != nil || digest != match[1] {
-			return fmt.Errorf("%s does not hash to the run BOM it names", name)
-		}
-		if digest, err := hashJSON(runBOM.CorpusBOM); err != nil || digest != runBOM.CorpusBOMSHA256 {
-			return fmt.Errorf("%s does not hash to the corpus BOM it records", name)
+		runBOM, err := decodePinnedRunBOM(data, match[1])
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
 		}
 		records[match[1]] = path
 		corpora = append(corpora, runBOM.CorpusBOMSHA256)

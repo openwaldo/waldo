@@ -97,3 +97,9 @@ added. A change that removes a field, changes its meaning, or relaxes an
 identity invariant requires a new schema. Writers always emit resolved values
 for fields with index-level inheritance; consumers must not reconstruct those
 values from machine-local configuration.
+
+For external models, the trainer and optional tokenizer source pins, static
+schemas and selected lock define portable identity. Physical batch decomposition
+and framework/device observations are run evidence. Hash verification detects
+changed bytes; it cannot establish that an untrusted trainer computed honestly.
+See [external record compatibility](MODEL-LIFECYCLE.md#external-record-compatibility).

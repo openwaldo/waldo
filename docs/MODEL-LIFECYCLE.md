@@ -825,3 +825,91 @@ separate adapter owns native architecture construction, distributed topology,
 training, and distributed checkpoints. The prepared-data boundary, native
 artifact sets, reference B200 host, and acceptance gates are defined in the
 [Foundation, post-training, and sparse-MoE plan](FOUNDATION-MOE-PLAN.md).
+
+## External record compatibility
+
+ADR 0093 extends the native schema-1 record types with the kinds
+`waldo-external-model-plan`, `waldo-external-model`,
+`waldo-external-training-run`, and `openwaldo-external-bom` (native `model` and
+`training-run` subjects). Inspection, lineage and closure readers recognize
+these kinds before decoding opaque architecture or hashing. Single-process external training, continuation, step-zero evaluation and
+same-trainer base initialization use these records. External export/import
+preserves these records and opaque weights. Distributed torchrun execution uses
+the same lifecycle records, strict resume boundary and native hostfile/Fuzzball
+coordination; see [the protocol](EXTERNAL-TRAINER-PROTOCOL.md#distributed-launch).
+
+The plan pins trainer source, selected environment, optional tokenizer
+identity, architecture and trainer-parameter schema hashes, opaque architecture,
+output profile, corpus BOMs and each stage's resolved
+`parameters.external_trainer_parameters` plus
+`external_trainer_parameters_sha256`. Source pins include repository, commit,
+path, tree and manifest SHA-256. Environment identity contains name, kind,
+lock SHA-256 and interpreter version; host and launch facts are run evidence.
+Plans embed the exact architecture and parameter schema documents alongside
+their hashes. Offline inspection validates the opaque architecture and resolved
+trainer parameters against those pinned schemas without executing trainer code.
+
+Runs retain native corpus, initialization, evaluation and lifecycle fields.
+`execution.external` owns external batch decomposition and launch/environment
+observations. Published launch paths use `$SOURCE`, `$ENV` and `$HOME`; unknown
+environment keys and credentials in launch arguments are refused. Resume keeps
+one immutable run BOM and requires exact parameters and execution evidence,
+without segmented execution BOMs or native token-source corrections.
+
+External completed runs require exactly one terminal
+`artifacts/model.safetensors`; sharded output is unsupported. Model BOMs retain
+native run paths/hashes, parent pins and artifact roles. Old inspection readers
+refuse the external kinds, and old exported-provenance readers cannot reproduce
+the canonical hash after discarding the external fields. Native serialization
+and identities remain unchanged.
+
+For `output: huggingface`, completion requires published `config.json` with a
+non-empty string `model_type` and `tokenizer.json`, in addition to the weights.
+Missing files, invalid `model_type` and remote-code hooks fail with
+`artifact-integrity`. Go does not check a list of Transformers architectures;
+actual loading is proven only by the reference trainer E2E. The `safetensors`
+profile retains its existing checks and makes no loader promise.
+
+### Pinned application source and environment primitives
+
+`internal/model/application` resolves HTTPS repositories at full lowercase
+40-hex commits, verifies the Git objects and read-only checkout on every reuse,
+and records the selected subtree and exact manifest hash. Credentials, queries
+and fragments are rejected before acquisition and record validation. Schema-1
+records can represent 64-hex Git pins, but acquisition currently refuses
+SHA-256 Git repositories explicitly. Symlinks and submodules are unsupported.
+
+Manifests declare `resolve`, `train`, `evaluate` (trainers) or `serve`
+(tokenizers), with no `probe`. `schemas.architecture` and `schemas.parameters`
+name trainer schema files; tokenizers use `schemas.configuration`. Paths must
+be rooted regular files. Trainer `output` defaults to `safetensors` and also
+accepts `huggingface`. Static schema validation, single-process lifecycle execution and tokenizer
+application codecs are implemented;
+source acquisition does not execute application code.
+
+`internal/model/pythonenv` installs selected PEP 751 `pylock.toml` (or
+`pylock.<name>.toml`) environments from hash-pinned HTTPS wheels only, using
+an explicitly trusted Python 3.11+ interpreter with pip 22.3+. It verifies the
+exact interpreter version, platform selection, installed RECORDs and complete
+file inventory without importing application packages. No source builds,
+editable installs or inherited system packages are accepted.
+
+Reuse rejects foreign-owned or group/world-writable entries and unverified
+`.pyc` files. A receipt digest in the cache's separate, owner-controlled
+`.receipts` directory anchors the installation inventory; rewriting an entry's
+receipt cannot attest modified bytes. A lock serializes publication. An
+interrupted publication fails closed and requires explicit removal of the
+orphan receipt before rebuilding. Run applications with bytecode writes
+disabled; existing bytecode is rejected, not repaired. These checks detect
+corruption and faulty trainers, not malicious code running as the operator.
+
+External attempts retain native run IDs and immutable run BOMs. `RUN.json`
+records verified checkpoint-manifest references and evaluation history under
+`external`. Bundles and the consumption ledger are outside the trainer HOME.
+Resume revalidates every checkpoint file, parameters, environment and execution
+fact before handing off state; a mismatch never creates a replacement run.
+
+Reference applications must qualify checkpoint continuation and selected-artifact
+reload independently of the fixture lifecycle tests. See the
+[trainer-writing guide](WRITING-EXTERNAL-TRAINERS.md); a fixture pass does not
+qualify arbitrary frameworks or accelerator configurations.

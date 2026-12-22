@@ -99,7 +99,7 @@ func optionalInt64(value *int64) int64 {
 	return *value
 }
 
-func resolveParameters(parameters Parameters, steps, requestedTokens int64) (ResolvedParameters, error) {
+func resolveSharedParameters(parameters Parameters, steps, requestedTokens int64) (ResolvedParameters, error) {
 	if err := ValidateParallelismRequest(parameters.Parallelism); err != nil {
 		return ResolvedParameters{}, err
 	}
@@ -111,36 +111,8 @@ func resolveParameters(parameters Parameters, steps, requestedTokens int64) (Res
 	if profile != DefaultProfile && profile != BalancedProfile && profile != WeightedProfile {
 		return ResolvedParameters{}, fmt.Errorf("unsupported training profile %q", profile)
 	}
-	if steps <= 0 || parameters.BatchSize <= 0 || parameters.SequenceLength <= 0 || parameters.LearningRate <= 0 || math.IsNaN(parameters.LearningRate) || math.IsInf(parameters.LearningRate, 0) {
-		return ResolvedParameters{}, fmt.Errorf("steps, batch_size, sequence_length, and learning_rate must be finite and positive")
-	}
-	optimizerName := parameters.Optimizer
-	if optimizerName == "" {
-		optimizerName = "adamw"
-	}
-	if optimizerName != "adamw" && optimizerName != "muon-adamw" {
-		return ResolvedParameters{}, fmt.Errorf("unsupported optimizer %q", optimizerName)
-	}
-	scheduleName := parameters.Schedule
-	if scheduleName == "" {
-		scheduleName = "cosine"
-	}
-	if scheduleName != "cosine" && scheduleName != "warmup-stable-warmdown" {
-		return ResolvedParameters{}, fmt.Errorf("unsupported learning-rate schedule %q", scheduleName)
-	}
-	gradientAccumulation := parameters.GradientAccumulation
-	if gradientAccumulation == 0 {
-		gradientAccumulation = 1
-	}
-	if gradientAccumulation < 1 || gradientAccumulation > parameters.BatchSize || parameters.BatchSize%gradientAccumulation != 0 {
-		return ResolvedParameters{}, fmt.Errorf("gradient_accumulation_steps must be positive, no greater than batch_size, and divide batch_size exactly")
-	}
-	computePrecision := parameters.ComputePrecision
-	if computePrecision == "" {
-		computePrecision = "auto"
-	}
-	if computePrecision != "auto" && computePrecision != "float32" && computePrecision != "float16" && computePrecision != "bfloat16" {
-		return ResolvedParameters{}, fmt.Errorf("compute_precision must be auto, float32, float16, or bfloat16")
+	if steps <= 0 || parameters.BatchSize <= 0 || parameters.SequenceLength <= 0 {
+		return ResolvedParameters{}, fmt.Errorf("steps, batch_size, and sequence_length must be positive")
 	}
 	if parameters.DistributionPolicy != "" && parameters.DistributionPolicy != "distributable" {
 		return ResolvedParameters{}, fmt.Errorf("distribution_policy must be distributable when set")
@@ -156,20 +128,6 @@ func resolveParameters(parameters Parameters, steps, requestedTokens int64) (Res
 	if overflow {
 		return ResolvedParameters{}, fmt.Errorf("planned token capacity overflows int64")
 	}
-	weightDecay := 0.1
-	if parameters.WeightDecay != nil {
-		weightDecay = *parameters.WeightDecay
-	}
-	if weightDecay < 0 || weightDecay > 1 || math.IsNaN(weightDecay) || math.IsInf(weightDecay, 0) {
-		return ResolvedParameters{}, fmt.Errorf("weight_decay must be finite and in 0..1")
-	}
-	warmup := min(int64(100), steps/10)
-	if steps > 1 && warmup == 0 {
-		warmup = 1
-	}
-	if parameters.WarmupSteps != nil {
-		warmup = *parameters.WarmupSteps
-	}
 	checkpointEvery := min(int64(500), steps)
 	if parameters.CheckpointEvery != nil {
 		checkpointEvery = *parameters.CheckpointEvery
@@ -177,27 +135,6 @@ func resolveParameters(parameters Parameters, steps, requestedTokens int64) (Res
 	evaluateEvery := min(int64(500), steps)
 	if parameters.EvaluateEvery != nil {
 		evaluateEvery = *parameters.EvaluateEvery
-	}
-	if warmup < 0 || warmup > steps {
-		return ResolvedParameters{}, fmt.Errorf("warmup_steps must be in 0..steps")
-	}
-	warmdown := int64(0)
-	if parameters.WarmdownSteps != nil {
-		warmdown = *parameters.WarmdownSteps
-	} else if scheduleName == "warmup-stable-warmdown" {
-		warmdown = (steps - warmup) / 2
-	}
-	if warmdown < 0 || warmdown > steps || warmup+warmdown > steps {
-		return ResolvedParameters{}, fmt.Errorf("warmup_steps plus warmdown_steps must fit within training steps")
-	}
-	minimumRateRatio := 0.1
-	if parameters.MinimumRateRatio != nil {
-		minimumRateRatio = *parameters.MinimumRateRatio
-	} else if scheduleName == "warmup-stable-warmdown" {
-		minimumRateRatio = 0
-	}
-	if minimumRateRatio < 0 || minimumRateRatio > 1 || math.IsNaN(minimumRateRatio) || math.IsInf(minimumRateRatio, 0) {
-		return ResolvedParameters{}, fmt.Errorf("minimum_learning_rate_ratio must be finite and in 0..1")
 	}
 	if checkpointEvery < 0 || checkpointEvery > steps {
 		return ResolvedParameters{}, fmt.Errorf("checkpoint_every must be in 0..steps")
@@ -285,13 +222,10 @@ func resolveParameters(parameters Parameters, steps, requestedTokens int64) (Res
 	}
 	return ResolvedParameters{
 		Profile: profile, ProfileSchema: profileSchema,
-		Epochs: epochs, RequestedTokens: requestedTokens, Steps: steps, BatchSize: parameters.BatchSize, GradientAccumulation: gradientAccumulation,
-		ComputePrecision: computePrecision, ActivationCheckpointing: parameters.ActivationCheckpointing, Compile: parameters.Compile,
+		Epochs: epochs, RequestedTokens: requestedTokens, Steps: steps, BatchSize: parameters.BatchSize,
 		DistributionPolicy: parameters.DistributionPolicy,
-		SequenceLength:     parameters.SequenceLength, LearningRate: parameters.LearningRate,
-		Seed: parameters.Seed, PlannedTokenCapacity: capacity,
-		Optimizer:       Optimizer{Name: optimizerName, WeightDecay: weightDecay, Beta1: 0.9, Beta2: 0.95, Epsilon: 1e-8},
-		Schedule:        Schedule{Name: scheduleName, WarmupSteps: warmup, WarmdownSteps: warmdown, MinimumRateRatio: minimumRateRatio},
+		SequenceLength:     parameters.SequenceLength,
+		Seed:               parameters.Seed, PlannedTokenCapacity: capacity,
 		Data:            DataPlan{Order: order, ShuffleBufferRecords: shuffleBuffer, ShuffleBufferBytes: shuffleBufferBytes, Packing: "continuous-eos-v1", CorpusWeights: weights, RepeatUntilSteps: requestedTokens > 0},
 		Evaluation:      &EvaluationPolicy{Selection: selection, Fraction: evaluationFraction, MaxRecords: evaluationMaxRecords, MaxBytes: evaluationMaxBytes, Seed: parameters.EvaluationSeed},
 		CheckpointEvery: checkpointEvery, EvaluateEvery: evaluateEvery,
@@ -353,4 +287,91 @@ func multiplyInt64(values ...int64) (int64, bool) {
 		result *= value
 	}
 	return result, false
+}
+
+// resolveParameters adds built-in optimizer and execution defaults only after
+// the shared data/lifecycle contract has been resolved.
+func resolveParameters(parameters Parameters, steps, requestedTokens int64) (ResolvedParameters, error) {
+	if parameters.ExternalTrainerParameters != nil {
+		return ResolvedParameters{}, fmt.Errorf("external_trainer_parameters requires a top-level trainer")
+	}
+	resolved, err := resolveSharedParameters(parameters, steps, requestedTokens)
+	if err != nil {
+		return ResolvedParameters{}, err
+	}
+	if parameters.LearningRate <= 0 || math.IsNaN(parameters.LearningRate) || math.IsInf(parameters.LearningRate, 0) {
+		return ResolvedParameters{}, fmt.Errorf("learning_rate must be finite and positive")
+	}
+	optimizerName := parameters.Optimizer
+	if optimizerName == "" {
+		optimizerName = "adamw"
+	}
+	if optimizerName != "adamw" && optimizerName != "muon-adamw" {
+		return ResolvedParameters{}, fmt.Errorf("unsupported optimizer %q", optimizerName)
+	}
+	scheduleName := parameters.Schedule
+	if scheduleName == "" {
+		scheduleName = "cosine"
+	}
+	if scheduleName != "cosine" && scheduleName != "warmup-stable-warmdown" {
+		return ResolvedParameters{}, fmt.Errorf("unsupported learning-rate schedule %q", scheduleName)
+	}
+	gradientAccumulation := parameters.GradientAccumulation
+	if gradientAccumulation == 0 {
+		gradientAccumulation = 1
+	}
+	if gradientAccumulation < 1 || gradientAccumulation > parameters.BatchSize || parameters.BatchSize%gradientAccumulation != 0 {
+		return ResolvedParameters{}, fmt.Errorf("gradient_accumulation_steps must be positive, no greater than batch_size, and divide batch_size exactly")
+	}
+	computePrecision := parameters.ComputePrecision
+	if computePrecision == "" {
+		computePrecision = "auto"
+	}
+	if computePrecision != "auto" && computePrecision != "float32" && computePrecision != "float16" && computePrecision != "bfloat16" {
+		return ResolvedParameters{}, fmt.Errorf("compute_precision must be auto, float32, float16, or bfloat16")
+	}
+	weightDecay := 0.1
+	if parameters.WeightDecay != nil {
+		weightDecay = *parameters.WeightDecay
+	}
+	if weightDecay < 0 || weightDecay > 1 || math.IsNaN(weightDecay) || math.IsInf(weightDecay, 0) {
+		return ResolvedParameters{}, fmt.Errorf("weight_decay must be finite and in 0..1")
+	}
+	warmup := min(int64(100), steps/10)
+	if steps > 1 && warmup == 0 {
+		warmup = 1
+	}
+	if parameters.WarmupSteps != nil {
+		warmup = *parameters.WarmupSteps
+	}
+	if warmup < 0 || warmup > steps {
+		return ResolvedParameters{}, fmt.Errorf("warmup_steps must be in 0..steps")
+	}
+	warmdown := int64(0)
+	if parameters.WarmdownSteps != nil {
+		warmdown = *parameters.WarmdownSteps
+	} else if scheduleName == "warmup-stable-warmdown" {
+		warmdown = (steps - warmup) / 2
+	}
+	if warmdown < 0 || warmdown > steps || warmup+warmdown > steps {
+		return ResolvedParameters{}, fmt.Errorf("warmup_steps plus warmdown_steps must fit within training steps")
+	}
+	minimumRateRatio := 0.1
+	if parameters.MinimumRateRatio != nil {
+		minimumRateRatio = *parameters.MinimumRateRatio
+	} else if scheduleName == "warmup-stable-warmdown" {
+		minimumRateRatio = 0
+	}
+	if minimumRateRatio < 0 || minimumRateRatio > 1 || math.IsNaN(minimumRateRatio) || math.IsInf(minimumRateRatio, 0) {
+		return ResolvedParameters{}, fmt.Errorf("minimum_learning_rate_ratio must be finite and in 0..1")
+	}
+
+	resolved.LearningRate = parameters.LearningRate
+	resolved.GradientAccumulation = gradientAccumulation
+	resolved.ComputePrecision = computePrecision
+	resolved.ActivationCheckpointing = parameters.ActivationCheckpointing
+	resolved.Compile = parameters.Compile
+	resolved.Optimizer = Optimizer{Name: optimizerName, WeightDecay: weightDecay, Beta1: 0.9, Beta2: 0.95, Epsilon: 1e-8}
+	resolved.Schedule = Schedule{Name: scheduleName, WarmupSteps: warmup, WarmdownSteps: warmdown, MinimumRateRatio: minimumRateRatio}
+	return resolved, nil
 }

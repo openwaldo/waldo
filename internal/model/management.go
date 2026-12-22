@@ -185,7 +185,11 @@ func ExportPackage(root, name, destination string, options ExportOptions) (strin
 			_ = os.RemoveAll(temporary)
 		}
 	}()
-	if err := copyTree(inspection.Path, temporary); err != nil {
+	if inspection.Model.Kind == ExternalModelKind {
+		if _, err := CopyExternalPublication(inspection, temporary); err != nil {
+			return "", err
+		}
+	} else if err := copyTree(inspection.Path, temporary); err != nil {
 		return "", err
 	}
 	if inspection.Plan.Parent != nil || inspection.Plan.OriginBOMSHA256 != "" {
@@ -236,6 +240,12 @@ func ExportPackage(root, name, destination string, options ExportOptions) (strin
 
 func verifyModelArtifacts(inspection Inspection) error {
 	for index, run := range inspection.Runs {
+		if inspection.Model.Kind == ExternalModelKind {
+			if _, err := ExternalPublishedArtifacts(inspection, index); err != nil {
+				return err
+			}
+			continue
+		}
 		if run.Observation == nil {
 			continue
 		}

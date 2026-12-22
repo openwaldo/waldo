@@ -13,7 +13,10 @@ if [ "$(uname -s)" != "Linux" ]; then
 fi
 
 titan_python=""
-for candidate in "$(command -v python3 2>/dev/null || true)" "$(command -v python 2>/dev/null || true)"; do
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
+. "$repo_root/testing/interpreter.sh"
+for candidate in $(waldo_test_python_candidates); do
   [ -n "$candidate" ] && [ -x "$candidate" ] || continue
   if "$candidate" -c 'import torch,torchtitan; from torchtitan.distributed import ParallelDims; assert torch.cuda.is_available() and torch.cuda.device_count() > 0' >/dev/null 2>&1; then
     titan_python=$candidate
@@ -26,8 +29,6 @@ if [ -z "$titan_python" ]; then
   exit 0
 fi
 
-script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
 revision=$(awk '{ for (field = 1; field <= NF; field++) if ($field == "TorchTitanRevision" && $(field + 1) == "=") { value = $(field + 2); gsub(/^"|"$/, "", value); print value; exit } }' "$repo_root/internal/training/torchtitan.go")
 [ -n "$revision" ] || { echo "could not read TorchTitanRevision from internal/training/torchtitan.go" >&2; exit 1; }
 local_gpus=$("$titan_python" -c 'import torch; print(torch.cuda.device_count())')

@@ -216,7 +216,7 @@ func (walk *lineageWalk) edge(weights, from string) {
 
 func (walk *lineageWalk) fetch(digest, link string, target any) bool {
 	data := walk.index.document(digest)
-	if data == nil || json.Unmarshal(data, target) != nil {
+	if data == nil || decodeLifecycleRecord(data, target) != nil {
 		walk.gap(digest, link)
 		return false
 	}
@@ -252,7 +252,7 @@ func (walk *lineageWalk) anchoredRun(modelID, runID string) (ModelBOMRun, string
 		digests := append(slices.Clone(walk.anchors[modelID]), walk.index.claims[modelID]...)
 		for _, digest := range digests {
 			var bom ModelBOM
-			if data := walk.index.docs[digest]; data == nil || json.Unmarshal(data, &bom) != nil || bom.ModelID != modelID {
+			if data := walk.index.docs[digest]; data == nil || decodeLifecycleRecord(data, &bom) != nil || bom.ModelID != modelID {
 				continue
 			}
 			for _, run := range bom.Runs {
@@ -324,6 +324,13 @@ func (walk *lineageWalk) madeBy(digest, weights string) {
 	var bom RunBOM
 	if !walk.fetch(digest, "run-bom", &bom) {
 		return
+	}
+	if bom.Kind == ExternalBOMKind {
+		plan := walk.plan(bom.ModelID)
+		if plan == nil || validateExternalRunPlan(bom, *plan) != nil {
+			walk.gap(digest, "run-bom")
+			return
+		}
 	}
 	walk.runs = append(walk.runs, bom)
 	if bom.Initialization == nil {
@@ -592,7 +599,7 @@ func TrainingHistory(root string, inspection Inspection) History {
 	for _, run := range walk.runs {
 		name := run.ModelID
 		var plan Plan
-		if data := walk.index.document(run.ModelID); data != nil && json.Unmarshal(data, &plan) == nil && plan.Name != "" {
+		if data := walk.index.document(run.ModelID); data != nil && decodeLifecycleRecord(data, &plan) == nil && plan.Name != "" {
 			name = plan.Name
 		}
 		history.Corpora[run.CorpusBOMSHA256] = append(history.Corpora[run.CorpusBOMSHA256], HistoryCorpus{ModelID: run.ModelID, Model: name, Run: run.ID, Stage: run.Stage, BOM: run.CorpusBOM})

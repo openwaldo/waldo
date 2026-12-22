@@ -18,6 +18,23 @@ import (
 	"github.com/openwaldo/waldo/internal/training"
 )
 
+func TestModelForecastRefusesExternalCompose(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path := filepath.Join("..", "..", "examples", "trainers", "qwen3-hf", "compose.tinystories.yaml")
+	for _, flags := range [][]string{nil, {"--json"}, {"--measure-tokenizer"}, {"--json", "--measure-tokenizer"}} {
+		t.Run(strings.Join(flags, " "), func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := append([]string{"model", "forecast", path}, flags...)
+			if code := Run(args, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "forecast does not support external trainers") {
+				t.Fatalf("code = %d, stderr = %q", code, stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("unexpected forecast output: %s", stdout.String())
+			}
+		})
+	}
+}
+
 func TestApproximateDurationUsesHoursUntilOneHundred(t *testing.T) {
 	for _, test := range []struct {
 		seconds int64
