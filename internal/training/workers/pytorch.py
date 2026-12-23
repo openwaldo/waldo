@@ -391,17 +391,67 @@ class DecoderLM(nn.Module):
                 nn.init.normal_(layer.attention.o_proj.weight, mean=0.0, std=residual_std)
                 nn.init.normal_(layer.feed_forward.down.weight, mean=0.0, std=residual_std)
 
-    def forward(self, tokens):
+    def forward_hidden(self, tokens):
         value = self.embedding(tokens)
         for layer in self.layers:
             if self.activation_checkpointing and self.training:
                 value = checkpoint(layer, value, use_reentrant=False)
             else:
                 value = layer(value)
-        value = self.norm(value)
+        return self.norm(value)
+
+    def output_weight(self):
+        return self.embedding.weight if self.tie_embeddings else self.output.weight
+
+    def output_head(self, value):
         if self.tie_embeddings:
             return functional.linear(value, self.embedding.weight)
         return self.output(value)
+
+    def chunked_cross_entropy_sum(self, hidden, targets, mask, chunk_tokens):
+        chunk_tokens = int(chunk_tokens)
+        if chunk_tokens <= 0:
+            raise ValueError(f"cross_entropy_chunk_tokens must be positive, got {chunk_tokens}")
+        flat_hidden = hidden.reshape(-1, hidden.shape[-1])
+        flat_targets = targets.reshape(-1)
+        flat_mask = (
+            torch.ones_like(flat_targets, dtype=torch.float32)
+            if mask is None
+            else mask.reshape(-1).to(dtype=torch.float32)
+        )
+        weight = self.output_weight()
+        total = torch.zeros((), dtype=torch.float32, device=hidden.device)
+        grad_enabled = torch.is_grad_enabled()
+
+        def _chunk_loss(h_chunk, t_chunk, m_chunk, head_weight):
+            logits = functional.linear(h_chunk, head_weight)
+            losses = functional.cross_entropy(logits.float(), t_chunk, reduction="none")
+            return (losses * m_chunk).sum()
+
+        for start in range(0, flat_hidden.shape[0], chunk_tokens):
+            end = start + chunk_tokens
+            h_chunk = flat_hidden[start:end]
+            t_chunk = flat_targets[start:end]
+            m_chunk = flat_mask[start:end]
+            if grad_enabled:
+                total = total + checkpoint(
+                    _chunk_loss,
+                    h_chunk,
+                    t_chunk,
+                    m_chunk,
+                    weight,
+                    use_reentrant=False,
+                    preserve_rng_state=False,
+                )
+            else:
+                total = total + _chunk_loss(h_chunk, t_chunk, m_chunk, weight)
+        return total
+
+    def forward(self, tokens, targets=None, mask=None, cross_entropy_chunk_tokens=0):
+        value = self.forward_hidden(tokens)
+        if targets is not None and int(cross_entropy_chunk_tokens) > 0:
+            return self.chunked_cross_entropy_sum(value, targets, mask, cross_entropy_chunk_tokens)
+        return self.output_head(value)
 
 
 class FramingTokenizer:
@@ -470,6 +520,293 @@ class MuonAdamW(torch.optim.Optimizer):
                 parameter.mul_(1 - group["lr"] * group["weight_decay"])
                 denominator = square.sqrt().div_(math.sqrt(1 - beta2 ** step)).add_(group["eps"])
                 parameter.addcdiv_(average, denominator, value=-group["lr"] / (1 - beta1 ** step))
+        return loss
+
+
+# Optimal 5-step Polar Express coefficients (arXiv:2505.16932, safety_factor=2e-2, cushion=2).
+POLAR_EXPRESS_COEFFS = (
+    (8.156554524902461, -22.48329292557795, 15.878769915207462),
+    (4.042929935166739, -2.808917465908714, 0.5000178451051316),
+    (3.8916678022926607, -2.772484153217685, 0.5060648178503393),
+    (3.285753657755655, -2.3681294933425376, 0.46449024233003106),
+    (2.3465413258596377, -1.7097828382687081, 0.42323551169305323),
+)
+
+
+def quantize_blockwise_int8(tensor, block_size=128):
+    """Linear symmetric blockwise int8 quantization (arXiv:2509.23106v3)."""
+    flat = tensor.detach().float().reshape(-1)
+    orig_numel = flat.numel()
+    pad = (-orig_numel) % block_size
+    if pad:
+        padded = torch.zeros(orig_numel + pad, dtype=flat.dtype, device=flat.device)
+        padded[:orig_numel] = flat
+        flat = padded
+    blocks = flat.view(-1, block_size)
+    scales = blocks.abs().amax(dim=-1, keepdim=True).clamp_min(1e-12) / 127.0
+    quantized = torch.clamp(torch.round(blocks / scales), -127, 127).to(torch.int8)
+    # Keep per-block scales in FP32 (0.031 B/param at block_size=128) to avoid FP16 subnormal underflow.
+    return quantized, scales.squeeze(-1).to(torch.float32), orig_numel
+
+
+def dequantize_blockwise_int8(quantized, scales, orig_numel, shape, dtype=torch.float32):
+    """Reconstruct a floating-point tensor from blockwise linear int8 state."""
+    restored = quantized.float() * scales.float().unsqueeze(-1)
+    return restored.reshape(-1)[:orig_numel].view(shape).to(dtype=dtype)
+
+
+@torch.no_grad()
+def polar_express_orthogonalize(gradient, ns_steps=5, use_muon_eq=True, use_muon_plus=True, use_bf16=False):
+    """Orthogonalize 2D [m, n] or batched 3D [E, m, n] gradients via Polar Express."""
+    if gradient.ndim not in (2, 3):
+        raise ValueError(f"NorMuon requires 2D or 3D matrix parameters, got shape {tuple(gradient.shape)}")
+    value = gradient.float()
+    rows, cols = value.size(-2), value.size(-1)
+    orig_norm = value.norm(dim=(-2, -1), keepdim=True)
+    nonzero_mask = (orig_norm > 1e-12).to(value.dtype)
+
+    if use_muon_eq:
+        target = orig_norm / math.sqrt(float(rows))
+        row_norm = value.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+        value = value * (target / row_norm) * nonzero_mask
+
+    value = value / (value.norm(dim=(-2, -1), keepdim=True) * 1.01 + 1e-12)
+    coeffs = POLAR_EXPRESS_COEFFS[: max(1, min(int(ns_steps), len(POLAR_EXPRESS_COEFFS)))]
+    iter_value = value.bfloat16() if (use_bf16 and value.device.type == "cuda") else value
+    if rows > cols:
+        for a, b, c in coeffs:
+            gram = iter_value.mT @ iter_value
+            poly = b * gram + c * (gram @ gram)
+            iter_value = a * iter_value + iter_value @ poly
+    else:
+        for a, b, c in coeffs:
+            gram = iter_value @ iter_value.mT
+            poly = b * gram + c * (gram @ gram)
+            iter_value = a * iter_value + poly @ iter_value
+    value = iter_value.float()
+
+    if use_muon_plus:
+        target_norm = math.sqrt(float(min(rows, cols)))
+        current_norm = value.norm(dim=(-2, -1), keepdim=True).clamp_min(1e-12)
+        value = value * (target_norm / current_norm)
+
+    return (value * nonzero_mask).to(dtype=gradient.dtype)
+
+
+def is_muon_matrix_param(name, parameter):
+    """Return True for hidden 2D/3D linear/MoE matrices; False for embeddings, output heads, routers, and 1D params."""
+    if parameter.ndim not in (2, 3):
+        return False
+    if min(parameter.size(-2), parameter.size(-1)) < 2:
+        return False
+    lower = name.lower()
+    parts = set(lower.split("."))
+    if any(key in lower for key in ("embed", "tok_emb", "pos_emb", "wte", "wpe", "lm_head", "engram", "router", "conv1d")):
+        return False
+    if "output" in parts:
+        return False
+    return True
+
+
+def assert_no_hidden_adamw(model, optimizer):
+    """Fail closed if any hidden 2D/3D matrix parameter was routed to AdamW instead of NorMuon."""
+    id_to_name = {id(parameter): name for name, parameter in model.named_parameters()}
+    offenders = []
+    for group in optimizer.param_groups:
+        kind = str(group.get("optimizer_kind", "adamw")).lower()
+        if kind in ("normuon", "muon"):
+            continue
+        for parameter in group["params"]:
+            name = id_to_name.get(id(parameter), "<unnamed>")
+            if is_muon_matrix_param(name, parameter):
+                offenders.append(name)
+    if offenders:
+        raise RuntimeError(
+            f"hidden matrix parameters routed to AdamW instead of NorMuon ({len(offenders)} tensors, e.g. {offenders[:5]})"
+        )
+
+
+class NorMuonAdamW(torch.optim.Optimizer):
+    """NorMuon (Polar Express + MuonEq + Muon+ + per-neuron variance + Moonlight RMS + Cautious WD + optional 8-bit momentum) + AdamW."""
+
+    def __init__(
+        self,
+        matrix_parameters,
+        adam_decay_parameters,
+        adam_nodecay_parameters,
+        lr,
+        betas,
+        eps,
+        weight_decay,
+        *,
+        quantize_momentum_8bit=False,
+        block_size=128,
+        use_cautious_wd=True,
+        use_normuon_variance=True,
+        rms_scale_factor=0.2,
+        polar_bf16=False,
+    ):
+        groups = []
+        if matrix_parameters:
+            groups.append({
+                "params": list(matrix_parameters),
+                "optimizer_kind": "normuon",
+                "lr": float(lr),
+                "momentum": 0.95,
+                "beta2": 0.95,
+                "ns_steps": 5,
+                "weight_decay": float(weight_decay),
+            })
+        if adam_decay_parameters:
+            groups.append({
+                "params": list(adam_decay_parameters),
+                "optimizer_kind": "adamw",
+                "lr": float(lr),
+                "betas": tuple(betas),
+                "eps": float(eps),
+                "weight_decay": float(weight_decay),
+            })
+        if adam_nodecay_parameters:
+            groups.append({
+                "params": list(adam_nodecay_parameters),
+                "optimizer_kind": "adamw",
+                "lr": float(lr),
+                "betas": tuple(betas),
+                "eps": float(eps),
+                "weight_decay": 0.0,
+            })
+        super().__init__(groups, {})
+        self.quantize_momentum_8bit = bool(quantize_momentum_8bit)
+        self.block_size = int(block_size)
+        self.use_cautious_wd = bool(use_cautious_wd)
+        self.use_normuon_variance = bool(use_normuon_variance)
+        self.rms_scale_factor = float(rms_scale_factor)
+        self.polar_bf16 = bool(polar_bf16)
+
+    def optimizer_state_bytes(self):
+        total = 0
+        for state in self.state.values():
+            for value in state.values():
+                if isinstance(value, torch.Tensor):
+                    total += value.numel() * value.element_size()
+        return total
+
+    def load_state_dict(self, state_dict):
+        raw_state = state_dict.get("state", {})
+        saved_groups = state_dict.get("param_groups", [])
+        preserved = {}
+        for saved_group, live_group in zip(saved_groups, self.param_groups):
+            for param_id, param in zip(saved_group.get("params", ()), live_group.get("params", ())):
+                entry = raw_state.get(param_id)
+                if isinstance(entry, dict) and ("mom_q" in entry or "mom_scale" in entry):
+                    preserved[param] = (
+                        entry["mom_q"].detach().clone() if isinstance(entry.get("mom_q"), torch.Tensor) else None,
+                        entry["mom_scale"].detach().clone() if isinstance(entry.get("mom_scale"), torch.Tensor) else None,
+                    )
+        super().load_state_dict(state_dict)
+        for param, (q_orig, sc_orig) in preserved.items():
+            if param not in self.state:
+                continue
+            if q_orig is not None:
+                self.state[param]["mom_q"] = q_orig.to(device=param.device, dtype=torch.int8)
+            if sc_orig is not None:
+                self.state[param]["mom_scale"] = sc_orig.to(device=param.device, dtype=torch.float32)
+
+    @torch.no_grad()
+    def step(self, closure=None):
+        loss = closure() if closure is not None else None
+        for group in self.param_groups:
+            kind = group["optimizer_kind"]
+            lr = float(group["lr"])
+            weight_decay = float(group["weight_decay"])
+            if kind == "normuon":
+                momentum = float(group["momentum"])
+                beta2 = float(group["beta2"])
+                ns_steps = int(group["ns_steps"])
+                for parameter in group["params"]:
+                    if parameter.grad is None:
+                        continue
+                    grad = parameter.grad.float()
+                    state = self.state[parameter]
+                    rows, cols = parameter.size(-2), parameter.size(-1)
+                    red_dim = -1 if rows >= cols else -2
+                    if len(state) == 0:
+                        if self.quantize_momentum_8bit:
+                            q0, sc0, _ = quantize_blockwise_int8(torch.zeros_like(grad), self.block_size)
+                            state["mom_q"] = q0
+                            state["mom_scale"] = sc0
+                        else:
+                            state["momentum_buffer"] = torch.zeros_like(grad)
+                        if self.use_normuon_variance:
+                            sec_shape = list(parameter.shape)
+                            sec_shape[red_dim] = 1
+                            state["second_momentum"] = torch.zeros(sec_shape, dtype=torch.float32, device=parameter.device)
+                    if self.quantize_momentum_8bit:
+                        buf = dequantize_blockwise_int8(
+                            state["mom_q"], state["mom_scale"], parameter.numel(), tuple(parameter.shape), dtype=torch.float32
+                        )
+                        buf.lerp_(grad, 1.0 - momentum)
+                        update = grad.lerp(buf, momentum)
+                        q_new, sc_new, _ = quantize_blockwise_int8(buf, self.block_size)
+                        state["mom_q"] = q_new
+                        state["mom_scale"] = sc_new
+                    else:
+                        buf = state["momentum_buffer"]
+                        buf.lerp_(grad, 1.0 - momentum)
+                        update = grad.lerp(buf, momentum)
+
+                    update = polar_express_orthogonalize(
+                        update,
+                        ns_steps=ns_steps,
+                        use_muon_eq=True,
+                        use_muon_plus=True,
+                        use_bf16=self.polar_bf16,
+                    )
+
+                    if self.use_normuon_variance:
+                        v_mean = update.square().mean(dim=red_dim, keepdim=True)
+                        red_size = float(update.size(red_dim))
+                        v_norm = (v_mean.sum(dim=(-2, -1), keepdim=True) * red_size).sqrt()
+                        sec = state["second_momentum"]
+                        sec.lerp_(v_mean, 1.0 - beta2)
+                        step_sz = sec.clamp_min(1e-10).rsqrt()
+                        v_norm_new = ((v_mean * red_size) * step_sz.square()).sum(dim=(-2, -1), keepdim=True).sqrt()
+                        update = update * (step_sz * (v_norm / v_norm_new.clamp_min(1e-10)))
+
+                    update = update * (self.rms_scale_factor * math.sqrt(float(max(rows, cols))))
+
+                    p32 = parameter.float()
+                    if weight_decay > 0.0:
+                        if self.use_cautious_wd:
+                            mask = (update * p32) >= 0
+                            p32.sub_(lr * update + lr * weight_decay * p32 * mask)
+                        else:
+                            p32.mul_(1.0 - lr * weight_decay)
+                            p32.sub_(lr * update)
+                    else:
+                        p32.sub_(lr * update)
+                    parameter.copy_(p32.to(dtype=parameter.dtype))
+                continue
+
+            beta1, beta2 = group["betas"]
+            eps = float(group["eps"])
+            for parameter in group["params"]:
+                if parameter.grad is None:
+                    continue
+                grad = parameter.grad.float()
+                state = self.state[parameter]
+                step = state.get("step", 0) + 1
+                state["step"] = step
+                average = state.setdefault("exp_avg", torch.zeros_like(grad))
+                square = state.setdefault("exp_avg_sq", torch.zeros_like(grad))
+                average.lerp_(grad, 1.0 - beta1)
+                square.mul_(beta2).addcmul_(grad, grad, value=1.0 - beta2)
+                p32 = parameter.float()
+                if weight_decay > 0.0:
+                    p32.mul_(1.0 - lr * weight_decay)
+                denominator = square.sqrt().div_(math.sqrt(1.0 - beta2 ** step)).add_(eps)
+                p32.addcdiv_(average, denominator, value=-lr / (1.0 - beta1 ** step))
+                parameter.copy_(p32.to(dtype=parameter.dtype))
         return loss
 
 
@@ -651,6 +988,7 @@ class Trainer:
                     fully_shard(layer, mesh=fsdp_mesh)
                 fully_shard(self.model, mesh=fsdp_mesh)
         self.compiled_model = torch.compile(self.model, dynamic=False) if self.parameters.get("compile", False) else self.model
+        self.cross_entropy_chunk_tokens = int(self.parameters.get("cross_entropy_chunk_tokens", 0))
         optimizer_parameters = self.parameters["optimizer"]
         if optimizer_parameters["name"] == "muon-adamw":
             if self.distributed and self.parallelism_strategy != "data-parallel":
@@ -670,6 +1008,37 @@ class Trainer:
                 eps=optimizer_parameters["epsilon"],
                 weight_decay=optimizer_parameters["weight_decay"],
             )
+        elif optimizer_parameters["name"] in ("normuon-adamw", "normuon-8bit-adamw"):
+            if self.distributed and self.parallelism_strategy != "data-parallel":
+                raise ValueError(
+                    f"{optimizer_parameters['name']} currently requires data-parallel placement; sharded Muon is not yet implemented"
+                )
+            matrix_parameters = []
+            adam_decay_parameters = []
+            adam_nodecay_parameters = []
+            seen = set()
+            for name, parameter in self.model.named_parameters():
+                if not parameter.requires_grad or id(parameter) in seen:
+                    continue
+                seen.add(id(parameter))
+                if is_muon_matrix_param(name, parameter):
+                    matrix_parameters.append(parameter)
+                elif parameter.ndim >= 2 and not any(key in name.lower() for key in ("embed", "tok_emb", "pos_emb", "engram")):
+                    adam_decay_parameters.append(parameter)
+                else:
+                    adam_nodecay_parameters.append(parameter)
+            self.optimizer = NorMuonAdamW(
+                matrix_parameters,
+                adam_decay_parameters,
+                adam_nodecay_parameters,
+                lr=self.parameters["learning_rate"],
+                betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
+                eps=optimizer_parameters["epsilon"],
+                weight_decay=optimizer_parameters["weight_decay"],
+                quantize_momentum_8bit=optimizer_parameters["name"] == "normuon-8bit-adamw",
+                polar_bf16=self.device.type == "cuda" and self.compute_dtype == torch.bfloat16,
+            )
+            assert_no_hidden_adamw(self.model, self.optimizer)
         else:
             self.optimizer = torch.optim.AdamW(
                 self.model.parameters(),
@@ -745,6 +1114,17 @@ class Trainer:
         with torch.autocast(device_type=self.device.type, dtype=self.compute_dtype, enabled=enabled):
             target = self.compiled_model if compiled and model is self.model else model
             return target(tokens)
+
+    def forward_chunked_loss_sum(self, model, tokens, targets, mask, mixed_precision=True, compiled=True):
+        enabled = mixed_precision and self.compute_dtype != torch.float32
+        with torch.autocast(device_type=self.device.type, dtype=self.compute_dtype, enabled=enabled):
+            target = self.compiled_model if compiled and model is self.model else model
+            return target(
+                tokens,
+                targets=targets,
+                mask=mask,
+                cross_entropy_chunk_tokens=self.cross_entropy_chunk_tokens,
+            )
 
     def logical(self, name):
         return "/".join(part for part in (self.artifact_prefix, name) if part)
@@ -931,9 +1311,12 @@ class Trainer:
         # DDP must see both the forward and backward inside no_sync(). The final
         # accumulation backward synchronizes the complete accumulated gradient.
         with synchronization:
-            logits = self.forward_logits(self.model, inputs)
-            losses = functional.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), targets.reshape(-1), reduction="none")
-            loss_sum = (losses.reshape_as(mask) * mask).sum()
+            if self.cross_entropy_chunk_tokens > 0:
+                loss_sum = self.forward_chunked_loss_sum(self.model, inputs, targets, mask)
+            else:
+                logits = self.forward_logits(self.model, inputs)
+                losses = functional.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), targets.reshape(-1), reduction="none")
+                loss_sum = (losses.reshape_as(mask) * mask).sum()
             local_valid_tokens = mask.sum()
             if self.distributed:
                 # DDP averages gradients across ranks. Scaling each local,
@@ -1287,9 +1670,20 @@ class Trainer:
                 batch = self.evaluation_sequences[offset : offset + self.batch_size]
                 tokens = torch.tensor([item[0] for item in batch], dtype=torch.long, device=self.device)
                 mask = torch.tensor([item[1] for item in batch], dtype=torch.float32, device=self.device)
-                logits = self.forward_logits(model, tokens[:, :-1], mixed_precision=mixed_precision, compiled=compiled)
-                losses = functional.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), tokens[:, 1:].reshape(-1), reduction="none")
-                total_loss += float((losses.reshape_as(mask) * mask).sum().detach().cpu().item())
+                if self.cross_entropy_chunk_tokens > 0:
+                    loss_sum = self.forward_chunked_loss_sum(
+                        model,
+                        tokens[:, :-1],
+                        tokens[:, 1:],
+                        mask,
+                        mixed_precision=mixed_precision,
+                        compiled=compiled,
+                    )
+                    total_loss += float(loss_sum.detach().cpu().item())
+                else:
+                    logits = self.forward_logits(model, tokens[:, :-1], mixed_precision=mixed_precision, compiled=compiled)
+                    losses = functional.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), tokens[:, 1:].reshape(-1), reduction="none")
+                    total_loss += float((losses.reshape_as(mask) * mask).sum().detach().cpu().item())
                 total_tokens += float(mask.sum().detach().cpu().item())
         return total_loss / total_tokens
 

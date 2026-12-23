@@ -349,6 +349,8 @@ class Trainer:
             raise ValueError("MLX backend does not implement activation_checkpointing")
         if self.parameters.get("compile", False):
             raise ValueError("MLX backend does not implement the PyTorch compile control")
+        if int(self.parameters.get("cross_entropy_chunk_tokens", 0)) > 0:
+            raise ValueError("MLX backend does not implement cross_entropy_chunk_tokens")
         self.artifact_directory = artifact_directory
         self.artifact_prefix = artifact_prefix.replace(os.sep, "/").strip("/")
         self.sequence_length = self.parameters["sequence_length"]

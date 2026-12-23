@@ -118,7 +118,7 @@ func resolveParameters(parameters Parameters, steps, requestedTokens int64) (Res
 	if optimizerName == "" {
 		optimizerName = "adamw"
 	}
-	if optimizerName != "adamw" && optimizerName != "muon-adamw" {
+	if optimizerName != "adamw" && optimizerName != "muon-adamw" && optimizerName != "normuon-adamw" && optimizerName != "normuon-8bit-adamw" {
 		return ResolvedParameters{}, fmt.Errorf("unsupported optimizer %q", optimizerName)
 	}
 	scheduleName := parameters.Schedule
@@ -141,6 +141,9 @@ func resolveParameters(parameters Parameters, steps, requestedTokens int64) (Res
 	}
 	if computePrecision != "auto" && computePrecision != "float32" && computePrecision != "float16" && computePrecision != "bfloat16" {
 		return ResolvedParameters{}, fmt.Errorf("compute_precision must be auto, float32, float16, or bfloat16")
+	}
+	if parameters.CrossEntropyChunkTokens < 0 || parameters.CrossEntropyChunkTokens > 65536 {
+		return ResolvedParameters{}, fmt.Errorf("cross_entropy_chunk_tokens must be in 0..65536")
 	}
 	if parameters.DistributionPolicy != "" && parameters.DistributionPolicy != "distributable" {
 		return ResolvedParameters{}, fmt.Errorf("distribution_policy must be distributable when set")
@@ -287,8 +290,9 @@ func resolveParameters(parameters Parameters, steps, requestedTokens int64) (Res
 		Profile: profile, ProfileSchema: profileSchema,
 		Epochs: epochs, RequestedTokens: requestedTokens, Steps: steps, BatchSize: parameters.BatchSize, GradientAccumulation: gradientAccumulation,
 		ComputePrecision: computePrecision, ActivationCheckpointing: parameters.ActivationCheckpointing, Compile: parameters.Compile,
-		DistributionPolicy: parameters.DistributionPolicy,
-		SequenceLength:     parameters.SequenceLength, LearningRate: parameters.LearningRate,
+		CrossEntropyChunkTokens: parameters.CrossEntropyChunkTokens,
+		DistributionPolicy:      parameters.DistributionPolicy,
+		SequenceLength:          parameters.SequenceLength, LearningRate: parameters.LearningRate,
 		Seed: parameters.Seed, PlannedTokenCapacity: capacity,
 		Optimizer:       Optimizer{Name: optimizerName, WeightDecay: weightDecay, Beta1: 0.9, Beta2: 0.95, Epsilon: 1e-8},
 		Schedule:        Schedule{Name: scheduleName, WarmupSteps: warmup, WarmdownSteps: warmdown, MinimumRateRatio: minimumRateRatio},
