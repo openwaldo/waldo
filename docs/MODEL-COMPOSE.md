@@ -633,10 +633,11 @@ must use one representation or the other, never both.
 | `compute_precision` | no | `auto`, `float32`, `float16`, or `bfloat16` | Compute autocast precision. `auto` follows `parameter_dtype`. CUDA FP16 uses persisted dynamic loss scaling. |
 | `activation_checkpointing` | no | default `false` | Recomputes transformer layers during backward to reduce activation memory. PyTorch/TorchTitan only. |
 | `compile` | no | default `false` | Compiles the live PyTorch/TorchTitan forward graph. The unwrapped model remains the checkpoint and export source. |
+| `cross_entropy_chunk_tokens` | no | default `0` (disabled); `0..65536` | Computes checkpointed chunked cross-entropy over `N` flattened tokens at a time in PyTorch/TorchTitan instead of materializing full `[B, T, V]` float32 logits. Reduces peak vocabulary-projection VRAM on large vocabularies with exact loss and gradient parity. |
 | `distribution_policy` | no | `distributable` | Selects only records whose effective license is on WALDO's reviewed distributable allowlist. Other records in the same corpus are skipped. Selected sources must carry a pinned version and license evidence; the resulting review and obligations are pinned in the run BOM. |
 | `sequence_length` | yes | positive integer, at most `context_tokens` | Number of predicted token targets per packed sequence. |
 | `learning_rate` | yes | finite positive number | Peak optimizer learning rate. |
-| `optimizer` | no | `adamw` or `muon-adamw`; default `adamw` | Optimizer recipe. Muon applies orthogonalized momentum updates to hidden matrices and AdamW to embeddings, output heads, and vectors; it currently requires PyTorch data-parallel placement. |
+| `optimizer` | no | `adamw`, `muon-adamw`, `normuon-adamw`, or `normuon-8bit-adamw`; default `adamw` | Optimizer recipe. `muon-adamw` uses classic Newton-Schulz Muon; `normuon-adamw` and `normuon-8bit-adamw` use Polar Express + MuonEq + Muon+ + NorMuon per-neuron variance reduction + Moonlight RMS scaling + Cautious Weight Decay (with optional blockwise linear 8-bit momentum). All Muon variants currently require PyTorch data-parallel placement. |
 | `schedule` | no | `cosine` or `warmup-stable-warmdown`; default `cosine` | Learning-rate schedule. |
 | `seed` | no | default `0` | Controls deterministic shuffling, evaluation selection (unless `evaluation_seed` is set), initialization, and training randomness. Reference composes set it explicitly. |
 | `weight_decay` | no | default `0.1`; `0..1` | AdamW weight decay. Explicit zero disables it. |
