@@ -6,12 +6,20 @@
 package join
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/openwaldo/waldo/internal/model"
+	waldotokenizer "github.com/openwaldo/waldo/internal/tokenizer"
 	"gopkg.in/yaml.v3"
 )
 
@@ -124,6 +132,8 @@ func TestLoadRunRefusesWhatJoinCannotRun(t *testing.T) {
 		"no fine-tuning":  strings.SplitN(runCompose, "  - name: sft", 2)[0] + runJoin,
 		"invalid compose": strings.Replace(runCompose, "schema: 1", "schema: 9", 1) + runJoin,
 		"long names":      runCompose + strings.Replace(runJoin, "name: run", "name: python-code-assistant", 1),
+		"round in name":   runCompose + strings.Replace(runJoin, "name: run", "name: a-r0000-b", 1), // its models would read as run a's
+		"round at end":    runCompose + strings.Replace(runJoin, "name: run", "name: a-r0000", 1),
 	} {
 		if _, err := LoadRun(writeRun(t, text)); err == nil {
 			t.Fatalf("%s: run accepted", name)
@@ -146,6 +156,11 @@ func TestLoadRunValidatesFiniteJoinControls(t *testing.T) {
 		"loss NaN":           "  gates:\n    - {after: pretrain, heldout_loss_at_most: .nan}\n",
 		"loss infinity":      "  gates:\n    - {after: pretrain, heldout_loss_at_most: .inf}\n",
 		"loss negative":      "  gates:\n    - {after: pretrain, heldout_loss_at_most: -1}\n",
+		"unit loss negative": "  gates:\n    - {after: pretrain, heldout_loss_at_most: {u0: 1, u1: -1}}\n",
+		"unit loss NaN":      "  gates:\n    - {after: pretrain, heldout_loss_at_most: {u0: .nan}}\n",
+		"unknown unit":       "  gates:\n    - {after: pretrain, heldout_loss_at_most: {u0: 1, u9: 1}}\n",
+		"no units":           "  gates:\n    - {after: pretrain, heldout_loss_at_most: {}}\n",
+		"loss list":          "  gates:\n    - {after: pretrain, heldout_loss_at_most: [1, 2]}\n",
 	}
 	for name, control := range invalid {
 		t.Run(name, func(t *testing.T) {
@@ -163,8 +178,134 @@ func TestLoadRunValidatesFiniteJoinControls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if plan.ClaimMinutes != 60 || plan.Tolerance() != 0 || plan.Floor() != 0 || plan.Gates[0].HeldoutLossAtMost == nil || *plan.Gates[0].HeldoutLossAtMost != 0 {
+	if plan.ClaimMinutes != 60 || plan.Tolerance() != 0 || plan.Floor() != 0 || plan.Gates[0].HeldoutLossAtMost == nil || plan.Gates[0].HeldoutLossAtMost.Mean == nil || *plan.Gates[0].HeldoutLossAtMost.Mean != 0 {
 		t.Fatalf("plan = %+v", plan)
+	}
+}
+
+func TestAGateCanHoldEachUnitToItsOwnLoss(t *testing.T) {
+	plan, err := LoadRun(writeRun(t, runCompose+runJoin+"  gates:\n    - after: pretrain\n      heldout_loss_at_most:\n        u0: 1.5\n        u1: 2\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := plan.Gates[0].HeldoutLossAtMost
+	for name, test := range map[string]struct {
+		losses map[string]float64
+		passed bool
+	}{
+		"each under its own": {map[string]float64{"u0": 1.4, "u1": 1.9}, true},
+		"at the limit":       {map[string]float64{"u0": 1.5, "u1": 2}, true},
+		"one over":           {map[string]float64{"u0": 1.6, "u1": 0.1}, false}, // its mean, 0.85, would pass
+		"other one over":     {map[string]float64{"u0": 0.1, "u1": 2.1}, false},
+	} {
+		if mean, passed := limit.passed(test.losses); passed != test.passed || mean != (test.losses["u0"]+test.losses["u1"])/2 {
+			t.Fatalf("%s: mean %v passed %t, want passed %t", name, mean, passed, test.passed)
+		}
+	}
+	// A single number still holds the units' mean to it.
+	plan, err = LoadRun(writeRun(t, runCompose+runJoin+"  gates:\n    - {after: pretrain, heldout_loss_at_most: 1}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mean, passed := plan.Gates[0].HeldoutLossAtMost.passed(map[string]float64{"u0": 1.6, "u1": 0.2}); mean != 0.9 || !passed {
+		t.Fatalf("mean gate: mean %v passed %t", mean, passed)
+	}
+}
+
+// A plan's merge names DiLoCo's outer step, which a closer's compose takes from the round's base.
+func TestAPlanCanMergeWithTheOuterStep(t *testing.T) {
+	plan, err := LoadRun(writeRun(t, runCompose+runJoin+"  merge: {method: diloco-nesterov-f32-v1, momentum: 0.9, learning_rate: 0.7}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Merge == nil || *plan.Merge != (PlanMerge{Method: model.OuterMethodDiLoCo, Momentum: 0.9, LearningRate: 0.7}) {
+		t.Fatalf("merge = %+v", plan.Merge)
+	}
+	across, err := LoadRun(writeRun(t, runCompose+runJoin+"  merge: {method: diloco-nesterov-f32-v1, momentum: 0.9, learning_rate: 0.7, across_segments: true}\n"))
+	if err != nil || across.Merge == nil || !across.Merge.AcrossSegments {
+		t.Fatalf("across_segments: %+v, %v", across.Merge, err)
+	}
+	accepted := []Submission{{Unit: "u0", Model: "run-r1-u0-alice", ModelSHA256: strings.Repeat("a", 64), Tokens: 3}, {Unit: "u1", Model: "run-r1-u1-bob", ModelSHA256: strings.Repeat("b", 64), Tokens: 5}}
+	for previous, carry := range map[string]bool{"": false, "run-r0-merge": false, "run-r1-merge": true} {
+		text, err := plan.mergeCompose(accepted, previous, carry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var compose model.Compose
+		if err := yaml.Unmarshal([]byte(text), &compose); err != nil {
+			t.Fatalf("%v\n%s", err, text)
+		}
+		if err := compose.Validate(); err != nil || len(compose.Base.Merge) != 2 || compose.Base.Merge[1] != (model.ComposeMergeParent{Model: published("run-r1-u1-bob", strings.Repeat("b", 64)), Weight: 5}) {
+			t.Fatalf("%v\n%s", err, text)
+		}
+		want := &model.ComposeOuter{Method: model.OuterMethodDiLoCo, Momentum: 0.9, LearningRate: 0.7, Previous: previous, CarryMomentum: carry}
+		if previous == "" {
+			want = nil
+		}
+		if !reflect.DeepEqual(compose.Base.Outer, want) {
+			t.Fatalf("outer = %+v\n%s", compose.Base.Outer, text)
+		}
+	}
+	for name, merge := range map[string]string{
+		"another method":   "{method: adam, momentum: 0.9, learning_rate: 0.7}",
+		"momentum 1":       "{method: diloco-nesterov-f32-v1, momentum: 1, learning_rate: 0.7}",
+		"no learning rate": "{method: diloco-nesterov-f32-v1, momentum: 0.9}",
+		"learning rate 3":  "{method: diloco-nesterov-f32-v1, momentum: 0.9, learning_rate: 3}",
+	} {
+		if _, err := LoadRun(writeRun(t, runCompose+runJoin+"  merge: "+merge+"\n")); err == nil || !strings.Contains(err.Error(), "merge") {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}
+
+// A round's outer step goes from its base, and carries the base's momentum within a segment, and across segments only
+// when the plan's merge says so (across_segments): otherwise a segment's round 0
+// starts from the last segment's merge, whose momentum belongs to that segment's rounds.
+func TestTheOuterStepCarriesMomentumWithinASegmentAndAcrossOnlyWhenAsked(t *testing.T) {
+	step := &PlanMerge{Method: model.OuterMethodDiLoCo, Momentum: 0.9, LearningRate: 0.7}
+	across := &PlanMerge{Method: model.OuterMethodDiLoCo, Momentum: 0.9, LearningRate: 0.7, AcrossSegments: true}
+	sha := strings.Repeat("c", 64)
+	stepped := &MergeRecord{Model: "run-r0-merge", ModelSHA256: sha, Files: map[string]string{model.MomentumFile: strings.Repeat("d", 64)}}
+	copied := &MergeRecord{Model: "run-r0-merge", ModelSHA256: sha, Files: map[string]string{"model.safetensors": sha}}
+	for _, test := range []struct {
+		name     string
+		merge    *PlanMerge
+		round    int
+		base     *MergeRecord
+		previous string
+		carry    bool
+	}{
+		{"the plain mean", nil, 1, stepped, "", false},
+		{"the bootstrap", step, 0, nil, "", false},
+		{"a segment's first round, from the last segment's stepped merge", step, 0, stepped, published("run-r0-merge", sha), false},
+		{"a later round, from a stepped merge", step, 1, stepped, published("run-r0-merge", sha), true},
+		{"a later round, from a round of one unit, copied", step, 1, copied, published("run-r0-merge", sha), false},
+		{"across segments, a segment's first round from a stepped merge", across, 0, stepped, published("run-r0-merge", sha), true},
+		{"across segments, a segment's first round from a plain merge", across, 0, copied, published("run-r0-merge", sha), false},
+		{"across segments, the bootstrap", across, 0, nil, "", false},
+	} {
+		previous, carry := Plan{Merge: test.merge}.outerFrom(test.round, test.base)
+		if previous != test.previous || carry != test.carry {
+			t.Errorf("%s: previous %q, carry %t", test.name, previous, carry)
+		}
+	}
+}
+
+// The closer has scored the merge on each unit's held-out records already; the gate reads those, not waldo again.
+func TestAGateReadsTheMergesLossesTheCloserScored(t *testing.T) {
+	plan, err := LoadRun(writeRun(t, runCompose+runJoin+"  gates:\n    - {after: pretrain, heldout_loss_at_most: 1}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	joiner := &Joiner{Waldo: filepath.Join(t.TempDir(), "no-waldo"), Log: &bytes.Buffer{}, plan: plan}
+
+	result, err := joiner.checkGate(context.Background(), plan.Gates[0], Action{Stage: "pretrain"}, "merge", t.TempDir(), map[string]float64{"u0": 0.5, "u1": 1.25})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Passed || *result.Value != 0.875 || result.Units["u1"] != 1.25 {
+		t.Fatalf("gate %+v, value %v", result, *result.Value)
 	}
 }
 
@@ -286,6 +427,94 @@ func TestUnitsInheritATrainedTokenizerFromTheirBase(t *testing.T) {
 	}
 	if compose, _ := unitStage(t, plan, "pretrain", "u1", "round-base"); compose.Architecture != (model.Architecture{}) {
 		t.Fatalf("byte architecture = %+v", compose.Architecture)
+	}
+}
+
+func TestATokenizerFileBesideTheRunFileTravelsWithIt(t *testing.T) {
+	artifact, err := waldotokenizer.TrainByteBPE([]waldotokenizer.Sample{{ID: "one", Text: "small deterministic tokenizer sample"}}, 300, 1024, strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(artifact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := strings.Replace(runCompose, "  tokenizer: {name: byte, revision: builtin-byte-schema-1}\n", "  tokenizer: {artifact_path: tokenizer.json}\n", 1)
+	pinned = strings.Replace(pinned, "vocabulary_size: 259", fmt.Sprintf("vocabulary_size: %d", artifact.VocabularySize), 1)
+	directory := t.TempDir()
+	path := filepath.Join(directory, RunFile)
+	for file, data := range map[string][]byte{RunFile: []byte(pinned + runJoin), "tokenizer.json": encoded} {
+		if err := os.WriteFile(filepath.Join(directory, file), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := LoadRun(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The bootstrap's compose is written under the joiner's work directory, not beside the run file, and still finds it.
+	budget, err := plan.budget("bootstrap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := plan.unitCompose("bootstrap", "all", "", 7, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := filepath.Join(t.TempDir(), "composes", "bootstrap.yaml")
+	if err := os.MkdirAll(filepath.Dir(elsewhere), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(elsewhere, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	compose, _, err := model.LoadCompose(elsewhere)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	if compose.Architecture.Tokenizer.Artifact == nil || compose.Architecture.Tokenizer.Revision != artifact.Revision {
+		t.Fatalf("bootstrap tokenizer = %+v", compose.Architecture.Tokenizer)
+	}
+	// The run's pin covers it: another tokenizer is another run.
+	before, err := Pin(directory, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, "tokenizer.json"), append(encoded, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := Pin(directory, plan); err != nil || after == before {
+		t.Fatalf("an edited tokenizer kept the pin: %s, %v", after, err)
+	}
+	// A tokenizer outside the run directory couldn't be pinned, so a run file can't name one.
+	outside := filepath.Join(t.TempDir(), "tokenizer.json")
+	if err := os.WriteFile(outside, encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRun(writeRun(t, strings.Replace(pinned, "artifact_path: tokenizer.json", "artifact_path: "+outside, 1)+runJoin)); err == nil {
+		t.Fatal("a tokenizer outside the run directory was accepted")
+	}
+	// Nor through a link, which each machine would follow to its own file.
+	linked := t.TempDir()
+	if err := os.WriteFile(filepath.Join(linked, RunFile), []byte(pinned+runJoin), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(linked, "tokenizer.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRun(filepath.Join(linked, RunFile)); err == nil {
+		t.Fatal("a tokenizer linked from outside the run directory was accepted")
+	}
+	// Nor through a linked directory on its way.
+	through := t.TempDir()
+	if err := os.WriteFile(filepath.Join(through, RunFile), []byte(strings.Replace(pinned, "artifact_path: tokenizer.json", "artifact_path: sub/tokenizer.json", 1)+runJoin), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Dir(outside), filepath.Join(through, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadRun(filepath.Join(through, RunFile)); err == nil {
+		t.Fatal("a tokenizer reached through a linked directory was accepted")
 	}
 }
 
@@ -481,5 +710,42 @@ func TestProbesOfAnInheritedArchitectureLoad(t *testing.T) {
 	}
 	if _, _, err := model.LoadCompose(path); err != nil {
 		t.Fatalf("probe compose: %v\n%s", err, text)
+	}
+}
+
+// A gate's mean sums the units' losses in unit order, as every closer does, so a mean at the limit passes or fails the
+// same way each time: 0.1 + 0.2 + 0.3 in that order is a hair above 0.6.
+func TestAGatesMeanIsTheSameEveryTime(t *testing.T) {
+	limit := 0.2
+	for range 200 {
+		if _, passed := (LossLimit{Mean: &limit}).passed(map[string]float64{"a": 0.1, "b": 0.2, "c": 0.3}); passed {
+			t.Fatal("the gate passed a mean that unit order puts above its limit")
+		}
+	}
+}
+
+// A merge is named by what makes it: the units it merges and, when it steps from the base, the step. A plain merge's
+// name is as it always was; an edited plan's other step is another merge, never one an earlier closer made.
+func TestAMergeIsNamedByItsUnitsAndItsStep(t *testing.T) {
+	accepted := []Submission{{Unit: "u0", ModelSHA256: strings.Repeat("a", 64)}, {Unit: "u1", ModelSHA256: strings.Repeat("b", 64)}}
+	plain := sha256.Sum256([]byte("u0 " + strings.Repeat("a", 64) + "\nu1 " + strings.Repeat("b", 64) + "\n"))
+	if got := (Plan{}).mergeDigest(accepted, "", false); got != hex.EncodeToString(plain[:])[:12] {
+		t.Fatalf("a plain merge is named %s", got)
+	}
+	diloco := Plan{Merge: &PlanMerge{Method: model.OuterMethodDiLoCo, Momentum: 0.9, LearningRate: 0.7}}
+	names := map[string]bool{(Plan{}).mergeDigest(accepted, "", false): true}
+	for _, name := range []string{
+		diloco.mergeDigest(accepted, "run-r1-merge", false),
+		diloco.mergeDigest(accepted, "run-r1-merge", true),
+		diloco.mergeDigest(accepted, "run-r2-merge", true),
+		(Plan{Merge: &PlanMerge{Method: model.OuterMethodDiLoCo, Momentum: 0.9, LearningRate: 0.5}}).mergeDigest(accepted, "run-r1-merge", true),
+	} {
+		if names[name] {
+			t.Fatalf("two merges are named %s", name)
+		}
+		names[name] = true
+	}
+	if diloco.mergeDigest(accepted[:1], "run-r1-merge", true) != (Plan{}).mergeDigest(accepted[:1], "", false) {
+		t.Fatal("a round of one unit, taken whole, is named by its step")
 	}
 }

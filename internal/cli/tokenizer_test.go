@@ -6,11 +6,31 @@
 package cli
 
 import (
+	"context"
+	"io"
 	"strings"
 	"testing"
 
+	"github.com/openwaldo/waldo/internal/lookaside"
 	waldotokenizer "github.com/openwaldo/waldo/internal/tokenizer"
 )
+
+// Code repeats whole files across repositories; the sample takes each content once.
+func TestATokenizerSampleTakesRepeatedContentOnce(t *testing.T) {
+	text, other := "harbor lanterns seawall at dusk", "harbor lights at dawn"
+	bom := seedCorpus(t, text, other, text)
+	cache, err := lookaside.DefaultCache()
+	if err != nil {
+		t.Fatal(err)
+	}
+	trained, err := trainTokenizerArtifact(context.Background(), bom, cache, 262, 1<<20, 42, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := int64(len(text) + len(other)); trained.Artifact.TrainingBytes != want {
+		t.Fatalf("trained on %d bytes, want %d", trained.Artifact.TrainingBytes, want)
+	}
+}
 
 func TestTokenizerCompressionGateBoundsTokenInflation(t *testing.T) {
 	baseline := waldotokenizer.Comparison{Tokenizer: "r50k", Bytes: 400, Tokens: 100, BytesPerToken: 4}

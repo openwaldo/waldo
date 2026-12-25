@@ -124,14 +124,22 @@ func TestValidateDistributedBatchSize(t *testing.T) {
 
 func seedMultiNodeCorpus(t *testing.T) corpus.BOM {
 	t.Helper()
+	return seedCorpus(t, "harbor lanterns seawall at dusk")
+}
+
+// seedCorpus indexes books, one shard of a record per text, as the configured index.
+func seedCorpus(t *testing.T, texts ...string) corpus.BOM {
+	t.Helper()
 	root := t.TempDir()
-	text := "harbor lanterns seawall at dusk"
 	var parquetData bytes.Buffer
 	writer := parquet.NewGenericWriter[shard.Row](&parquetData)
-	if _, err := writer.Write([]shard.Row{{
-		SHA256: record.TextHash(text), Kind: record.KindPretrain, Text: text,
-		Source: "fixture", License: "CC0-1.0", Tokens: 5,
-	}}); err != nil {
+	var rows []shard.Row
+	tokens := 0
+	for _, text := range texts {
+		rows = append(rows, shard.Row{SHA256: record.TextHash(text), Kind: record.KindPretrain, Text: text, Source: "fixture", License: "CC0-1.0", Tokens: int64(len(strings.Fields(text)))})
+		tokens += len(strings.Fields(text))
+	}
+	if _, err := writer.Write(rows); err != nil {
 		t.Fatal(err)
 	}
 	if err := writer.Close(); err != nil {
@@ -157,8 +165,8 @@ func seedMultiNodeCorpus(t *testing.T) corpus.BOM {
   "description": "Small books.", "license": "CC0-1.0",
   "sources": [{"name": "source", "source": "Fixture", "url": "https://example.test", "sha256": %q}],
   "converted_by": {"tool": "test", "version": "1", "profile": "text", "recipe": "test/v1", "tokenizer": "byte"},
-  "shards": [{"url": %q, "sha256": %q, "sources": ["source"], "docs": 1, "tokens": 5, "bytes": %d}]
-}`, strings.Repeat("a", 64), source, digest, len(content)))
+  "shards": [{"url": %q, "sha256": %q, "sources": ["source"], "docs": %d, "tokens": %d, "bytes": %d}]
+}`, strings.Repeat("a", 64), source, digest, len(texts), tokens, len(content)))
 	t.Setenv("WALDO_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	if err := config.Save(config.Config{Index: root, Lookaside: config.Lookaside{Scratch: filepath.Join(t.TempDir(), "scratch")}, Model: config.Model{Root: filepath.Join(t.TempDir(), "models"), Backend: "fake"}}); err != nil {
 		t.Fatal(err)

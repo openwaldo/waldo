@@ -36,8 +36,45 @@ func ValidateWeights(weights []float64) (float64, error) {
 	return total, nil
 }
 
+// Outer is DiLoCo's outer step on a merge (Douillard et al., 2023), with Nesterov momentum: the round's mean is a step
+// from Previous, the base its units trained from, and Momentum is the float32 momentum Previous's merge carried, or
+// "" for none (a segment's first merge). The new momentum goes to MomentumDestination.
+type Outer struct {
+	Previous, Momentum, MomentumDestination string
+	Mu, LearningRate                        float64
+}
+
 // Merge accumulates in float32 in source order, so the same inputs always produce the same bytes.
 func Merge(sources []string, weights []float64, destination string) (map[string]Descriptor, error) {
+	return merge(sources, weights, destination, nil)
+}
+
+// ValidOuterStep is an outer step's range: a momentum from 0 to below 1, and a learning rate above 0 to 2.
+func ValidOuterStep(mu, learningRate float64) bool {
+	return mu >= 0 && mu < 1 && learningRate > 0 && learningRate <= 2
+}
+
+// MergeOuter takes Merge's float32 mean, before it's rounded to the parameter dtype, and steps from the base by it:
+//
+//	delta = previous - mean
+//	m     = mu * m + delta
+//	merge = previous - lr * (mu * m + delta)
+//
+// in float64, each multiply rounded by an explicit conversion so no compiler fuses it into an add, and every machine
+// writes the same bytes. The merge is rounded to the parameter dtype as Merge's is, and m to float32. With mu 0 and
+// lr 1 it is previous - (previous - mean), which float64 holds exactly for float32 values within 2^29 of each other:
+// Merge's bytes. Where a source or previous holds NaN or Inf, there is no step: the merge is Merge's value, and m 0.
+func MergeOuter(sources []string, weights []float64, destination string, outer Outer) (map[string]Descriptor, error) {
+	if !ValidOuterStep(outer.Mu, outer.LearningRate) {
+		return nil, fmt.Errorf("an outer step needs a momentum from 0 to below 1 and a learning rate above 0 to 2; got %g and %g", outer.Mu, outer.LearningRate)
+	}
+	if outer.Previous == "" || outer.MomentumDestination == "" {
+		return nil, fmt.Errorf("an outer step needs the previous weights and a momentum destination")
+	}
+	return merge(sources, weights, destination, &outer)
+}
+
+func merge(sources []string, weights []float64, destination string, outer *Outer) (map[string]Descriptor, error) {
 	if len(sources) < 2 {
 		return nil, fmt.Errorf("a merge needs at least two sources")
 	}
@@ -75,53 +112,70 @@ func Merge(sources []string, weights []float64, destination string) (map[string]
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	for index, source := range opened[1:] {
+	// matches checks a file has the first source's tensors and shapes, in its dtypes or the one given.
+	matches := func(path string, source mergeSource, dtype string) error {
 		if len(source.tensors) != len(names) {
-			return nil, fmt.Errorf("%s has %d tensors; %s has %d", sources[index+1], len(source.tensors), sources[0], len(names))
+			return fmt.Errorf("%s has %d tensors; %s has %d", path, len(source.tensors), sources[0], len(names))
 		}
 		for _, name := range names {
 			want, got := opened[0].tensors[name], source.tensors[name]
-			if got.DType != want.DType || !reflect.DeepEqual(got.Shape, want.Shape) {
-				return nil, fmt.Errorf("%s tensor %s does not match %s in dtype and shape", sources[index+1], name, sources[0])
+			if got.DType != want.DType && dtype == "" || dtype != "" && got.DType != dtype || !reflect.DeepEqual(got.Shape, want.Shape) {
+				return fmt.Errorf("%s tensor %s does not match %s in dtype and shape", path, name, sources[0])
+			}
+		}
+		return nil
+	}
+	for index, source := range opened[1:] {
+		if err := matches(sources[index+1], source, ""); err != nil {
+			return nil, err
+		}
+	}
+	// The outer step's previous weights, and its momentum (F32) if it has one; closed with the sources, never averaged.
+	var stepped []mergeSource
+	defer func() {
+		for _, source := range stepped {
+			_ = source.file.Close()
+		}
+	}()
+	if outer != nil {
+		for _, part := range [][2]string{{outer.Previous, ""}, {outer.Momentum, "F32"}} {
+			if part[0] == "" {
+				continue
+			}
+			source, err := openMergeSource(part[0])
+			if err != nil {
+				return nil, err
+			}
+			stepped = append(stepped, source)
+			if err := matches(part[0], source, part[1]); err != nil {
+				return nil, err
 			}
 		}
 	}
-	result := make(map[string]Descriptor, len(names))
-	header := map[string]any{"__metadata__": map[string]string{"format": "pt", "merged_by": "openwaldo"}}
-	var offset uint64
-	for _, name := range names {
-		descriptor := opened[0].tensors[name]
-		length := descriptor.DataOffsets[1] - descriptor.DataOffsets[0]
-		result[name] = Descriptor{descriptor.DType, descriptor.Shape, []uint64{offset, offset + length}}
-		header[name] = result[name]
-		offset += length
-	}
-	encoded, err := json.Marshal(header)
+	output, result, err := create(destination, names, opened[0].tensors, "")
 	if err != nil {
 		return nil, err
 	}
-	for len(encoded)%8 != 0 {
-		encoded = append(encoded, ' ')
-	}
-	output, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		return nil, err
+	var carry *os.File
+	if outer != nil {
+		if carry, _, err = create(outer.MomentumDestination, names, opened[0].tensors, "F32"); err != nil {
+			_ = output.Close()
+			_ = os.Remove(destination)
+			return nil, err
+		}
 	}
 	committed := false
 	defer func() {
-		_ = output.Close()
-		if !committed {
-			_ = os.Remove(destination)
+		for path, file := range map[string]*os.File{destination: output, outer.momentumPath(): carry} {
+			if file == nil {
+				continue
+			}
+			_ = file.Close()
+			if !committed {
+				_ = os.Remove(path)
+			}
 		}
 	}()
-	var length [8]byte
-	binary.LittleEndian.PutUint64(length[:], uint64(len(encoded)))
-	if _, err := output.Write(length[:]); err != nil {
-		return nil, err
-	}
-	if _, err := output.Write(encoded); err != nil {
-		return nil, err
-	}
 	// Python and MLX evaluate the same mean as float32(sum of weights) in float64.
 	divisor := float32(total)
 	for _, name := range names {
@@ -148,25 +202,107 @@ func Merge(sources []string, weights []float64, destination string) (map[string]
 				sums[element] += float32(value * share)
 			}
 		}
+		var base, momentum, carried32 []byte
+		if outer != nil {
+			base, momentum, carried32 = make([]byte, size), make([]byte, len(sums)*4), make([]byte, len(sums)*4)
+			for index, source := range stepped { // Previous, then the momentum if there is one; none is zeros
+				if _, err := source.file.ReadAt([][]byte{base, momentum}[index], source.dataStart+int64(source.tensors[name].DataOffsets[0])); err != nil {
+					return nil, fmt.Errorf("read the outer step's tensor %s: %w", name, err)
+				}
+			}
+		}
 		for element, sum := range sums {
 			mean := sum / divisor
 			if !finite(mean) && !carried[element] {
 				return nil, fmt.Errorf("averaging overflows float32 in tensor %s", name)
+			}
+			if outer != nil {
+				previous, before := float64(decodeFloat(base, element, width)), float64(decodeFloat(momentum, element, 4))
+				if !finite(float32(before)) {
+					return nil, fmt.Errorf("the outer step's momentum holds NaN or Inf in tensor %s", name)
+				}
+				// No step from a value that isn't a number: the mean's, as Merge writes it, and momentum 0.
+				if !carried[element] && finite(float32(previous)) {
+					delta := previous - float64(mean)
+					after := float64(outer.Mu*before) + delta
+					next := previous - float64(outer.LearningRate*(float64(outer.Mu*after)+delta))
+					if !finite(float32(next)) || !finite(float32(after)) {
+						return nil, fmt.Errorf("the outer step overflows float32 in tensor %s", name)
+					}
+					mean = float32(next)
+					encodeFloat(carried32, element, 4, float32(after))
+				}
 			}
 			encodeFloat(raw, element, width, mean)
 		}
 		if _, err := output.Write(raw); err != nil {
 			return nil, fmt.Errorf("write tensor %s: %w", name, err)
 		}
+		if carry != nil {
+			if _, err := carry.Write(carried32); err != nil {
+				return nil, fmt.Errorf("write momentum %s: %w", name, err)
+			}
+		}
 	}
-	if err := output.Sync(); err != nil {
-		return nil, err
-	}
-	if err := output.Close(); err != nil {
-		return nil, err
+	for _, file := range []*os.File{output, carry} {
+		if file == nil {
+			continue
+		}
+		if err := file.Sync(); err != nil {
+			return nil, err
+		}
+		if err := file.Close(); err != nil {
+			return nil, err
+		}
 	}
 	committed = true
 	return result, nil
+}
+
+func (outer *Outer) momentumPath() string {
+	if outer == nil {
+		return ""
+	}
+	return outer.MomentumDestination
+}
+
+// create starts a safetensors file at path, new, with the named tensors in order, each in its own dtype or the one given.
+func create(path string, names []string, tensors map[string]Descriptor, dtype string) (*os.File, map[string]Descriptor, error) {
+	result := make(map[string]Descriptor, len(names))
+	header := map[string]any{"__metadata__": map[string]string{"format": "pt", "merged_by": "openwaldo"}}
+	var offset uint64
+	for _, name := range names {
+		descriptor := tensors[name]
+		length := descriptor.DataOffsets[1] - descriptor.DataOffsets[0]
+		if dtype != "" && dtype != descriptor.DType {
+			descriptor.DType, length = dtype, length/2*4 // BF16 to F32
+		}
+		result[name] = Descriptor{descriptor.DType, descriptor.Shape, []uint64{offset, offset + length}}
+		header[name] = result[name]
+		offset += length
+	}
+	encoded, err := json.Marshal(header)
+	if err != nil {
+		return nil, nil, err
+	}
+	for len(encoded)%8 != 0 {
+		encoded = append(encoded, ' ')
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, nil, err
+	}
+	var length [8]byte
+	binary.LittleEndian.PutUint64(length[:], uint64(len(encoded)))
+	if _, err = file.Write(length[:]); err == nil {
+		_, err = file.Write(encoded)
+	}
+	if err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return nil, nil, err
+	}
+	return file, result, nil
 }
 
 func openMergeSource(path string) (mergeSource, error) {
@@ -224,7 +360,11 @@ func decodeFloat(raw []byte, index int, width uint64) float32 {
 
 func encodeFloat(raw []byte, index int, width uint64, value float32) {
 	if width == 4 {
-		binary.LittleEndian.PutUint32(raw[index*4:], math.Float32bits(value))
+		bits := math.Float32bits(value)
+		if value != value {
+			bits = 0x7fc00000 // one NaN, whatever bits the sources or the CPU gave it, as bfloat16 writes one
+		}
+		binary.LittleEndian.PutUint32(raw[index*4:], bits)
 		return
 	}
 	binary.LittleEndian.PutUint16(raw[index*2:], bfloat16(value))

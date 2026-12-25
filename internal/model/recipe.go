@@ -139,6 +139,20 @@ type ComposeBase struct {
 	ArtifactBytes  int64  `json:"artifact_bytes,omitempty" yaml:"artifact_bytes,omitempty"`
 	// Merge averages two or more local models that share an ancestor.
 	Merge []ComposeMergeParent `json:"merge,omitempty" yaml:"merge,omitempty"`
+	// Outer steps from Previous by the merge's update instead of taking the mean: DiLoCo's outer optimizer.
+	Outer *ComposeOuter `json:"outer,omitempty" yaml:"outer,omitempty"`
+}
+
+const OuterMethodDiLoCo = "diloco-nesterov-f32-v1"
+
+// ComposeOuter is a merge's outer step: Nesterov momentum on previous - mean, with Previous the model the parents
+// trained from. CarryMomentum starts from the momentum Previous's own outer step left, not from 0.
+type ComposeOuter struct {
+	Method        string  `json:"method" yaml:"method"`
+	Momentum      float64 `json:"momentum" yaml:"momentum"`
+	LearningRate  float64 `json:"learning_rate" yaml:"learning_rate"`
+	Previous      string  `json:"previous" yaml:"previous"`
+	CarryMomentum bool    `json:"carry_momentum,omitempty" yaml:"carry_momentum,omitempty"`
 }
 
 type ComposeMergeParent struct {
@@ -643,6 +657,17 @@ func validateComposeMerge(base ComposeBase) error {
 			return fmt.Errorf("base.merge: %w", err)
 		}
 	}
+	if outer := base.Outer; outer != nil {
+		if outer.Method != OuterMethodDiLoCo {
+			return fmt.Errorf("base.outer.method must be %s", OuterMethodDiLoCo)
+		}
+		if !modelweights.ValidOuterStep(outer.Momentum, outer.LearningRate) {
+			return fmt.Errorf("base.outer needs a momentum from 0 to below 1 and a learning rate above 0 to 2")
+		}
+		if !validName.MatchString(outer.Previous) || seen[outer.Previous] {
+			return fmt.Errorf("base.outer.previous must name the locally managed model the parents trained from")
+		}
+	}
 	return nil
 }
 
@@ -668,6 +693,8 @@ func (compose Compose) Validate() error {
 			if err := validateComposeMerge(*compose.Base); err != nil {
 				return err
 			}
+		} else if compose.Base.Outer != nil {
+			return fmt.Errorf("base.outer steps a base.merge")
 		}
 		if hasModel && !validName.MatchString(compose.Base.Model) {
 			return fmt.Errorf("base.model must name a locally managed model")

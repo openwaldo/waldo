@@ -31,7 +31,11 @@ distributed training.
 - Closers reject replicas that fail a check, score the rest with
   `--evaluate-only`, and merge them with `base.merge` (0085). A majority of
   closers decides each round.
-- A gate can check a stage's final merge; failing adds rounds, up to a limit.
+- A gate can check a stage's final merge, by held-out loss (one limit, or one
+  per unit) or by an evaluation; failing adds rounds, up to a limit. Closers
+  agree on whether it passed; the losses a merge records are each closer's own.
+- Every record pins a hash of the run file and the files it names beside it
+  (its gates' and its tokenizer's), so editing any starts the run afresh.
 - Weights and their provenance are published to a file store, pinned by hash.
 
 ## Consequences

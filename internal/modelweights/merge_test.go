@@ -208,3 +208,77 @@ func TestMergeRejectsPayloadsThatDoNotTile(t *testing.T) {
 		}
 	}
 }
+
+// A momentum carried in from a pull or an origin holding NaN or Inf is refused, not stepped from: every closer would
+// agree on the NaN weights it makes.
+func TestMergeOuterRefusesANonFiniteMomentum(t *testing.T) {
+	for _, value := range []float32{float32(math.NaN()), float32(math.Inf(1))} {
+		directory := t.TempDir()
+		_, err := MergeOuter([]string{writeFixture(t, f32(0.5, 2.5)), writeFixture(t, f32(0, 1.5))}, nil, filepath.Join(directory, "m.safetensors"),
+			Outer{Previous: writeFixture(t, f32(1, 2)), Momentum: writeFixture(t, f32(value, 0)), MomentumDestination: filepath.Join(directory, "c.safetensors"), Mu: 0.5, LearningRate: 0.5})
+		if err == nil || !strings.Contains(err.Error(), "momentum") {
+			t.Errorf("momentum %v: %v", value, err)
+		}
+	}
+}
+
+// A momentum that overflows float32 while the merge stays finite is an overflow too, not an Inf for the next round.
+func TestMergeOuterRefusesAMomentumThatOverflows(t *testing.T) {
+	directory := t.TempDir()
+	_, err := MergeOuter([]string{writeFixture(t, f32(-1e38)), writeFixture(t, f32(-1e38))}, nil, filepath.Join(directory, "m.safetensors"),
+		Outer{Previous: writeFixture(t, f32(0)), Momentum: writeFixture(t, f32(3e38)), MomentumDestination: filepath.Join(directory, "c.safetensors"), Mu: 0.9, LearningRate: 0.5})
+	if err == nil || !strings.Contains(err.Error(), "overflows") {
+		t.Errorf("merged: %v", err)
+	}
+}
+
+// Where the mean carries a value no step can be taken from, as every source holding a -Inf mask constant, or one
+// holding an Inf the plain mean keeps, the outer step writes the mean's value with momentum 0, as the plain mean would,
+// and the next round's step takes up from there.
+func TestMergeOuterKeepsAValueTheMeanCarries(t *testing.T) {
+	inf := float32(math.Inf(1))
+	for name, test := range map[string]struct {
+		sources  [][]float32
+		previous []float32
+		want     float32
+	}{
+		"every source's -Inf": {[][]float32{{-inf, 1}, {-inf, 2}}, []float32{-inf, 1.5}, -inf},
+		"one source's +Inf":   {[][]float32{{inf, 1}, {0, 2}}, []float32{0, 1.5}, inf},
+		"the base's -Inf":     {[][]float32{{0, 1}, {0, 2}}, []float32{-inf, 1.5}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sources []string
+			for _, values := range test.sources {
+				sources = append(sources, writeFixture(t, f32(values...)))
+			}
+			merged, momentum := outer(t, sources, writeFixture(t, f32(test.previous...)), "", 0.5, 0.5)
+			if got := readFixture(t, merged, "a.weight")[0]; got != test.want {
+				t.Fatalf("merged %v, want the mean's %v", got, test.want)
+			}
+			if got := readFixture(t, momentum, "a.weight")[0]; got != 0 {
+				t.Fatalf("momentum %v, want 0", got)
+			}
+			next := Outer{Previous: merged, Momentum: momentum, MomentumDestination: filepath.Join(t.TempDir(), "next.safetensors"), Mu: 0.5, LearningRate: 0.5}
+			if _, err := MergeOuter(sources, nil, filepath.Join(t.TempDir(), "next-merge.safetensors"), next); err != nil {
+				t.Fatalf("the next round: %v", err)
+			}
+		})
+	}
+}
+
+// A NaN the merge writes is one NaN, 0x7fc00000, whatever bits the sources or the CPU's arithmetic gave it: closers
+// on amd64 and arm64 write the same bytes.
+func TestMergeWritesOneNaN(t *testing.T) {
+	odd := math.Float32frombits(0xffc00001) // a NaN with its sign set and a payload
+	sources := []string{writeFixture(t, f32(odd, 1)), writeFixture(t, f32(odd, 2))}
+	destination := filepath.Join(t.TempDir(), "merged.safetensors")
+	if _, err := Merge(sources, nil, destination); err != nil {
+		t.Fatal(err)
+	}
+	merged, _ := outer(t, sources, writeFixture(t, f32(0, 1.5)), "", 0.5, 0.5)
+	for _, path := range []string{destination, merged} {
+		if got := math.Float32bits(readFixture(t, path, "a.weight")[0]); got != 0x7fc00000 {
+			t.Errorf("%s: NaN written as %#x", filepath.Base(path), got)
+		}
+	}
+}

@@ -10,7 +10,9 @@
 # be outvoted by the other two closers. It trains for real with MLX on the configured index's
 # code/permissive corpus and keeps its identities in ~/.waldo/join/e2e-*, so it
 # is opt-in: WALDO_E2E_JOIN=1. Set JOIN_POSTTRAIN_CORPUS to an index path to add
-# a post-training round whose units each train a filter.slice of it.
+# a post-training round whose units each train a filter.slice of it. Set JOIN_MERGE
+# to a plan's merge, '{method: diloco-nesterov-f32-v1, momentum: 0.9, learning_rate: 0.7}',
+# to merge by the outer step; with a post-training round too, it carries round 1's momentum.
 
 set -eu
 
@@ -29,14 +31,15 @@ fi
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
-waldo="$repo_root/waldo"
 run=join-e2e
 work=${TMPDIR:-/tmp}/waldo-model-join-e2e
+waldo="$work/waldo"
 posttrain_corpus=${JOIN_POSTTRAIN_CORPUS:-}
 
 identities="e2e-alice e2e-bob e2e-carol"
 rm -rf "$work" "$HOME/.waldo/join/e2e-alice" "$HOME/.waldo/join/e2e-bob" "$HOME/.waldo/join/e2e-carol"
 mkdir -p "$work/keys" "$work/store"
+(cd "$repo_root" && GOCACHE="$work/go-cache" go build -o "$waldo" ./cmd/waldo)
 for identity in $identities; do
   ssh-keygen -q -t ed25519 -N "" -C "$identity" -f "$work/keys/$identity"
 done
@@ -86,6 +89,9 @@ join:
   rounds: {bootstrap_tokens: 2000000, pretrain: 1, tokens_per_round: 4000000, posttrain: $posttrain_rounds, epochs_per_round: 4}
   replica_tolerance: 0.25
 EOF
+if [ -n "${JOIN_MERGE:-}" ]; then
+  echo "  merge: $JOIN_MERGE" >> "$run_file"
+fi
 git -C "$work/seed" add -A
 git -C "$work/seed" -c user.name=e2e -c user.email=e2e@waldo.invalid commit -q -m "runs/$run: plan"
 git -C "$work/seed" push -q origin main
@@ -134,6 +140,9 @@ if command in ("lazy-u2", "cheat-close"):
         # Stores keep each identity's packages apart, so the free-rider publishes under its own name.
         package = store / signer / model
         shutil.copytree(base["url"].removeprefix("file://"), package)
+        # Join refuses a submission that pins a merge's own files, so the free-rider leaves them out.
+        for name in ("JOIN-ROUND.json", "momentum.safetensors"):
+            (package / name).unlink(missing_ok=True)
         pinned = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(package.iterdir())}
         # Every unit trains the same fixed steps, so any honest record has the right tokens; one exists by now
         # or the free-rider waits a turn.
@@ -220,7 +229,9 @@ decided, round_number = json.load(sys.stdin), int(sys.argv[1])
 merge = decided["merge"]
 honest = ["u0", "u1"] if round_number == 1 else ["u0", "u1", "u2"]
 assert sorted(unit["unit"] for unit in merge["accepted"]) == honest, merge["accepted"]
-assert merge["method"] == "weighted-mean-f32-v1" and "BOM.json" in merge["files"], merge
+outer = bool(sys.argv[3])  # JOIN_MERGE: the outer step from the round'"'"'s base, its momentum published for the next round
+assert merge["method"] == ("diloco-nesterov-f32-v1" if outer else "weighted-mean-f32-v1") and "BOM.json" in merge["files"], merge
+assert ("momentum.safetensors" in merge["files"]) == outer, merge["files"]
 if round_number == 1:
     dissent = [m for m in decided["merges"] if m["model_sha256"] != merge["model_sha256"]]
     assert [m["identity"] for m in dissent] == ["e2e-carol"], [m["identity"] for m in decided["merges"]]
@@ -228,7 +239,9 @@ if round_number == 1:
 assert sorted(unit["unit"] for unit in merge["evidence"]) == honest, merge.get("evidence")
 for unit in merge["evidence"]:
     assert len(unit["replicas"]) == 2 and len(unit["evaluation_set_sha256"]) == 64 and len(unit["corpus_bom_sha256"]) == 64, unit
-    print(f"round {round_number}", unit["unit"], "start", round(unit["start_loss"], 4), "replicas", [(r["identity"], round(r["heldout_loss"], 4)) for r in unit["replicas"]])
+    assert isinstance(unit.get("merged_loss"), float) and unit["merged_loss"] > 0, unit  # the merge itself, on the same records
+    print(f"round {round_number}", unit["unit"], "start", round(unit["start_loss"], 4), "replicas", [(r["identity"], round(r["heldout_loss"], 4)) for r in unit["replicas"]],
+          "merged", round(unit["merged_loss"], 4))
 if round_number == 1:
     # The free-rider republished the starting package of the round, which records no training run of its
     # own, so the closers refuse it on provenance before measuring it, and u2 has too few replicas left.
@@ -252,7 +265,14 @@ assert sorted(entry["unit"] for entry in link["accepted"]) == honest, link["acce
 for entry in link["accepted"]:
     record = subprocess.run(["git", "--git-dir=" + sys.argv[2], "show", "main:" + entry["record"]], capture_output=True, check=True).stdout
     assert hashlib.sha256(record).hexdigest() == entry["record_sha256"], entry
-print(f"round {round_number} merge publishes {len(provenance)} run BOMs and a complete history of {len(closure['"'"'corpora'"'"'])} corpora")' "$round" "$work/runs.git"
+print(f"round {round_number} merge publishes {len(provenance)} run BOMs and a complete history of {len(closure['"'"'corpora'"'"'])} corpora")' "$round" "$work/runs.git" "${JOIN_MERGE:-}"
+done
+# A trained unit, its checkpoints with it, goes once its submission is in: its export is what others fetch.
+# What stays is the last round's merge, with whoever closed it: two of three closers decide it, alice and bob
+# before carol in each pass, so carol may end with an empty models/, everything before that round pruned.
+for identity in e2e-alice e2e-bob e2e-carol; do
+  trained=$(ls "$HOME/.waldo/join/$identity/models" | grep -E -- "-r[0-9]{4}-u[0-9]+-$identity\$" || true)
+  [ -z "$trained" ] || { echo "model-join: $identity still holds its trained units: $trained" >&2; exit 1; }
 done
 git --git-dir="$work/runs.git" log --format='%an %s' main
 echo "model-join: ok"

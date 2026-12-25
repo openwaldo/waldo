@@ -22,7 +22,7 @@ import (
 	"github.com/openwaldo/waldo/internal/mlxruntime"
 )
 
-const MLXRevision = "builtin-mlx-worker-schema-1-r17"
+const MLXRevision = "builtin-mlx-worker-schema-1-r18"
 
 //go:embed workers/mlx.py
 var mlxWorker []byte
@@ -38,6 +38,8 @@ func (backend MLX) Descriptor() Descriptor {
 		Framework: "mlx",
 		Capabilities: Capabilities{
 			Objectives: []string{"causal-language-modeling", "assistant-response-modeling"}, CheckpointResume: true, Safetensors: true,
+			UncorrectedAdamW: true,
+			GradientClipping: true,
 		},
 	}
 }

@@ -138,10 +138,15 @@ func trainTokenizerArtifact(execution stdcontext.Context, bom corpus.BOM, cache 
 	}
 	var samples []waldotokenizer.Sample
 	var bytesSelected int64
+	sampled := map[string]bool{} // a record's ID is its content's hash, and code repeats whole files: take each once
 	err = records.Stream(execution, func(record training.Record) error {
 		if bytesSelected >= sampleBytes {
 			return errTokenizerSampleComplete
 		}
+		if sampled[record.ID] {
+			return nil
+		}
+		sampled[record.ID] = true
 		text := record.Text
 		remaining := sampleBytes - bytesSelected
 		if int64(len([]byte(text))) > remaining {

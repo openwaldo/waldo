@@ -182,8 +182,9 @@ A compose's `checkpoint_every` saves by steps. On MLX,
 `waldo config set training.checkpoint-minutes 30` also saves once 30 minutes of
 wall clock have passed since the last save, so a slow run still stops cheaply.
 The running worker rereads the setting at most every 30 seconds, counts a
-resume's minutes from its start, and saves only at the end of an optimizer step;
-a compose with `checkpoint_every: 0` gets no clock-saved checkpoints. Clock-saved
+resume's minutes from its start, and saves only at the end of an optimizer step,
+so any positive number is accepted and one shorter than a step saves after every
+step; a compose with `checkpoint_every: 0` gets no clock-saved checkpoints. Clock-saved
 checkpoints resume like any other but are not artifact-selection candidates
 unless held-out scoring lands on the same step.
 
@@ -563,7 +564,9 @@ attempt without one remains terminal and is restarted as a new run.
   training does not change model identity.
 - `RUN-BOM.json` embeds the hash-pinned corpus OpenWALDO BOM and pins
   architecture, backend, objective, parameters, and execution environment
-  before launch. It also pins `PREFLIGHT.json`, which records the exact
+  before launch. It is schema 1, or schema 2 when its optimizer records
+  `bias_correction` or `max_grad_norm`, which a waldo from before them can't
+  re-hash ([ADR 0093](adr/0093-mark-a-run-bom-with-newer-optimizer-settings.md)). It also pins `PREFLIGHT.json`, which records the exact
   held-out row selection, any partial-record byte split, any available exact
   row-selection accounting, and any epoch-derived optimizer-step count. An exact
   retry reuses that verified result instead of repeating its indexed reads (or

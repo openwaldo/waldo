@@ -139,6 +139,7 @@ func (joiner *Joiner) Step(ctx context.Context) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		joiner.prune(state)
 		action := state.Next(joiner.Identity, joiner.Now())
 		if joiner.stops(action) {
 			fmt.Fprintf(joiner.Log, "round %d is merged; %s stops after its %d round(s), as asked\n", action.Round-1, joiner.Identity, joiner.Rounds)
@@ -228,8 +229,9 @@ func (joiner *Joiner) load() (State, error) {
 	return ReadState(joiner.runDir, plan, allowed)
 }
 
+// workDir is the run's, by its name, which prune finds again from a later run's base.
 func (joiner *Joiner) workDir() string {
-	return filepath.Join(joiner.Home, "work", filepath.Base(joiner.runDir))
+	return filepath.Join(joiner.Home, "work", joiner.plan.Name)
 }
 
 func (joiner *Joiner) commit(ctx context.Context, path string, record any, message string) (bool, error) {
@@ -239,7 +241,7 @@ func (joiner *Joiner) commit(ctx context.Context, path string, record any, messa
 	if _, err := joiner.git(ctx, joiner.clone, "add", path, path+".sig"); err != nil {
 		return false, err
 	}
-	if _, err := joiner.git(ctx, joiner.clone, "-c", "user.name="+joiner.Identity, "-c", "user.email="+joiner.Email, "commit", "-q", "-s", "-m", message); err != nil {
+	if _, err := joiner.gitAs(ctx, "commit", "-q", "-s", "-m", message); err != nil {
 		return false, err
 	}
 	return joiner.push(ctx)
@@ -260,7 +262,7 @@ func (joiner *Joiner) push(ctx context.Context) (bool, error) {
 // rebase replays unpushed records; lost is true when another identity's claim won a slot.
 func (joiner *Joiner) rebase(ctx context.Context) (bool, error) {
 	for attempt := 0; ; attempt++ {
-		_, err := joiner.git(ctx, joiner.clone, "pull", "-q", "--rebase")
+		_, err := joiner.gitAs(ctx, "pull", "-q", "--rebase")
 		if err == nil {
 			// A record that landed meanwhile may have filled a slot an unpushed claim retakes.
 			if displaced, err := joiner.displaced(ctx); displaced || err != nil {
@@ -271,11 +273,23 @@ func (joiner *Joiner) rebase(ctx context.Context) (bool, error) {
 			}
 			return false, nil
 		}
+		unmerged, unmergedErr := joiner.git(ctx, joiner.clone, "ls-files", "--unmerged", "-z")
 		if _, abortErr := joiner.git(ctx, joiner.clone, "rebase", "--abort"); abortErr != nil {
 			return false, err // no rebase stopped on a conflict; the pull itself failed
 		}
 		// The first stop may be a rebase a killed pass left under way.
 		if attempt > 0 {
+			if unmergedErr != nil || unmerged == "" {
+				return false, fmt.Errorf("pull --rebase stopped without a conflict in %s: %w", joiner.clone, err)
+			}
+			// A claim's path is the only one two honest identities both write: another's claim there, of this run
+			// or another the clone serves, won its slot. Anything else conflicting lost no slot, and the record stays.
+			for _, entry := range strings.Split(strings.TrimSuffix(unmerged, "\x00"), "\x00") {
+				_, path, _ := strings.Cut(entry, "\t")
+				if filepath.Base(filepath.Dir(path)) != "claims" {
+					return false, fmt.Errorf("the runs repo's %s conflicts with this clone's unpushed commits; settle it in %s: %w", path, joiner.clone, err)
+				}
+			}
 			return true, joiner.standDown(ctx)
 		}
 	}
@@ -320,6 +334,11 @@ func (joiner *Joiner) sync(ctx context.Context) error {
 	}
 	_, err := joiner.push(ctx)
 	return err
+}
+
+// gitAs runs git in the clone as the identity, for what writes commits: a commit, a rebase replaying them.
+func (joiner *Joiner) gitAs(ctx context.Context, args ...string) (string, error) {
+	return joiner.git(ctx, joiner.clone, append([]string{"-c", "user.name=" + joiner.Identity, "-c", "user.email=" + joiner.Email}, args...)...)
 }
 
 func (joiner *Joiner) git(ctx context.Context, directory string, args ...string) (string, error) {

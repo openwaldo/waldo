@@ -232,6 +232,7 @@ model-level contract. New composes should use only `interaction.tools`.
 | `artifact_sha256` | no | SHA-256 | Asserts the selected checkpoint bytes. WALDO fills it during resolution. |
 | `artifact_bytes` | no | non-negative bytes | Asserts the selected checkpoint size. WALDO fills it during resolution. |
 | `merge` | exactly one of `model`, `source`, or `merge` | two or more `{model, weight}` | Averages managed models into a merged origin. `weight` is optional and must be given for every parent or none; weighted parents contribute in proportion. |
+| `outer` | no; only with `merge` | `{method, momentum, learning_rate, previous, carry_momentum}` | Steps from `previous`, the model the parents trained from, by the merge's update instead of taking the mean: DiLoCo's outer optimizer. See [Outer step](#outer-step). |
 
 ## Base initialization
 
@@ -303,7 +304,9 @@ origin under the model root's `.merges` directory, named by the hash of its
 `MERGE.json`, so the same merge is built once. `MERGE.json` (`waldo-model-merge`,
 schema 1) records the method (`mean-f32-v1`, or `weighted-mean-f32-v1` with
 weights: float32 accumulation from +0 in parent order, rounded to nearest
-even, with subnormal results as IEEE float32 computes them; weights must be
+even, with subnormal results as IEEE float32 computes them and any NaN written
+as the one NaN `0x7fc00000` (bfloat16 `0x7fc0`), so every machine writes the
+same bytes; weights must be
 normal, finite float32 values, and a merge fails if the average overflows
 float32) and each parent by the run or origin BOM that made its weights, its
 weights hash, and `share` (its compose `weight`), sorted by weights hash. It
@@ -320,6 +323,54 @@ averaged, or a model that trained on from them; otherwise the compose is
 refused before anything is merged. Repeating a merge-only compose is a verified
 no-op until the model runs a stage, and appending stages continues the same
 model.
+
+### Outer step
+
+```yaml
+base:
+  merge:
+    - {model: unit-a, weight: 11173888}
+    - {model: unit-b, weight: 11173888}
+  outer:
+    method: diloco-nesterov-f32-v1
+    momentum: 0.9
+    learning_rate: 0.7
+    previous: round-3
+    carry_momentum: true
+```
+
+With `outer`, the merge treats the parents' mean as an update from `previous`,
+not as the new weights (DiLoCo's outer step, Nesterov momentum;
+[ADR 0092](adr/0092-step-a-merge-from-its-base-with-an-outer-optimizer.md)). For each
+weight, with `mean` the merge's float32 mean before it is rounded to the
+parameter dtype, and `m` the momentum:
+
+```
+delta = previous - mean
+m     = momentum * m + delta
+merge = previous - learning_rate * (momentum * m + delta)
+```
+
+in float64, each multiply rounded by an explicit conversion, so every machine
+writes the same bytes; the merge is then rounded to the parameter dtype and `m`
+to float32. `momentum` is at least 0 and below 1, `learning_rate` above 0 and
+at most 2; at 0 and 1 the weights are the plain mean's. Where a parent or
+`previous` holds NaN or Inf, there's no step: the weight is the plain mean's
+and its `m` 0. Every parent must have
+trained from `previous`: its current weights must be in each parent's history,
+or the compose is refused before anything is merged. `m` starts at 0, or, with
+`carry_momentum`, at the momentum `previous`'s own outer step left, which it
+must have. The merged origin holds `m` as `origin/artifacts/momentum.safetensors`
+(role `outer-momentum`, one float32 tensor per weight tensor), so a model
+composed from the merge carries it to the next round's step. `MERGE.json` is
+then schema 2, and adds
+`outer: {method, momentum, learning_rate, previous: {weights_sha256,
+momentum_sha256}}`, with no `momentum_sha256` when `m` starts at 0. A waldo from
+before the outer step ignores both and reads such a merge as its plain mean. A
+step from
+other weights or another momentum is another merge. Once the model exists, the
+same `outer` resolves to the recorded step while `previous` still holds the
+weights and momentum it stepped from.
 
 ### Direct external base
 
@@ -640,6 +691,8 @@ must use one representation or the other, never both.
 | `schedule` | no | `cosine` or `warmup-stable-warmdown`; default `cosine` | Learning-rate schedule. |
 | `seed` | no | default `0` | Controls deterministic shuffling, evaluation selection (unless `evaluation_seed` is set), initialization, and training randomness. Reference composes set it explicitly. |
 | `weight_decay` | no | default `0.1`; `0..1` | AdamW weight decay. Explicit zero disables it. |
+| `bias_correction` | no | unset (the backend's own), `true` or `false` | AdamW bias correction. The PyTorch backends always apply it and refuse `false` before anything launches. MLX applies it only when `true`; unset keeps MLX's uncorrected default, whose steps run 0.45x their size at step 1 and about 1.1x over steps 15-30 with WALDO's betas. |
+| `max_grad_norm` | no | unset (no clipping); a number above 0 | Scales each update's gradients down to this norm when theirs is above it, as PyTorch's `clip_grad_norm_` does. MLX only: the PyTorch backends refuse it before anything launches. Recorded in the run BOM's optimizer when set. |
 | `warmup_steps` | no | `min(100, steps/10)`; `0..steps` | Linear warmup duration. For runs longer than one step, the default is at least one. Explicit zero disables warmup. |
 | `warmdown_steps` | no | half of the run for `warmup-stable-warmdown`, otherwise `0` | Linear warmdown duration. Warmup plus warmdown cannot exceed the run. |
 | `minimum_learning_rate_ratio` | no | `0.1` for cosine, `0` for warmup-stable-warmdown; `0..1` | Final learning rate as a fraction of the peak. |

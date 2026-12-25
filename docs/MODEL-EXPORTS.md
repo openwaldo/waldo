@@ -237,7 +237,12 @@ Packages also publish the training evidence behind their weights
 lineage trained on, a summary the lineage decides: a pull refuses a closure
 that disagrees with the package's `LINEAGE.json`. Join's merges add
 `JOIN-ROUND.json`, linking back to the run's signed records
-([Model join](MODEL-JOIN.md)); pulls keep all three.
+([Model join](MODEL-JOIN.md)), and a merge an outer step made adds
+`momentum.safetensors` (role `outer-momentum`), the float32 momentum the next
+round's step carries; pulls keep all four, the momentum only if it fits the
+weights. A waldo from before the outer step drops `momentum.safetensors` on
+pull; it refuses a run file whose `merge:` asks for the step, so no identity of
+such a run uses one.
 
 ### `EU-BOM.json`
 

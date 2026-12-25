@@ -60,7 +60,8 @@ def live_gpu_throttle():
             live_config["value"] = {}
     configured = live_config["value"].get("gpu") if isinstance(live_config["value"], dict) else None
     configured = configured.get("throttle") if isinstance(configured, dict) else None
-    if isinstance(configured, (int, float)) and 0 <= configured <= 1:
+    # Go's config.ValidThrottle: 0 pauses, else a share from 0.01 to 1; a JSON true or false is neither.
+    if isinstance(configured, (int, float)) and not isinstance(configured, bool) and (configured == 0 or 0.01 <= configured <= 1):
         return min(configured, GPU_THROTTLE)
     return GPU_THROTTLE
 

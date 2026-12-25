@@ -154,7 +154,7 @@ func (builder Builder) initialize(name string, architecture Architecture, intera
 		Architecture: plan.Architecture, Interaction: plan.Interaction, Forecast: plan.Forecast,
 		Created: formatTime(created), Updated: formatTime(created),
 	}
-	if err := initializeModel(builder.Root, modelPath, plan, record); err != nil {
+	if err := initializeModel(builder.Root, modelPath, plan, record, nil); err != nil {
 		return Inspection{}, err
 	}
 	builder.report(Progress{Phase: "model", Message: "persisted immutable model architecture and OpenWALDO BOM"})
@@ -356,12 +356,8 @@ func (builder Builder) Train(ctx context.Context, name string, prepared Prepared
 	if err := validateSelection(selection, []string{stage.Objective}); err != nil {
 		return Inspection{}, err
 	}
-	capabilities := selection.Backend.Descriptor().Capabilities
-	if resolvedParameters.ActivationCheckpointing && !capabilities.ActivationCheckpointing {
-		return Inspection{}, fmt.Errorf("backend %s does not support activation_checkpointing", selection.Execution.Backend.Name)
-	}
-	if resolvedParameters.Compile && !capabilities.Compile {
-		return Inspection{}, fmt.Errorf("backend %s does not support compile", selection.Execution.Backend.Name)
+	if err := training.Supports(selection.Backend.Descriptor(), resolvedParameters); err != nil {
+		return Inspection{}, err
 	}
 	if selection.Execution.WorldSize <= 1 {
 		selection.Execution.Parallelism.DataPlane = training.DataPlaneLocal
@@ -408,7 +404,7 @@ func (builder Builder) Train(ctx context.Context, name string, prepared Prepared
 	}
 	preflightArtifact := training.Artifact{Path: "PREFLIGHT.json", SHA256: preflightHash, Bytes: preflightBytes}
 	runBOM := RunBOM{
-		Kind: "openwaldo-bom", Schema: RunBOMSchema, Subject: "training-run",
+		Kind: "openwaldo-bom", Schema: runBOMSchema(resolvedParameters), Subject: "training-run",
 		ID: runID, ModelID: inspection.Model.ID, Stage: stage.Name, StageType: stage.Type,
 		Ordinal: ordinal, Objective: stage.Objective, Execution: selection.Execution,
 		ArchitectureSHA256: inspection.Model.ArchitectureSHA256,
@@ -2085,12 +2081,10 @@ func (builder Builder) initializeFromRun(name string, compose Compose, base Insp
 		Architecture: plan.Architecture, Interaction: plan.Interaction, Forecast: plan.Forecast,
 		Created: formatTime(now), Updated: formatTime(now), Parent: parent,
 	}
-	destination := filepath.Join(builder.Root, name)
-	if err := initializeModel(builder.Root, destination, plan, record); err != nil {
-		return Inspection{}, err
+	copyWeights := func(directory string) error {
+		return copyArtifactFile(initialization.Path, filepath.Join(directory, filepath.FromSlash(parent.Artifact.Path)))
 	}
-	target := filepath.Join(destination, filepath.FromSlash(parent.Artifact.Path))
-	if err := copyArtifactFile(initialization.Path, target); err != nil {
+	if err := initializeModel(builder.Root, filepath.Join(builder.Root, name), plan, record, copyWeights); err != nil {
 		return Inspection{}, err
 	}
 	return Inspect(builder.Root, name)
@@ -2114,18 +2108,16 @@ func (builder Builder) initializeFromOrigin(name string, compose Compose, base I
 		OriginBOMSHA256: base.Model.OriginBOMSHA256,
 		OriginArtifacts: append([]OriginArtifact(nil), base.Model.OriginArtifacts...),
 	}
-	destination := filepath.Join(builder.Root, name)
-	if err := initializeModel(builder.Root, destination, plan, record); err != nil {
-		return Inspection{}, err
-	}
-	for _, artifact := range base.Origin.Artifacts {
-		source := filepath.Join(base.Path, filepath.FromSlash(artifact.Path))
-		target := filepath.Join(destination, filepath.FromSlash(artifact.Path))
-		if err := copyArtifactFile(source, target); err != nil {
-			return Inspection{}, err
+	copyOrigin := func(directory string) error {
+		for _, artifact := range base.Origin.Artifacts {
+			source := filepath.Join(base.Path, filepath.FromSlash(artifact.Path))
+			if err := copyArtifactFile(source, filepath.Join(directory, filepath.FromSlash(artifact.Path))); err != nil {
+				return err
+			}
 		}
+		return writeJSONAtomic(filepath.Join(directory, "ORIGIN-BOM.json"), base.Origin)
 	}
-	if err := writeJSONAtomic(filepath.Join(destination, "ORIGIN-BOM.json"), base.Origin); err != nil {
+	if err := initializeModel(builder.Root, filepath.Join(builder.Root, name), plan, record, copyOrigin); err != nil {
 		return Inspection{}, err
 	}
 	return Inspect(builder.Root, name)
@@ -2152,10 +2144,28 @@ func copyArtifactFile(source, destination string) error {
 	return errors.Join(copyErr, closeErr)
 }
 
-func initializeModel(root, destination string, plan Plan, record ModelRecord) error {
+// sweepLeftovers removes the half-made model directories a killed compose left, which may hold a copy of its base's
+// weights, once they're a day old: a younger one may be another compose's, under way. An export's are its own.
+func sweepLeftovers(root string) {
+	entries, _ := os.ReadDir(root)
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || !strings.HasPrefix(name, ".waldo-model-") || strings.HasPrefix(name, ".waldo-model-export-") {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
+			_ = os.RemoveAll(filepath.Join(root, name))
+		}
+	}
+}
+
+// initializeModel writes a new model's records, and whatever prepare puts beside them, under a temporary name, then
+// renames it into place: a model appears whole, its base's weights in it, or not at all.
+func initializeModel(root, destination string, plan Plan, record ModelRecord, prepare func(directory string) error) error {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return err
 	}
+	sweepLeftovers(root)
 	temporary, err := os.MkdirTemp(root, ".waldo-model-*")
 	if err != nil {
 		return err
@@ -2174,6 +2184,11 @@ func initializeModel(root, destination string, plan Plan, record ModelRecord) er
 	}
 	if err := writeJSONAtomic(filepath.Join(temporary, "MODEL-BOM.json"), modelBOM(record)); err != nil {
 		return err
+	}
+	if prepare != nil {
+		if err := prepare(temporary); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(temporary, destination); err != nil {
 		return fmt.Errorf("create model %s: %w", record.Name, err)

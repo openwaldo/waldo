@@ -95,10 +95,11 @@ type MergeRecord struct {
 
 // GateResult is a closer's gate check; whether it passed is part of the decision.
 type GateResult struct {
-	After  string   `json:"after"`
-	Passed bool     `json:"passed"`
-	Value  *float64 `json:"heldout_loss,omitempty"`
-	Report string   `json:"report,omitempty"` // the waldo model gate report, published with the merge
+	After  string             `json:"after"`
+	Passed bool               `json:"passed"`
+	Value  *float64           `json:"heldout_loss,omitempty"`   // the units' mean
+	Units  map[string]float64 `json:"heldout_losses,omitempty"` // the merge's held-out loss on each unit's records
+	Report string             `json:"report,omitempty"`         // the waldo model gate report, published with the merge
 }
 
 type AcceptedUnit struct {
@@ -109,13 +110,14 @@ type AcceptedUnit struct {
 	Tokens      int64  `json:"tokens"`
 }
 
-// UnitEvidence is the round's start loss and each replica's held-out loss on one unit.
+// UnitEvidence is the round's start loss, each replica's held-out loss and the merge's on one unit.
 type UnitEvidence struct {
 	Unit                string            `json:"unit"`
 	StartLoss           float64           `json:"start_loss"`
 	EvaluationSetSHA256 string            `json:"evaluation_set_sha256"`
 	CorpusBOMSHA256     string            `json:"corpus_bom_sha256,omitempty"` // the unit's corpus selection, as every replica's run BOM must record it
 	Replicas            []ReplicaEvidence `json:"replicas"`
+	MergedLoss          *float64          `json:"merged_loss,omitempty"` // the merge's own held-out loss, on the same records
 }
 
 type ReplicaEvidence struct {

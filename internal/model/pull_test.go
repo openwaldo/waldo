@@ -292,6 +292,10 @@ func TestValidateHuggingFaceShardIndex(t *testing.T) {
 	if err := validateShardIndex(directory, []string{first, second, "model.safetensors.index.json"}); err != nil {
 		t.Fatal(err)
 	}
+	// An outer step's momentum travels beside the weights; it isn't a shard.
+	if err := validateShardIndex(directory, []string{first, second, "model.safetensors.index.json", MomentumFile}); err != nil {
+		t.Fatalf("with a momentum file: %v", err)
+	}
 	if err := validateShardIndex(directory, []string{first, "model.safetensors.index.json"}); err == nil || !strings.Contains(err.Error(), "unavailable shard") {
 		t.Fatalf("missing shard error = %v", err)
 	}

@@ -598,6 +598,11 @@ func TestDecisionCoversTheFilesTheNextRoundImports(t *testing.T) {
 		t.Fatal("merges with different config.json agree")
 	}
 	other.Files = maps.Clone(record.Files)
+	other.Files[model.MomentumFile] = strings.Repeat("4", 64) // the next round's outer step carries it
+	if record.decision() == other.decision() {
+		t.Fatal("merges with different momentum agree")
+	}
+	other.Files = maps.Clone(record.Files)
 	other.Files["EU-BOM.json"] = strings.Repeat("3", 64) // release metadata carries each closer's own timestamps
 	if record.decision() != other.decision() {
 		t.Fatal("merges that differ only in release metadata disagree")
@@ -657,7 +662,7 @@ func TestSyncRecoversFromAnUnpushedClaimThatLostItsSlot(t *testing.T) {
 	run(filepath.Join(work, "seed"), "push", "-q", "origin", "main")
 	claim := func(clone, identity string) {
 		run(work, "clone", "-q", "runs.git", clone)
-		directory := filepath.Join(work, clone, "claims")
+		directory := filepath.Join(work, clone, "runs", "r", "claims")
 		if err := os.MkdirAll(directory, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -676,8 +681,43 @@ func TestSyncRecoversFromAnUnpushedClaimThatLostItsSlot(t *testing.T) {
 			t.Fatalf("pass %d: %v", pass+1, err)
 		}
 	}
-	if data, err := os.ReadFile(filepath.Join(work, "bob", "claims", "u0-1.yaml")); err != nil || string(data) != "carol\n" {
+	if data, err := os.ReadFile(filepath.Join(work, "bob", "runs", "r", "claims", "u0-1.yaml")); err != nil || string(data) != "carol\n" {
 		t.Fatalf("bob's clone holds %q, %v; carol's claim stands", data, err)
+	}
+}
+
+func TestPushReplaysARecordWithoutAGitIdentityOfTheMachines(t *testing.T) {
+	work := t.TempDir()
+	global := filepath.Join(work, "gitconfig")
+	if err := os.WriteFile(global, []byte("[user]\n\tuseConfigOnly = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	run := func(directory string, args ...string) {
+		t.Helper()
+		command := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		command.Dir = directory
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	run(work, "init", "-q", "--bare", "-b", "main", "runs.git")
+	run(work, "clone", "-q", "runs.git", "seed")
+	run(filepath.Join(work, "seed"), "commit", "-q", "--allow-empty", "-m", "seed")
+	run(filepath.Join(work, "seed"), "push", "-q", "origin", "main")
+	for _, identity := range []string{"bob", "carol"} {
+		run(work, "clone", "-q", "runs.git", identity)
+		if err := os.WriteFile(filepath.Join(work, identity, identity+".yaml"), []byte(identity+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(filepath.Join(work, identity), "add", ".")
+		run(filepath.Join(work, identity), "commit", "-q", "-m", "record by "+identity)
+	}
+	run(filepath.Join(work, "carol"), "push", "-q")
+	joiner := &Joiner{clone: filepath.Join(work, "bob"), run: "runs/r", Identity: "bob", Email: "bob@example.com"}
+	if won, err := joiner.push(t.Context()); !won || err != nil {
+		t.Fatalf("push = %v, %v; bob's record must land on top of carol's", won, err)
 	}
 }
 
@@ -760,5 +800,115 @@ func TestLateSubmissionKeepsTheJudgedReplicaSet(t *testing.T) {
 	after := round.replicas("u0", 1)
 	if before[0].Identity != after[0].Identity {
 		t.Fatalf("the full round judged %s's replica; after alice's late submission closers judge %s's", before[0].Identity, after[0].Identity)
+	}
+}
+
+// A unit's export is trained weights, which carry neither a merge's link to its round nor an outer step's momentum. A
+// submission pinning either is refused: in a round of one unit, the merge would be its files as they are, and the next
+// round's outer step would carry a momentum no step left.
+func TestASubmissionPinningAMergesFilesOrTwoNamesForOneFileIsRefused(t *testing.T) {
+	plan := Plan{Name: "run", Units: []string{"all"}}
+	if !validSubmission(submissionFixture("all", "alice"), plan, 0, "bootstrap") {
+		t.Fatal("the fixture is refused")
+	}
+	// In any case: a case-insensitive filesystem, as the Macs', takes Momentum.safetensors for momentum.safetensors,
+	// and Config.json beside config.json for one file, so its closers would refuse what Linux closers accept.
+	for _, file := range []string{model.MomentumFile, model.RoundFile, "Momentum.safetensors", "join-round.json", "Config.json", "Model.safetensors"} {
+		submission := submissionFixture("all", "mallory")
+		submission.Files[file] = strings.Repeat("c", 64)
+		if validSubmission(submission, plan, 0, "bootstrap") {
+			t.Errorf("a submission pinning %s is accepted", file)
+		}
+	}
+}
+
+// Only a claim's path is one two honest identities both write. A conflict anywhere else, a file outside the records
+// or another identity's junk at this one's own submission path, lost no slot: the unpushed record stays, and the
+// pass says why it can't go on.
+func TestSyncKeepsARecordWhenTheConflictIsntAClaim(t *testing.T) {
+	for _, path := range []string{"README", "runs/r/rounds/round-0000/submissions/u0-bob.yaml"} {
+		t.Run(path, func(t *testing.T) {
+			work := t.TempDir()
+			run := func(directory string, args ...string) {
+				t.Helper()
+				command := exec.Command("git", args...)
+				command.Dir = directory
+				command.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+				if output, err := command.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v: %s", args, err, output)
+				}
+			}
+			write := func(path, text string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run(work, "init", "-q", "--bare", "-b", "main", "runs.git")
+			run(work, "clone", "-q", "runs.git", "seed")
+			run(filepath.Join(work, "seed"), "commit", "-q", "--allow-empty", "-m", "seed")
+			run(filepath.Join(work, "seed"), "push", "-q", "origin", "main")
+			for _, identity := range []string{"bob", "carol"} {
+				run(work, "clone", "-q", "runs.git", identity)
+				write(filepath.Join(work, identity, path), identity+"\n")
+				run(filepath.Join(work, identity), "add", ".")
+				run(filepath.Join(work, identity), "commit", "-q", "-m", "by "+identity)
+			}
+			run(filepath.Join(work, "carol"), "push", "-q")
+			joiner := &Joiner{clone: filepath.Join(work, "bob"), run: "runs/r"}
+
+			err := joiner.sync(t.Context())
+
+			if err == nil || !strings.Contains(err.Error(), path) {
+				t.Fatalf("sync = %v; it must say the conflict at %s stops it", err, path)
+			}
+			if data, err := os.ReadFile(filepath.Join(work, "bob", path)); err != nil || string(data) != "bob\n" {
+				t.Fatalf("bob's clone holds %q, %v; his unpushed commit stays", data, err)
+			}
+		})
+	}
+}
+
+// A clone serves every run of its repo. A cut-short pass of another run left a claim that lost its slot: this run's
+// sync stands down and carries on, as that run's own would.
+func TestSyncRecoversFromAnotherRunsClaimThatLostItsSlot(t *testing.T) {
+	work := t.TempDir()
+	run := func(directory string, args ...string) {
+		t.Helper()
+		command := exec.Command("git", args...)
+		command.Dir = directory
+		command.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	run(work, "init", "-q", "--bare", "-b", "main", "runs.git")
+	run(work, "clone", "-q", "runs.git", "seed")
+	run(filepath.Join(work, "seed"), "commit", "-q", "--allow-empty", "-m", "seed")
+	run(filepath.Join(work, "seed"), "push", "-q", "origin", "main")
+	for _, identity := range []string{"bob", "carol"} {
+		run(work, "clone", "-q", "runs.git", identity)
+		directory := filepath.Join(work, identity, "runs", "old run", "claims")
+		if err := os.MkdirAll(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(directory, "u0-1.yaml"), []byte(identity+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(filepath.Join(work, identity), "add", ".")
+		run(filepath.Join(work, identity), "commit", "-q", "-m", "claim by "+identity)
+	}
+	run(filepath.Join(work, "carol"), "push", "-q")
+	joiner := &Joiner{clone: filepath.Join(work, "bob"), run: "runs/r"}
+	for pass := range 2 {
+		if err := joiner.sync(t.Context()); err != nil {
+			t.Fatalf("pass %d of runs/r: %v", pass+1, err)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(work, "bob", "runs", "old run", "claims", "u0-1.yaml")); err != nil || string(data) != "carol\n" {
+		t.Fatalf("bob's clone holds %q, %v; carol's claim stands", data, err)
 	}
 }

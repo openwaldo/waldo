@@ -60,6 +60,7 @@ class CheckpointMinutesTest(unittest.TestCase):
         self.assertTrue(due(151, 150, 0, 30 * 60, 30))         # 30 minutes: save now
         self.assertFalse(due(151, 0, 0, 99 * 60, 30))          # a plan without checkpoints stays without
         self.assertFalse(due(151, 150, 0, 99 * 60, "30"))      # not a number: steps only
+        self.assertFalse(due(151, 150, 0, 99 * 60, True))      # a JSON true isn't 1 minute, as Go refuses it
 
     def test_minutes_are_reread_while_the_worker_runs(self):
         live_setting = self.namespace["live_setting"]

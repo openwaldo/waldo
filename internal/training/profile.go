@@ -163,6 +163,9 @@ func resolveParameters(parameters Parameters, steps, requestedTokens int64) (Res
 	if weightDecay < 0 || weightDecay > 1 || math.IsNaN(weightDecay) || math.IsInf(weightDecay, 0) {
 		return ResolvedParameters{}, fmt.Errorf("weight_decay must be finite and in 0..1")
 	}
+	if norm := parameters.MaxGradNorm; norm != nil && !(*norm > 0 && !math.IsInf(*norm, 0)) {
+		return ResolvedParameters{}, fmt.Errorf("max_grad_norm must be a finite number above 0")
+	}
 	warmup := min(int64(100), steps/10)
 	if steps > 1 && warmup == 0 {
 		warmup = 1
@@ -290,7 +293,7 @@ func resolveParameters(parameters Parameters, steps, requestedTokens int64) (Res
 		DistributionPolicy: parameters.DistributionPolicy,
 		SequenceLength:     parameters.SequenceLength, LearningRate: parameters.LearningRate,
 		Seed: parameters.Seed, PlannedTokenCapacity: capacity,
-		Optimizer:       Optimizer{Name: optimizerName, WeightDecay: weightDecay, Beta1: 0.9, Beta2: 0.95, Epsilon: 1e-8},
+		Optimizer:       Optimizer{Name: optimizerName, WeightDecay: weightDecay, Beta1: 0.9, Beta2: 0.95, Epsilon: 1e-8, BiasCorrection: parameters.BiasCorrection, MaxGradNorm: parameters.MaxGradNorm},
 		Schedule:        Schedule{Name: scheduleName, WarmupSteps: warmup, WarmdownSteps: warmdown, MinimumRateRatio: minimumRateRatio},
 		Data:            DataPlan{Order: order, ShuffleBufferRecords: shuffleBuffer, ShuffleBufferBytes: shuffleBufferBytes, Packing: "continuous-eos-v1", CorpusWeights: weights, RepeatUntilSteps: requestedTokens > 0},
 		Evaluation:      &EvaluationPolicy{Selection: selection, Fraction: evaluationFraction, MaxRecords: evaluationMaxRecords, MaxBytes: evaluationMaxBytes, Seed: parameters.EvaluationSeed},

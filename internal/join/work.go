@@ -396,6 +396,12 @@ func (joiner *Joiner) contribute(ctx context.Context, state State, action Action
 	}
 	path := filepath.Join(roundDir(joiner.runDir, action.Round), "submissions", action.Unit+"-"+joiner.Identity+".yaml")
 	won, err := joiner.commit(ctx, path, record, fmt.Sprintf("%s round %d: %s by %s", joiner.plan.Name, action.Round, action.Unit, joiner.Identity))
+	if err == nil && won {
+		// The trained model, its checkpoints with it, is GBs where its export is MBs, and only the export is read again.
+		if err := joiner.waldo(ctx, "model", "rm", name); err != nil {
+			fmt.Fprintf(joiner.Log, "prune: %v\n", err)
+		}
+	}
 	if err != nil || won {
 		return err
 	}
@@ -692,12 +698,8 @@ func (joiner *Joiner) close(ctx context.Context, state State, action Action) err
 	if len(accepted) == 0 {
 		return fmt.Errorf("round %d: no unit was accepted; the run cannot continue without new submissions", action.Round)
 	}
-	// Named by the units it merges, so a retry with another accepted set never reuses this merge.
-	digest := sha256.New()
-	for _, submission := range accepted {
-		fmt.Fprintf(digest, "%s %s\n", submission.Unit, submission.ModelSHA256)
-	}
-	name := joiner.modelName(action.Round, "merge-"+hex.EncodeToString(digest.Sum(nil))[:12])
+	previous, carry := joiner.plan.outerFrom(action.Round, base)
+	name := joiner.modelName(action.Round, "merge-"+joiner.plan.mergeDigest(accepted, previous, carry))
 	target := filepath.Join(joiner.workDir(), "exports", name)
 	method := "single"
 	if _, err := os.Stat(filepath.Join(target, "model.safetensors")); os.IsNotExist(err) {
@@ -706,23 +708,35 @@ func (joiner *Joiner) close(ctx context.Context, state State, action Action) err
 			if err := copyDirectory(joiner.fetched(accepted[0].Identity, accepted[0].Model), target); err != nil {
 				return err
 			}
-		} else if err := joiner.merge(ctx, name, accepted, target); err != nil {
+		} else if err := joiner.merge(ctx, name, accepted, target, previous, carry); err != nil {
 			return err
 		}
 	}
-	if len(accepted) > 1 {
+	if len(accepted) > 1 && previous != "" {
+		method = joiner.plan.Merge.Method
+	} else if len(accepted) > 1 {
 		method = "weighted-mean-f32-v1"
 	}
 	if err := joiner.ensure(name, target); err != nil {
 		return err
 	}
 	fmt.Fprintf(joiner.Log, "-- Merge round %d: %d units accepted, %d dropped\n", action.Round, len(accepted), len(dropped))
+	// The merge on each unit's held-out records, as its replicas were: the round's own loss curve, and the gate's.
+	losses := map[string]float64{}
+	for index := range evidence {
+		measured, err := joiner.score(ctx, action.Stage, evidence[index].Unit, name, pieceSeed(joiner.plan.Name, action.Round, evidence[index].Unit))
+		if err != nil {
+			return err
+		}
+		evidence[index].MergedLoss, losses[evidence[index].Unit] = &measured.Loss, measured.Loss
+		fmt.Fprintf(joiner.Log, "   merged held-out loss %.4f on %s's data\n", measured.Loss, evidence[index].Unit)
+	}
 	if err := joiner.writeRound(target, action, base, method, accepted); err != nil {
 		return err
 	}
 	var gate *GateResult
 	if action.Round < len(state.Slots) && state.Slots[action.Round].Gate != nil {
-		if gate, err = joiner.checkGate(ctx, *state.Slots[action.Round].Gate, action, name, target); err != nil {
+		if gate, err = joiner.checkGate(ctx, *state.Slots[action.Round].Gate, action, name, target, losses); err != nil {
 			return err
 		}
 	}
@@ -758,21 +772,32 @@ func (joiner *Joiner) close(ctx context.Context, state State, action Action) err
 const GateReportFile = "GATE-REPORT.json"
 
 // checkGate measures the merge against the round's gate: a held-out loss, or an evaluation through waldo model gate.
-func (joiner *Joiner) checkGate(ctx context.Context, gate Gate, action Action, name, target string) (*GateResult, error) {
+// losses are the merge's held-out losses the closer scored already; a unit the round dropped is scored here.
+func (joiner *Joiner) checkGate(ctx context.Context, gate Gate, action Action, name, target string, losses map[string]float64) (*GateResult, error) {
 	result := &GateResult{After: gate.After}
-	if gate.HeldoutLossAtMost != nil {
-		units := joiner.plan.RoundUnits(action.Stage)
-		total := 0.0
-		for _, unit := range units {
-			measured, err := joiner.score(ctx, action.Stage, unit, name, pieceSeed(joiner.plan.Name, action.Round, unit))
-			if err != nil {
-				return nil, err
+	if limit := gate.HeldoutLossAtMost; limit != nil {
+		result.Units = map[string]float64{}
+		for _, unit := range joiner.plan.RoundUnits(action.Stage) {
+			loss, scored := losses[unit]
+			if !scored {
+				measured, err := joiner.score(ctx, action.Stage, unit, name, pieceSeed(joiner.plan.Name, action.Round, unit))
+				if err != nil {
+					return nil, err
+				}
+				loss = measured.Loss
 			}
-			total += measured.Loss
+			result.Units[unit] = loss
 		}
-		mean := total / float64(len(units))
-		result.Value, result.Passed = &mean, mean <= *gate.HeldoutLossAtMost
-		fmt.Fprintf(joiner.Log, "   gate after %s: held-out loss %.4f, at most %.4f: passed %t\n", gate.After, mean, *gate.HeldoutLossAtMost, result.Passed)
+		mean, passed := limit.passed(result.Units)
+		result.Value, result.Passed = &mean, passed
+		if limit.Mean != nil {
+			fmt.Fprintf(joiner.Log, "   gate after %s: held-out loss %.4f, at most %.4f: passed %t\n", gate.After, mean, *limit.Mean, passed)
+		} else {
+			for _, unit := range slices.Sorted(maps.Keys(limit.Units)) {
+				fmt.Fprintf(joiner.Log, "   gate after %s: %s held-out loss %.4f, at most %.4f\n", gate.After, unit, result.Units[unit], limit.Units[unit])
+			}
+			fmt.Fprintf(joiner.Log, "   gate after %s: passed %t\n", gate.After, passed)
+		}
 		return result, nil
 	}
 	scratch, err := os.MkdirTemp("", "waldo-join-gate-*")
@@ -843,25 +868,64 @@ func (joiner *Joiner) writeRound(target string, action Action, base *MergeRecord
 	return os.WriteFile(filepath.Join(target, model.RoundFile), append(data, '\n'), 0o644)
 }
 
-// merge composes the accepted exports' token-weighted merge, whose lineage carries to the next round.
-func (joiner *Joiner) merge(ctx context.Context, name string, accepted []Submission, target string) error {
-	interaction, err := joiner.plan.interaction()
-	if err != nil {
-		return err
-	}
-	text := "kind: waldo-model-compose\nschema: 1\n" + interaction + "base:\n  merge:\n"
+// merge composes the accepted exports' token-weighted merge, whose lineage carries to the next round, and the plan's
+// outer step from previous, the round's base, when it names one.
+func (joiner *Joiner) merge(ctx context.Context, name string, accepted []Submission, target, previous string, carry bool) error {
 	for _, submission := range accepted {
-		name := published(submission.Model, submission.ModelSHA256)
-		if err := joiner.ensure(name, joiner.fetched(submission.Identity, submission.Model)); err != nil {
+		if err := joiner.ensure(published(submission.Model, submission.ModelSHA256), joiner.fetched(submission.Identity, submission.Model)); err != nil {
 			return err
 		}
-		text += fmt.Sprintf("    - model: %s\n      weight: %d\n", name, submission.Tokens)
+	}
+	text, err := joiner.plan.mergeCompose(accepted, previous, carry)
+	if err != nil {
+		return err
 	}
 	if err := joiner.train(ctx, name, text); err != nil {
 		return err
 	}
 	_, err = joiner.export(ctx, name)
 	return err
+}
+
+// The plan's outer step goes from the round's base, carrying the momentum its package holds after a segment's first
+// round, and in its first round too when the plan carries it across segments. A round of one unit takes it whole, so
+// the next round's momentum starts again at 0.
+func (plan Plan) outerFrom(round int, base *MergeRecord) (previous string, carry bool) {
+	if plan.Merge == nil || base == nil {
+		return "", false
+	}
+	return published(base.Model, base.ModelSHA256), (round > 0 || plan.Merge.AcrossSegments) && base.Files[model.MomentumFile] != ""
+}
+
+// mergeDigest names a merge by what makes it, so a merge made another way is never reused for it: the units it merges
+// and, when more than one steps from previous, the plan's step.
+func (plan Plan) mergeDigest(accepted []Submission, previous string, carry bool) string {
+	digest := sha256.New()
+	for _, submission := range accepted {
+		fmt.Fprintf(digest, "%s %s\n", submission.Unit, submission.ModelSHA256)
+	}
+	if len(accepted) > 1 && previous != "" {
+		fmt.Fprintf(digest, "outer %s %v %v %s %t\n", plan.Merge.Method, plan.Merge.Momentum, plan.Merge.LearningRate, previous, carry)
+	}
+	return hex.EncodeToString(digest.Sum(nil))[:12]
+}
+
+// mergeCompose is the merge's compose: the outer step from previous, carrying its momentum if carry, unless previous
+// is empty.
+func (plan Plan) mergeCompose(accepted []Submission, previous string, carry bool) (string, error) {
+	interaction, err := plan.interaction()
+	if err != nil {
+		return "", err
+	}
+	text := "kind: waldo-model-compose\nschema: 1\n" + interaction + "base:\n  merge:\n"
+	for _, submission := range accepted {
+		text += fmt.Sprintf("    - model: %s\n      weight: %d\n", published(submission.Model, submission.ModelSHA256), submission.Tokens)
+	}
+	if previous != "" {
+		outer := plan.Merge
+		text += fmt.Sprintf("  outer:\n    method: %s\n    momentum: %v\n    learning_rate: %v\n    previous: %s\n    carry_momentum: %t\n", outer.Method, outer.Momentum, outer.LearningRate, previous, carry)
+	}
+	return text, nil
 }
 
 func copyDirectory(source, target string) error {

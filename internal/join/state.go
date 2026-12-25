@@ -239,7 +239,7 @@ func (record MergeRecord) decision() string {
 
 var decidedFiles = map[string]bool{
 	"config.json": true, "tokenizer_config.json": true, "special_tokens_map.json": true, "tokenization_openwaldo.py": true,
-	model.TokenizerArtifactFile: true, model.ClosureFile: true, model.RoundFile: true,
+	model.TokenizerArtifactFile: true, model.ClosureFile: true, model.RoundFile: true, model.MomentumFile: true,
 }
 
 func decide(votes []MergeRecord, quorum int) *MergeRecord {
@@ -276,10 +276,13 @@ func validFiles(files map[string]string, modelSHA256 string) bool {
 	if !sha256Value.MatchString(modelSHA256) || files["model.safetensors"] != modelSHA256 {
 		return false
 	}
+	folded := map[string]bool{}
 	for name, digest := range files {
-		if !fileName.MatchString(name) || !sha256Value.MatchString(digest) {
+		// Two names for one file on a case-insensitive filesystem, as the Macs', would split its closers from Linux's.
+		if !fileName.MatchString(name) || !sha256Value.MatchString(digest) || folded[strings.ToLower(name)] {
 			return false
 		}
+		folded[strings.ToLower(name)] = true
 	}
 	return true
 }
@@ -287,7 +290,18 @@ func validFiles(files map[string]string, modelSHA256 string) bool {
 func validSubmission(record Submission, plan Plan, number int, stage string) bool {
 	return record.Kind == SubmissionKind && record.Schema == RecordSchema && record.Run == plan.Name && record.Stage == stage &&
 		slices.Contains(plan.RoundUnits(stage), record.Unit) && record.Model == roundModel(plan.Name, number, record.Unit+"-"+record.Identity) &&
-		validFiles(record.Files, record.ModelSHA256)
+		validFiles(record.Files, record.ModelSHA256) && !pinsAMergesFile(record.Files)
+}
+
+// pinsAMergesFile is true for a file a merge writes, not trained weights, in any case: a case-insensitive filesystem,
+// as the Macs', takes Momentum.safetensors for momentum.safetensors.
+func pinsAMergesFile(files map[string]string) bool {
+	for name := range files {
+		if strings.EqualFold(name, model.MomentumFile) || strings.EqualFold(name, model.RoundFile) {
+			return true
+		}
+	}
+	return false
 }
 
 func gated(record MergeRecord, gate *Gate) bool {

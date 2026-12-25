@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/openwaldo/waldo/internal/model"
+	"github.com/openwaldo/waldo/internal/modelweights"
 	"gopkg.in/yaml.v3"
 )
 
@@ -40,18 +42,66 @@ type Plan struct {
 	ReplicaTolerance *float64            `yaml:"replica_tolerance"`
 	ReplicaFloor     *float64            `yaml:"replica_floor"`
 	Gates            []Gate              `yaml:"gates"`
+	Merge            *PlanMerge          `yaml:"merge"` // a round's outer step; weighted-mean-f32-v1 when absent
 
 	Units   []string   `yaml:"-"` // unit names in order; a fine-tuning unit takes the slice at its position
 	Compose *yaml.Node `yaml:"-"` // the run file's compose mapping
+	Dir     string     `yaml:"-"` // the run directory, which holds the files the run file names
 }
 
 // Gate is what a stage's last merge must meet, or the stage gets up to ExtraRounds more rounds.
 type Gate struct {
-	After             string   `yaml:"after"` // pretrain or posttrain
-	HeldoutLossAtMost *float64 `yaml:"heldout_loss_at_most"`
-	Evaluation        string   `yaml:"evaluation"` // evaluation BOM in the run directory
-	Evaluator         []string `yaml:"evaluator"`  // run in the run directory as: <command...> <model> <evaluation BOM> <results.json>
-	ExtraRounds       int      `yaml:"extra_rounds"`
+	After             string     `yaml:"after"` // pretrain or posttrain
+	HeldoutLossAtMost *LossLimit `yaml:"heldout_loss_at_most"`
+	Evaluation        string     `yaml:"evaluation"` // evaluation BOM in the run directory
+	Evaluator         []string   `yaml:"evaluator"`  // run in the run directory as: <command...> <model> <evaluation BOM> <results.json>
+	ExtraRounds       int        `yaml:"extra_rounds"`
+}
+
+// LossLimit is a gate's held-out loss: one number the units' mean must reach, or a number per unit.
+type LossLimit struct {
+	Mean  *float64
+	Units map[string]float64
+}
+
+func (limit *LossLimit) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.ScalarNode:
+		return node.Decode(&limit.Mean)
+	case yaml.MappingNode:
+		return node.Decode(&limit.Units)
+	}
+	return fmt.Errorf("heldout_loss_at_most must be a number, or a number per unit")
+}
+
+// passed measures a merge's held-out losses by unit against the limit, and gives their mean too.
+func (limit LossLimit) passed(losses map[string]float64) (float64, bool) {
+	total := 0.0
+	for _, unit := range slices.Sorted(maps.Keys(losses)) { // in unit order, so every closer's sum is the same
+		total += losses[unit]
+	}
+	mean := total / float64(len(losses))
+	if limit.Mean != nil {
+		return mean, mean <= *limit.Mean
+	}
+	for unit, most := range limit.Units {
+		if loss, scored := losses[unit]; !scored || loss > most {
+			return mean, false
+		}
+	}
+	return mean, true
+}
+
+func (limit LossLimit) valid(units []string) bool {
+	if limit.Mean != nil {
+		return finiteNonNegative(*limit.Mean)
+	}
+	for unit, most := range limit.Units {
+		if !slices.Contains(units, unit) || !finiteNonNegative(most) {
+			return false
+		}
+	}
+	return len(limit.Units) > 0
 }
 
 type RoundsPlan struct {
@@ -60,6 +110,15 @@ type RoundsPlan struct {
 	TokensPerRound  int64 `yaml:"tokens_per_round"` // each pretraining unit's budget, as fixed steps
 	Posttrain       int   `yaml:"posttrain"`
 	EpochsPerRound  int   `yaml:"epochs_per_round"` // each post-training unit's budget over its slice
+}
+
+// PlanMerge is the outer step a round's merge takes from the round's base: DiLoCo's, model.OuterMethodDiLoCo.
+// AcrossSegments carries the momentum the base holds into a segment's first round, as into its later ones.
+type PlanMerge struct {
+	Method         string  `yaml:"method"`
+	Momentum       float64 `yaml:"momentum"`
+	LearningRate   float64 `yaml:"learning_rate"`
+	AcrossSegments bool    `yaml:"across_segments"`
 }
 
 // PlanBase is a published package a run starts from instead of random weights.
@@ -122,6 +181,9 @@ func LoadRun(path string) (Plan, error) {
 		return Plan{}, fmt.Errorf("%s: join: %w", path, err)
 	}
 	plan.Compose = compose
+	if plan.Dir, err = filepath.Abs(filepath.Dir(path)); err != nil {
+		return Plan{}, err
+	}
 	for unit := range plan.UnitData {
 		plan.Units = append(plan.Units, unit)
 	}
@@ -130,6 +192,22 @@ func LoadRun(path string) (Plan, error) {
 		return Plan{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return plan, nil
+}
+
+// holds is whether file is a regular file under the run directory, reached through no link, so every machine reads the
+// same bytes and the pin covers them.
+func (plan *Plan) holds(file string) bool {
+	if filepath.IsAbs(file) || strings.Contains(file, "..") {
+		return false
+	}
+	directory, err := filepath.EvalSymlinks(plan.Dir)
+	if err != nil {
+		return false
+	}
+	path := filepath.Join(plan.Dir, file)
+	resolved, err := filepath.EvalSymlinks(path)
+	info, statErr := os.Lstat(path)
+	return err == nil && statErr == nil && info.Mode().IsRegular() && resolved == filepath.Join(directory, file)
 }
 
 func (plan *Plan) check() error {
@@ -167,6 +245,9 @@ func (plan *Plan) check() error {
 			return fmt.Errorf("%q must use lowercase letters, digits, '.', '_', and '-'", name)
 		}
 	}
+	if !validRunName(plan.Name) {
+		return fmt.Errorf("join name %q must not hold -r and four digits, which another run's models would read as their round", plan.Name)
+	}
 	// Derived names add round, unit, identity, and hash suffixes, so they must fit too.
 	derived := []string{"merge-" + strings.Repeat("0", 12)}
 	for _, unit := range append([]string{"all"}, plan.Units...) {
@@ -201,11 +282,17 @@ func (plan *Plan) check() error {
 	for _, gate := range plan.Gates {
 		loss, evaluation := gate.HeldoutLossAtMost != nil, gate.Evaluation != "" || len(gate.Evaluator) > 0
 		if (gate.After != "pretrain" && gate.After != "posttrain") || seen[gate.After] || gate.ExtraRounds < 0 || loss == evaluation ||
-			(loss && !finiteNonNegative(*gate.HeldoutLossAtMost)) ||
+			(loss && !gate.HeldoutLossAtMost.valid(plan.Units)) ||
 			(evaluation && (gate.Evaluation == "" || len(gate.Evaluator) == 0 || filepath.IsAbs(gate.Evaluation) || strings.Contains(gate.Evaluation, ".."))) {
-			return fmt.Errorf("each gate names after (pretrain or posttrain, once each), and either heldout_loss_at_most or an evaluation BOM in the run directory with its evaluator")
+			return fmt.Errorf("each gate names after (pretrain or posttrain, once each), and either heldout_loss_at_most (a number, or a number per unit) or an evaluation BOM in the run directory with its evaluator")
 		}
 		seen[gate.After] = true
+	}
+	if merge := plan.Merge; merge != nil && (merge.Method != model.OuterMethodDiLoCo || !modelweights.ValidOuterStep(merge.Momentum, merge.LearningRate)) {
+		return fmt.Errorf("merge names method %s, a momentum from 0 to below 1, and a learning rate above 0 to 2", model.OuterMethodDiLoCo)
+	}
+	if file := plan.tokenizerFile(); file != "" && !plan.holds(file) {
+		return fmt.Errorf("the tokenizer's artifact_path must name a file in the run directory, which pins it")
 	}
 	if (plan.Base == nil || rounds.Pretrain > 0) && stageNode(plan.Compose, "pre-training") == nil {
 		return fmt.Errorf("a bootstrap or pretraining rounds need a pre-training stage")
@@ -219,6 +306,14 @@ func (plan *Plan) check() error {
 		}
 	}
 	return nil
+}
+
+// tokenizerFile is the run file's tokenizer artifact_path, if it names one.
+func (plan Plan) tokenizerFile() string {
+	if path := mapGet(mapGet(mapGet(plan.Compose, "architecture"), "tokenizer"), "artifact_path"); path != nil {
+		return path.Value
+	}
+	return ""
 }
 
 func finiteNonNegative(value float64) bool {
@@ -324,6 +419,9 @@ func (plan Plan) Closing() int {
 // Pin is the SHA-256 of a manifest of the run file and every file its gates use.
 func Pin(runDir string, plan Plan) (string, error) {
 	files := []string{RunFile}
+	if file := plan.tokenizerFile(); file != "" {
+		files = append(files, file)
+	}
 	for _, gate := range plan.Gates {
 		if gate.Evaluation != "" {
 			files = append(files, gate.Evaluation)

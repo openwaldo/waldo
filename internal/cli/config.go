@@ -8,7 +8,6 @@ package cli
 import (
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -43,6 +42,14 @@ var configKeys = []string{
 	"signing.key",
 	"training.checkpoint-minutes",
 	"gpu.throttle",
+}
+
+// loadToChange loads the configuration to set or unset key: a bad live setting doesn't stop the command that fixes it.
+func loadToChange(key string) (config.Config, error) {
+	if key == "training.checkpoint-minutes" || key == "gpu.throttle" {
+		return config.LoadForLiveSetting()
+	}
+	return config.Load()
 }
 
 func runConfigShow(context Context, _ []string, stdout, _ io.Writer) error {
@@ -155,7 +162,7 @@ func matchingConfigValues(configuration config.Config, selector string) ([]confi
 
 func runConfigSet(context Context, args []string, stdout, _ io.Writer) error {
 	key, values := args[0], args[1:]
-	configuration, err := config.Load()
+	configuration, err := loadToChange(key)
 	if err != nil {
 		return err
 	}
@@ -353,7 +360,7 @@ func runConfigSet(context Context, args []string, stdout, _ io.Writer) error {
 			return oneConfigValue(key)
 		}
 		value, parseErr := strconv.ParseFloat(strings.TrimSpace(values[0]), 64)
-		if parseErr != nil || !(value > 0) || math.IsInf(value, 1) {
+		if parseErr != nil || !config.ValidCheckpointMinutes(value) {
 			return fmt.Errorf("training.checkpoint-minutes must be a positive number of minutes")
 		}
 		configuration.Training.CheckpointMinutes = &value
@@ -362,7 +369,7 @@ func runConfigSet(context Context, args []string, stdout, _ io.Writer) error {
 			return oneConfigValue(key)
 		}
 		value, parseErr := strconv.ParseFloat(strings.TrimSpace(values[0]), 64)
-		if parseErr != nil || !(value == 0 || value >= 0.01 && value <= 1) {
+		if parseErr != nil || !config.ValidThrottle(value) {
 			return fmt.Errorf("gpu.throttle must be a decimal from 0.01 to 1, or 0 to pause")
 		}
 		configuration.GPU.Throttle = &value
@@ -377,7 +384,7 @@ func runConfigSet(context Context, args []string, stdout, _ io.Writer) error {
 
 func runConfigUnset(context Context, args []string, stdout, _ io.Writer) error {
 	key := args[0]
-	configuration, err := config.Load()
+	configuration, err := loadToChange(key)
 	if err != nil {
 		return err
 	}
