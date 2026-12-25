@@ -31,14 +31,15 @@ fi
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo_root=$(CDPATH='' cd -- "$script_dir/../.." && pwd)
-waldo="$repo_root/waldo"
 run=join-e2e
 work=${TMPDIR:-/tmp}/waldo-model-join-e2e
+waldo="$work/waldo"
 posttrain_corpus=${JOIN_POSTTRAIN_CORPUS:-}
 
 identities="e2e-alice e2e-bob e2e-carol"
 rm -rf "$work" "$HOME/.waldo/join/e2e-alice" "$HOME/.waldo/join/e2e-bob" "$HOME/.waldo/join/e2e-carol"
 mkdir -p "$work/keys" "$work/store"
+(cd "$repo_root" && GOCACHE="$work/go-cache" go build -o "$waldo" ./cmd/waldo)
 for identity in $identities; do
   ssh-keygen -q -t ed25519 -N "" -C "$identity" -f "$work/keys/$identity"
 done
@@ -139,6 +140,9 @@ if command in ("lazy-u2", "cheat-close"):
         # Stores keep each identity's packages apart, so the free-rider publishes under its own name.
         package = store / signer / model
         shutil.copytree(base["url"].removeprefix("file://"), package)
+        # Join refuses a submission that pins a merge's own files, so the free-rider leaves them out.
+        for name in ("JOIN-ROUND.json", "momentum.safetensors"):
+            (package / name).unlink(missing_ok=True)
         pinned = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(package.iterdir())}
         # Every unit trains the same fixed steps, so any honest record has the right tokens; one exists by now
         # or the free-rider waits a turn.
