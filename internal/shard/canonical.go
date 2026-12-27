@@ -147,7 +147,7 @@ func Summarize(paths []string) (Summary, error) {
 	for _, path := range paths {
 		file, parquetFile, size, err := openShard(path)
 		if err != nil {
-			return Summary{}, err
+			return Summary{}, fmt.Errorf("%s: %w", path, err)
 		}
 		one, complete := footerSummary(parquetFile, size)
 		if !complete {
