@@ -11,8 +11,8 @@ and physical topology on the machine that runs the compose. A stage may request
 a portable parallelism strategy, but `auto` is the default.
 
 ```bash
-waldo model forecast composes/0001-babble.yaml
-waldo model train babble composes/0001-babble.yaml
+waldo model forecast composes/0001-tiny-shakespeare/compose.yaml
+waldo model train tiny-shakespeare composes/0001-tiny-shakespeare/compose.yaml
 ```
 
 `forecast` is read-only. `train` creates the named model when it does not
