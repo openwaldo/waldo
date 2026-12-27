@@ -121,6 +121,21 @@ func TestModelForecastDistinguishesComposeInputErrorsFromIndexSelections(t *test
 		t.Fatalf("empty compose code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 	}
 
+	for name, content := range map[string]string{
+		"misspelled-kind.yaml": "kind: waldo-model-compsoe\nschema: 1\n",
+		"broken.yaml":          "kind: [waldo-model-compose\n",
+	} {
+		invalid := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(invalid, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stdout.Reset()
+		stderr.Reset()
+		if code := Run([]string{"model", "forecast", invalid}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), invalid) || strings.Contains(stderr.String(), "index.yaml") {
+			t.Fatalf("%s code = %d, stdout = %q, stderr = %q", name, code, stdout.String(), stderr.String())
+		}
+	}
+
 	root := fixtureCLIIndex(t)
 	t.Setenv("WALDO_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	if err := config.Save(config.Config{Index: root, Model: config.Model{Backend: "fake"}}); err != nil {

@@ -41,6 +41,7 @@ import (
 	"github.com/openwaldo/waldo/internal/signing"
 	"github.com/openwaldo/waldo/internal/training"
 	"golang.org/x/term"
+	"gopkg.in/yaml.v3"
 )
 
 func runModelForecast(context Context, args []string, stdout, stderr io.Writer) error {
@@ -76,14 +77,28 @@ func composeLookingForecastInput(path string) (bool, error) {
 	info, err := os.Stat(path)
 	if os.IsNotExist(err) {
 		// A single metadata filename is the documented compose form. Existing
-		// index manifests are still identified by their content and resolved
-		// through the normal index path.
+		// index and manifest files are identified by their kind and resolved
+		// through the normal index path; any other file is reported as an
+		// invalid compose.
 		return true, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return !info.IsDir() && info.Size() == 0, nil
+	if info.IsDir() {
+		return false, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	var header struct {
+		Kind string `yaml:"kind"`
+	}
+	if err := yaml.Unmarshal(data, &header); err != nil {
+		return true, nil
+	}
+	return header.Kind != "index" && header.Kind != "manifest", nil
 }
 
 func runModelComposeForecast(context Context, path string, stdout, progress io.Writer) error {
