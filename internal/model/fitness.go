@@ -317,6 +317,9 @@ func architectureFitness(architecture Architecture, total uint64) (ArchitectureF
 	routedTotal := moeLayers * moe.NumExperts * expertUnit
 	routedActive := moeLayers * moe.ExpertsPerTok * expertUnit
 	sharedTotal := moeLayers * moe.SharedExperts * 3 * h * moe.SharedExpertIntermediateSize
+	if moe.SharedExpertGate {
+		sharedTotal += moeLayers * moe.SharedExperts * h
+	}
 	mlpTotal := denseMLP + routedTotal + sharedTotal
 	otherParams := norms + routerParams
 	calculated := tokenIO + attention + mlpTotal + otherParams
@@ -366,6 +369,9 @@ func architectureTrainingFLOPsPerToken(a Architecture, sequenceLength uint64) fl
 	routerForward := 2 * h * float64(moe.NumExperts)
 	activeRoutedForward := 6 * h * float64(moe.MoEIntermediateSize) * float64(moe.ExpertsPerTok)
 	sharedForward := 6 * h * float64(moe.SharedExpertIntermediateSize) * float64(moe.SharedExperts)
+	if moe.SharedExpertGate {
+		sharedForward += 2 * h * float64(moe.SharedExperts)
+	}
 	moeForward := attnForward + routerForward + activeRoutedForward + sharedForward
 	return 3 * (denseLayers*denseForward + moeLayers*moeForward + 2*h*v)
 }

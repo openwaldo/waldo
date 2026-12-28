@@ -153,6 +153,7 @@ type MoEArchitecture struct {
 	MoEIntermediateSize          uint64  `json:"moe_intermediate_size" yaml:"moe_intermediate_size"`
 	SharedExperts                uint64  `json:"shared_experts,omitempty" yaml:"shared_experts,omitempty"`
 	SharedExpertIntermediateSize uint64  `json:"shared_expert_intermediate_size,omitempty" yaml:"shared_expert_intermediate_size,omitempty"`
+	SharedExpertGate             bool    `json:"shared_expert_gate,omitempty" yaml:"shared_expert_gate,omitempty"`
 	RouterActivation             string  `json:"router_activation,omitempty" yaml:"router_activation,omitempty"`
 	RouterRenorm                 bool    `json:"router_renorm,omitempty" yaml:"router_renorm,omitempty"`
 	RouterUseBias                bool    `json:"router_use_bias,omitempty" yaml:"router_use_bias,omitempty"`
@@ -179,6 +180,9 @@ func (moe MoEArchitecture) Validate(layers uint64) error {
 	}
 	if moe.SharedExperts == 0 && moe.SharedExpertIntermediateSize != 0 {
 		return fmt.Errorf("architecture.moe.shared_expert_intermediate_size requires shared_experts > 0")
+	}
+	if moe.SharedExpertGate && moe.SharedExperts == 0 {
+		return fmt.Errorf("architecture.moe.shared_expert_gate requires shared_experts > 0")
 	}
 	if moe.RouterActivation != "" && moe.RouterActivation != "softmax" && moe.RouterActivation != "sigmoid" {
 		return fmt.Errorf("unsupported architecture.moe.router_activation %q; use softmax or sigmoid", moe.RouterActivation)
@@ -1122,6 +1126,16 @@ func (architecture Architecture) Forecast() (ArchitectureForecast, error) {
 		sharedPerLayer, err = multiply(moe.SharedExperts, sharedExpertMLP)
 		if err != nil {
 			return ArchitectureForecast{}, err
+		}
+		if moe.SharedExpertGate {
+			sharedGatePerLayer, err := multiply(moe.SharedExperts, architecture.HiddenSize)
+			if err != nil {
+				return ArchitectureForecast{}, err
+			}
+			sharedPerLayer, err = add(sharedPerLayer, sharedGatePerLayer)
+			if err != nil {
+				return ArchitectureForecast{}, err
+			}
 		}
 	}
 	sharedTotal, err := multiply(moeLayers, sharedPerLayer)

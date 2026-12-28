@@ -69,6 +69,7 @@ func TestMoEArchitectureValidation(t *testing.T) {
 		{"dense-replace-all-layers", func(m *MoEArchitecture) { m.FirstKDenseReplace = 16 }, "first_k_dense_replace"},
 		{"shared-missing-width", func(m *MoEArchitecture) { m.SharedExperts = 1; m.SharedExpertIntermediateSize = 0 }, "shared_expert_intermediate_size"},
 		{"shared-width-without-experts", func(m *MoEArchitecture) { m.SharedExperts = 0; m.SharedExpertIntermediateSize = 512 }, "shared_experts"},
+		{"shared-gate-without-experts", func(m *MoEArchitecture) { m.SharedExperts = 0; m.SharedExpertIntermediateSize = 0; m.SharedExpertGate = true }, "shared_expert_gate"},
 		{"bad-router-activation", func(m *MoEArchitecture) { m.RouterActivation = "relu" }, "router_activation"},
 		{"negative-z-loss", func(m *MoEArchitecture) { m.RouterZLossCoef = -0.1 }, "router_z_loss_coef"},
 		{"nan-aux-loss", func(m *MoEArchitecture) { m.RouterAuxLossCoef = math.NaN() }, "router_aux_loss_coef"},
@@ -221,6 +222,43 @@ func TestMoEA3BClassSharedExpertAccountingAndMemoryVsFLOPSplit(t *testing.T) {
 	wantFLOPs := 6 * float64(fWithShared.ActiveParametersPerToken) * float64(report.PlannedTokens)
 	if math.Abs(report.TrainingFLOPs-wantFLOPs) > 1e-3 {
 		t.Fatalf("A3B TrainingFLOPs = %g, want active-param FLOPs %g", report.TrainingFLOPs, wantFLOPs)
+	}
+
+	// Qwen-style gated shared expert (`shared_expert_gate: true`) adds hidden_size gate weights
+	// per shared expert per MoE layer to both total and active parameters, plus 2*h forward FLOPs/layer.
+	gated := makeA3B(1, 512)
+	gated.MoE.SharedExpertGate = true
+	fGated, err := gated.Forecast()
+	if err != nil {
+		t.Fatalf("gated A3B forecast failed: %v", err)
+	}
+	expectedGateParams := uint64(40) * 1 * 2048
+	if got := fGated.ApproximateParameters - fWithShared.ApproximateParameters; got != expectedGateParams {
+		t.Fatalf("shared_expert_gate total param delta = %d, want %d", got, expectedGateParams)
+	}
+	if got := fGated.ActiveParametersPerToken - fWithShared.ActiveParametersPerToken; got != expectedGateParams {
+		t.Fatalf("shared_expert_gate active param delta = %d, want %d", got, expectedGateParams)
+	}
+	fitGated, err := AnalyzeArchitecture(gated)
+	if err != nil {
+		t.Fatalf("AnalyzeArchitecture(gated A3B) failed: %v", err)
+	}
+	if fitGated.SharedExpertParameters != expectedSharedParams+expectedGateParams {
+		t.Fatalf("gated SharedExpertParameters = %d, want %d", fitGated.SharedExpertParameters, expectedSharedParams+expectedGateParams)
+	}
+	composeGated := validCompose()
+	composeGated.Architecture = gated
+	composeGated.Stages[0].Parameters.SequenceLength = 2048
+	composeGated.Stages[0].Parameters.BatchSize = 4
+	composeGated.Stages[0].Parameters.Steps = 10
+	reportGated, err := ForecastCompose(composeGated)
+	if err != nil {
+		t.Fatalf("ForecastCompose(gated A3B) failed: %v", err)
+	}
+	expectedGateFLOPsPerTok := 3.0 * 40.0 * 2.0 * 2048.0
+	gotGateFLOPsDelta := reportGated.Fitness.Compute.ArchitectureAwareFLOPsPerToken - report.Fitness.Compute.ArchitectureAwareFLOPsPerToken
+	if math.Abs(gotGateFLOPsDelta-expectedGateFLOPsPerTok) > 1e-3 {
+		t.Fatalf("shared_expert_gate FLOPs/tok delta = %g, want %g", gotGateFLOPsDelta, expectedGateFLOPsPerTok)
 	}
 }
 

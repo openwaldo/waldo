@@ -50,6 +50,7 @@ architecture:
     moe_intermediate_size: 1024     # per-expert FFN inner width
     shared_experts: 1               # always-active shared experts (0 allowed)
     shared_expert_intermediate_size: 1024
+    shared_expert_gate: false       # optional learned gate over shared-expert output (Qwen-style); requires shared_experts > 0
     router_activation: sigmoid      # softmax | sigmoid
     router_renorm: true             # renormalize selected top-k weights
     router_use_bias: true           # auxiliary-loss-free load-balance bias
