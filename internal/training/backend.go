@@ -419,6 +419,8 @@ type Progress struct {
 
 // RoutingTelemetry carries first-class Sparse-MoE routing health observations
 // per ADR 0092. Aggregate loss alone does not prove healthy MoE utilization.
+// All fields are defined strictly over routed experts (architecture.moe.num_experts)
+// and must exclude always-active shared_experts, which bypass the router.
 type RoutingTelemetry struct {
 	ExpertUtilization     *float64 `json:"expert_utilization,omitempty"`
 	RouterEntropy         *float64 `json:"router_entropy,omitempty"`

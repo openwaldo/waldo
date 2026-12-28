@@ -81,18 +81,23 @@ three distinct counts:
 ### 3. First-class MoE routing health telemetry
 
 Worker progress/evaluation events and terminal run observations accept an
-optional `routing` (`RoutingTelemetry`) object carrying validated metrics:
+optional `routing` (`RoutingTelemetry`) object carrying validated metrics.
+All routing metrics are defined strictly over **routed experts**
+(`num_experts`) and MUST exclude always-active `shared_experts` (which bypass
+the router and are accounted for separately in `shared_expert_parameters` and
+`active_parameters_per_token`), so shared-expert activity cannot mask dead
+routed experts or skew utilization and entropy:
 
 - `expert_utilization`: fraction of routed experts receiving non-zero tokens
-  (`0..1`);
+  (`0..1`, excluding shared experts);
 - `router_entropy`: mean normalized routing entropy `H_norm` across MoE layers
-  (`0..1`);
+  computed over routed experts only (`0..1`);
 - `min_layer_router_entropy`: minimum per-layer `H_norm` (`0..1`, `<= router_entropy`),
   catching single-layer / last-layer collapse masked by layer averages;
-- `load_balance_cv`: coefficient of variation of token counts across experts
-  (`>= 0`);
+- `load_balance_cv`: coefficient of variation of token counts across routed
+  experts (`>= 0`);
 - `router_aux_loss`: optional auxiliary load-balancing loss (`>= 0`); and
-- `dropped_token_fraction`: fraction of dropped tokens (`0..1`, `0.0` for
+- `dropped_token_fraction`: fraction of routed tokens dropped (`0..1`, `0.0` for
   dropless runs).
 
 ### 4. Planned incremental execution roadmap (not yet implemented in this PR)

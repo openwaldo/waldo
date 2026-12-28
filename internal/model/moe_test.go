@@ -133,6 +133,97 @@ func TestMoEParameterAccountingAndActiveFLOPForecast(t *testing.T) {
 	}
 }
 
+func TestMoEA3BClassSharedExpertAccountingAndMemoryVsFLOPSplit(t *testing.T) {
+	// Qwen-family A3B-class geometry (~35B total / ~3B active, 40L, 256 routed experts, top-8, 1 shared expert).
+	makeA3B := func(sharedExperts, sharedWidth uint64) Architecture {
+		return Architecture{
+			Family:           "decoder-transformer",
+			ContextTokens:    4096,
+			VocabularySize:   151936,
+			HiddenSize:       2048,
+			IntermediateSize: 6144,
+			Layers:           40,
+			AttentionHeads:   16,
+			KeyValueHeads:    4,
+			TieEmbeddings:    false,
+			QKNormalization:  true,
+			Initialization:   "depth-scaled",
+			ParameterDType:   "bfloat16",
+			Tokenizer: Tokenizer{
+				Name:     "tiktoken/r50k_base",
+				Revision: training.TiktokenR50KRevision,
+			},
+			MoE: &MoEArchitecture{
+				FirstKDenseReplace:           0,
+				NumExperts:                   256,
+				ExpertsPerTok:                8,
+				MoEIntermediateSize:          512,
+				SharedExperts:                sharedExperts,
+				SharedExpertIntermediateSize: sharedWidth,
+				RouterActivation:             "softmax",
+				RouterRenorm:                 true,
+				RouterUseBias:                false,
+				RouterAuxLossCoef:            0.001,
+				CapacityFactor:               0.0,
+			},
+		}
+	}
+
+	noShared := makeA3B(0, 0)
+	withShared := makeA3B(1, 512)
+
+	fNoShared, err := noShared.Forecast()
+	if err != nil {
+		t.Fatalf("no-shared A3B forecast failed: %v", err)
+	}
+	fWithShared, err := withShared.Forecast()
+	if err != nil {
+		t.Fatalf("shared A3B forecast failed: %v", err)
+	}
+
+	// Always-active shared experts must increase BOTH total_parameters (memory) and
+	// active_parameters_per_token (compute) by the exact shared SwiGLU weight count.
+	expectedSharedParams := uint64(40) * 3 * 2048 * 512
+	if got := fWithShared.ApproximateParameters - fNoShared.ApproximateParameters; got != expectedSharedParams {
+		t.Fatalf("total param delta for shared expert = %d, want %d", got, expectedSharedParams)
+	}
+	if got := fWithShared.ActiveParametersPerToken - fNoShared.ActiveParametersPerToken; got != expectedSharedParams {
+		t.Fatalf("active param delta for shared expert = %d, want %d", got, expectedSharedParams)
+	}
+
+	fit, err := AnalyzeArchitecture(withShared)
+	if err != nil {
+		t.Fatalf("AnalyzeArchitecture(A3B) failed: %v", err)
+	}
+	if fit.SharedExpertParameters != expectedSharedParams {
+		t.Fatalf("SharedExpertParameters = %d, want %d", fit.SharedExpertParameters, expectedSharedParams)
+	}
+
+	compose := validCompose()
+	compose.Architecture = withShared
+	compose.Stages[0].Parameters.SequenceLength = 2048
+	compose.Stages[0].Parameters.BatchSize = 4
+	compose.Stages[0].Parameters.Steps = 10
+	report, err := ForecastCompose(compose)
+	if err != nil {
+		t.Fatalf("ForecastCompose(A3B) failed: %v", err)
+	}
+
+	// On A3B-class MoE, total parameter memory must reflect ~34B params while training FLOPs
+	// reflect ~2-3B active params (an order-of-magnitude separation critical for unified memory).
+	ratio := float64(report.ApproximateParameters) / float64(report.ActiveParametersPerToken)
+	if ratio < 10.0 {
+		t.Fatalf("expected >=10x total-vs-active separation on A3B-class MoE, got %.2fx (total=%d active=%d)", ratio, report.ApproximateParameters, report.ActiveParametersPerToken)
+	}
+	if report.Fitness.Memory.ParameterBytes != fWithShared.ParameterBytes {
+		t.Fatalf("A3B memory bytes = %d, want total-param bytes %d", report.Fitness.Memory.ParameterBytes, fWithShared.ParameterBytes)
+	}
+	wantFLOPs := 6 * float64(fWithShared.ActiveParametersPerToken) * float64(report.PlannedTokens)
+	if math.Abs(report.TrainingFLOPs-wantFLOPs) > 1e-3 {
+		t.Fatalf("A3B TrainingFLOPs = %g, want active-param FLOPs %g", report.TrainingFLOPs, wantFLOPs)
+	}
+}
+
 func TestDenseArchitectureOmitsMoEFields(t *testing.T) {
 	compose := validCompose()
 	forecast, err := compose.Architecture.Forecast()
