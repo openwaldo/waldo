@@ -187,6 +187,17 @@ func runWorkerCommand(ctx context.Context, label string, command *exec.Cmd, requ
 		return Observation{}, cacheErr
 	}
 	defer stopPreparedCache()
+	if begin.PreparedStream && !request.PreTokenize {
+		preparedRequest := request
+		preparedRequest.PreTokenize = true
+		records, _, tokenizerErr = tokenizedWorkerSources(preparedRequest)
+		if tokenizerErr != nil {
+			_ = stdin.Close()
+			_ = command.Process.Kill()
+			_ = command.Wait()
+			return Observation{}, tokenizerErr
+		}
+	}
 	if request.Parallelism.DataPlane == DataPlaneNodeLocal {
 		records = prefetchRecords(records)
 	}
@@ -322,7 +333,10 @@ func tokenizedWorkerSources(request Request) (RecordSource, RecordSource, error)
 
 func startPreparedCacheBuilder(ctx context.Context, request Request, begin WorkerBegin) (WorkerBegin, func(), error) {
 	noop := func() {}
-	if begin.Parallelism.DataPlane != DataPlaneNodeLocal || begin.PreparedCacheDirectory == "" || begin.PreparedIdentity == "" {
+	if begin.EvaluateOnly || begin.PreparedCacheDirectory == "" || begin.PreparedIdentity == "" {
+		return begin, noop, nil
+	}
+	if _, _, ok := preparedStreamTopology(begin); !ok {
 		return begin, noop, nil
 	}
 	ready, err := preparedCacheReady(begin)
@@ -330,19 +344,26 @@ func startPreparedCacheBuilder(ctx context.Context, request Request, begin Worke
 		return begin, noop, err
 	}
 	if begin.Resume != nil {
-		if request.Report != nil {
-			if ready {
+		if ready {
+			begin.PreparedStream = true
+			if request.Report != nil {
 				request.Report(Event{Kind: "log", Message: fmt.Sprintf("verified compact prepared stream for checkpoint step %d; seeking directly to its indexed sequence boundary", begin.Resume.Step)})
-			} else {
-				request.Report(Event{Kind: "log", Message: fmt.Sprintf("no complete prepared stream is available for checkpoint step %d; deterministically replaying the input prefix", begin.Resume.Step)})
 			}
+			return begin, noop, nil
 		}
-		return begin, noop, nil
+		if request.Report != nil {
+			request.Report(Event{Kind: "log", Message: fmt.Sprintf("no complete prepared stream is available for checkpoint step %d; deterministically replaying the input prefix", begin.Resume.Step)})
+		}
+		if begin.Parallelism.DataPlane == DataPlaneNodeLocal {
+			return begin, noop, nil
+		}
 	}
 	if ready {
 		return begin, noop, nil
 	}
-	records, _, err := tokenizedWorkerSources(request)
+	cacheRequest := request
+	cacheRequest.PreTokenize = true
+	records, _, err := tokenizedWorkerSources(cacheRequest)
 	if err != nil {
 		return begin, noop, err
 	}

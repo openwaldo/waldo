@@ -410,8 +410,12 @@ func preparedCacheReady(begin WorkerBegin) (bool, error) {
 	if begin.PreparedCacheDirectory == "" || begin.PreparedIdentity == "" {
 		return false, nil
 	}
+	worldSize, GPUsPerNode, ok := preparedStreamTopology(begin)
+	if !ok {
+		return false, nil
+	}
 	directory := filepath.Join(begin.PreparedCacheDirectory, begin.PreparedIdentity, fmt.Sprintf("node-%d", begin.DataNodeRank))
-	_, err := loadPreparedCache(directory, begin.PreparedIdentity, begin.PreparedBOMSHA256, begin.DataNodeRank, begin.Parallelism.WorldSize, begin.Parallelism.GPUsPerNode, begin.Parameters.BatchSize/begin.Parameters.GradientAccumulation, false)
+	_, err := loadPreparedCache(directory, begin.PreparedIdentity, begin.PreparedBOMSHA256, begin.DataNodeRank, worldSize, GPUsPerNode, begin.Parameters.BatchSize/begin.Parameters.GradientAccumulation, false)
 	if os.IsNotExist(err) {
 		return false, nil
 	}

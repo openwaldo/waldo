@@ -33,6 +33,7 @@ type WorkerBegin struct {
 	Resume                 *WorkerResume         `json:"resume,omitempty"`
 	DataNodeRank           int                   `json:"data_node_rank,omitempty"`
 	EvaluateOnly           bool                  `json:"evaluate_only,omitempty"`
+	PreparedStream         bool                  `json:"prepared_stream,omitempty"`
 	PreparedCacheDirectory string                `json:"-"`
 	PreparedCacheMaxBytes  int64                 `json:"-"`
 	PreparedIdentity       string                `json:"-"`
@@ -48,7 +49,9 @@ type tokenizedRecordSource struct {
 
 func (source tokenizedRecordSource) Stream(ctx context.Context, consume func(Record) error) error {
 	return source.source.Stream(ctx, func(record Record) error {
-		if record.preparedTokens != nil && record.Conversation == nil && source.objective == "causal-language-modeling" {
+		if len(record.Tokens) > 0 && len(record.LossMask) == len(record.Tokens)+1 {
+			// Already tokenized with a matching EOS-inclusive loss mask.
+		} else if record.preparedTokens != nil && record.Conversation == nil && source.objective == "causal-language-modeling" {
 			record.Tokens = record.preparedTokens
 			record.LossMask = make([]bool, len(record.Tokens)+1)
 			for index := range record.LossMask {
@@ -163,7 +166,7 @@ func writeWorkerInputUntil(ctx context.Context, output io.Writer, begin WorkerBe
 	if begin.EvaluateOnly || (begin.Resume != nil && begin.Resume.Step == begin.Parameters.Steps) {
 		return encoder.Encode(WorkerInputFrame{Kind: "end", Schema: WorkerProtocolSchema})
 	}
-	if begin.Parallelism.DataPlane == DataPlaneNodeLocal {
+	if begin.Parallelism.DataPlane == DataPlaneNodeLocal || begin.PreparedStream {
 		if err := writePreparedSequences(ctx, encoder, begin, records, stopRecords); err != nil {
 			return err
 		}
@@ -184,11 +187,36 @@ func writeWorkerInputUntil(ctx context.Context, output io.Writer, begin WorkerBe
 	return encoder.Encode(WorkerInputFrame{Kind: "end", Schema: WorkerProtocolSchema})
 }
 
+func preparedStreamTopology(begin WorkerBegin) (int, int, bool) {
+	switch begin.Parallelism.DataPlane {
+	case DataPlaneNodeLocal:
+		worldSize, gpusPerNode := begin.Parallelism.WorldSize, begin.Parallelism.GPUsPerNode
+		if worldSize < 2 || gpusPerNode < 1 || worldSize%gpusPerNode != 0 || begin.DataNodeRank < 0 || begin.DataNodeRank >= worldSize/gpusPerNode {
+			return 0, 0, false
+		}
+		return worldSize, gpusPerNode, true
+	case DataPlaneLocal:
+		worldSize := begin.Parallelism.WorldSize
+		if worldSize == 0 {
+			worldSize = 1
+		}
+		gpusPerNode := begin.Parallelism.GPUsPerNode
+		if gpusPerNode == 0 {
+			gpusPerNode = 1
+		}
+		if worldSize != 1 || gpusPerNode != 1 || begin.DataNodeRank != 0 {
+			return 0, 0, false
+		}
+		return 1, 1, true
+	default:
+		return 0, 0, false
+	}
+}
+
 func writePreparedSequences(ctx context.Context, encoder *json.Encoder, begin WorkerBegin, records RecordSource, stopRecords <-chan struct{}) error {
-	worldSize := begin.Parallelism.WorldSize
-	GPUsPerNode := begin.Parallelism.GPUsPerNode
-	if worldSize < 2 || GPUsPerNode < 1 || worldSize%GPUsPerNode != 0 || begin.DataNodeRank < 0 || begin.DataNodeRank >= worldSize/GPUsPerNode {
-		return fmt.Errorf("invalid node-local prepared-data topology")
+	worldSize, GPUsPerNode, ok := preparedStreamTopology(begin)
+	if !ok {
+		return fmt.Errorf("invalid prepared-data topology")
 	}
 	resumeSequences := int64(0)
 	if begin.Resume != nil {

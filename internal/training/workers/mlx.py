@@ -498,6 +498,24 @@ class Trainer:
         if len(self.batch) >= self.batch_size:
             self.train_batch()
 
+    def add_prepared_sequence(self, sequence):
+        ordinal = int(sequence["ordinal"])
+        tokens = [int(token) for token in sequence["tokens"]]
+        target_mask = [float(value) for value in sequence["loss_mask"]]
+        window = self.sequence_length + 1
+        if len(tokens) > window or len(target_mask) != len(tokens) - 1:
+            raise ValueError(f"prepared sequence {ordinal} has invalid dimensions")
+        padded = tokens + [self.tokenizer.pad_id] * (window - len(tokens))
+        mask = target_mask + [0.0] * (self.sequence_length - len(target_mask))
+        self.batch.append((padded, mask, sequence.get("consumption", {})))
+
+    def finish_prepared_micro_batch(self):
+        if len(self.batch) != self.batch_size:
+            raise ValueError(
+                f"assembled {len(self.batch)} prepared sequences; expected {self.batch_size}"
+            )
+        self.train_batch()
+
     def train_batch(self, final=False):
         if not self.batch or self.step_number >= self.target_steps:
             self.batch = []
@@ -727,6 +745,9 @@ class Trainer:
         self.consumed_tokens = resume["tokens"]
         self.consumed_by_corpus = state.get("consumption", {})
         self.replay_micro_batches = resume["step"] * self.gradient_accumulation_steps
+        if self.begin.get("prepared_stream"):
+            self.replay_micro_batches = 0
+            self.rate_window.restart()
         self.checkpoints = list(resume.get("checkpoints") or [resume["checkpoint"]])
         self.evaluations = list(resume.get("evaluations") or [])
 
@@ -953,6 +974,14 @@ def run():
             if trainer is None or ended:
                 raise ValueError("worker received record outside stream")
             trainer.add_record(frame["record"])
+        elif kind == "sequence":
+            if trainer is None or ended:
+                raise ValueError("worker received prepared sequence outside stream")
+            trainer.add_prepared_sequence(frame["sequence"])
+        elif kind == "micro_batch_end":
+            if trainer is None or ended:
+                raise ValueError("worker received micro-batch boundary outside stream")
+            trainer.finish_prepared_micro_batch()
         elif kind == "evaluation_record":
             if trainer is None or ended:
                 raise ValueError("worker received evaluation record outside stream")
