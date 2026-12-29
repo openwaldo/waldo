@@ -7,9 +7,6 @@ package training
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,8 +15,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"github.com/openwaldo/waldo/internal/corpus"
 )
 
 var workerExitDrain = 5 * time.Second
@@ -270,19 +265,16 @@ func workerBeginFromRequest(request Request) WorkerBegin {
 		PreparedCacheDirectory: request.PreparedCacheDirectory, PreparedCacheMaxBytes: request.PreparedCacheMaxBytes,
 		PreparedBOMSHA256: request.RunBOMSHA256,
 	}
-	identity, _ := json.Marshal(struct {
-		RunBOM       string                `json:"run_bom_sha256"`
-		Architecture string                `json:"architecture_sha256"`
-		Objective    string                `json:"objective"`
-		Conversation ConversationTransform `json:"conversation"`
-		Tokenizer    TokenizerSpec         `json:"tokenizer"`
-		Corpus       corpus.BOM            `json:"corpus_bom"`
-		Parameters   ResolvedParameters    `json:"parameters"`
-		Parallelism  Parallelism           `json:"parallelism"`
-		Evaluation   EvaluationSet         `json:"evaluation_set"`
-	}{request.RunBOMSHA256, request.ArchitectureSHA256, request.Objective, request.Conversation, tokenizer, request.BOM, request.Parameters, request.Parallelism, request.EvaluationSet})
-	sum := sha256.Sum256(identity)
-	begin.PreparedIdentity = hex.EncodeToString(sum[:])
+	key := preparedCacheKey{
+		RunBOM: request.RunBOMSHA256, Architecture: request.ArchitectureSHA256,
+		Objective: request.Objective, Conversation: request.Conversation, Tokenizer: tokenizer,
+		Corpus: request.BOM, Parameters: request.Parameters, Parallelism: request.Parallelism, Evaluation: request.EvaluationSet,
+	}
+	begin.PreparedIdentity = key.identity()
+	if begin.Parallelism.DataPlane == DataPlaneNodeLocal && begin.PreparedCacheDirectory != "" {
+		begin.preparedKey = &key
+		begin.preparedPayloadID = key.payloadIdentity(request)
+	}
 	if request.Initialization != nil {
 		begin.Initialization = &WorkerInitialization{
 			SourceType:  request.Initialization.SourceType,
@@ -326,6 +318,9 @@ func startPreparedCacheBuilder(ctx context.Context, request Request, begin Worke
 		return begin, noop, nil
 	}
 	ready, err := preparedCacheReady(begin)
+	if err == nil && !ready && begin.preparedPayloadID != "" {
+		ready, err = begin.tryPreparedReuse(ctx)
+	}
 	if err != nil {
 		return begin, noop, err
 	}
@@ -376,6 +371,8 @@ func startPreparedCacheBuilder(ctx context.Context, request Request, begin Worke
 	foreground.PreparedCacheMaxBytes = 0
 	foreground.PreparedIdentity = ""
 	foreground.PreparedBOMSHA256 = ""
+	foreground.preparedKey = nil
+	foreground.preparedPayloadID = ""
 	stop := func() {
 		cancel()
 		<-done

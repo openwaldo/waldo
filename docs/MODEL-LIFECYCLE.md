@@ -178,6 +178,13 @@ deterministic prefix-replay fallback. `RUN.json`
 records each attempt. A changed corpus, epoch count, profile, backend, or
 execution environment is a new run rather than an unsafe resume.
 
+A new node-local run that changes only the base learning rate can reuse
+compatible prepared chunks. WALDO verifies the source manifest and every
+chunk before publishing a separate cache manifest bound to the new Run BOM.
+The two runs share chunk storage through hard links. Caches created without
+the reuse index remain available to their original run. See
+[ADR 0095](adr/0095-reuse-prepared-sequence-chunks.md).
+
 A compose's `checkpoint_every` saves by steps. On MLX,
 `waldo config set training.checkpoint-minutes 30` also saves once 30 minutes of
 wall clock have passed since the last save, so a slow run still stops cheaply.
