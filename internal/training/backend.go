@@ -265,6 +265,7 @@ type Parameters struct {
 	WarmdownSteps           *int64            `json:"warmdown_steps,omitempty" yaml:"warmdown_steps,omitempty"`
 	MinimumRateRatio        *float64          `json:"minimum_learning_rate_ratio,omitempty" yaml:"minimum_learning_rate_ratio,omitempty"`
 	CheckpointEvery         *int64            `json:"checkpoint_every,omitempty" yaml:"checkpoint_every,omitempty"`
+	KeepLastCheckpoints     *int              `json:"keep_last_checkpoints,omitempty" yaml:"keep_last_checkpoints,omitempty"`
 	EvaluateEvery           *int64            `json:"evaluate_every,omitempty" yaml:"evaluate_every,omitempty"`
 	ShuffleBufferRecords    *int              `json:"shuffle_buffer_records,omitempty" yaml:"shuffle_buffer_records,omitempty"`
 	ShuffleBufferBytes      *int64            `json:"shuffle_buffer_bytes,omitempty" yaml:"shuffle_buffer_bytes,omitempty"`
@@ -297,6 +298,7 @@ type ResolvedParameters struct {
 	Data                    DataPlan          `json:"data"`
 	Evaluation              *EvaluationPolicy `json:"evaluation,omitempty"`
 	CheckpointEvery         int64             `json:"checkpoint_every"`
+	KeepLastCheckpoints     int               `json:"keep_last_checkpoints,omitempty"`
 	EvaluateEvery           int64             `json:"evaluate_every"`
 	PlannedTokenCapacity    int64             `json:"planned_token_capacity"`
 	// ArtifactSelection "final" publishes the last weights; empty publishes the lowest held-out checkpoint.

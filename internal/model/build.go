@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -547,6 +548,10 @@ func (builder Builder) storeStageSelection(snapshot training.StagePreflight) err
 	if path == "" {
 		return nil
 	}
+	// Checkpoint retention does not affect held-out data selection; omit it
+	// from the shared stage-selection cache so older WALDO binaries sharing
+	// the same model root do not fail strict JSON decoding.
+	snapshot.Parameters.KeepLastCheckpoints = 0
 	return writeJSONAtomic(path, snapshot)
 }
 
@@ -839,7 +844,7 @@ func (builder Builder) executeTrainingAttempt(ctx context.Context, name, modelPa
 			if err := appendTelemetry(telemetryPath, telemetryRow{Observed: observed, Started: attemptStarted, RunID: pin.ID, Stage: stage.Name, Attempt: attemptOrdinal, Event: event.Kind, State: RunRunning, PlannedSteps: runBOM.Parameters.Steps, PlannedTokens: runBOM.Parameters.PlannedTokenCapacity, Training: &event, Message: event.Message}); err != nil {
 				progressErr = telemetryError(telemetryPath, err)
 			} else {
-				progressErr = persistTrainingEvent(modelPath, runDirectory, record, pin, &run, event, observed)
+				progressErr = persistTrainingEvent(modelPath, runDirectory, record, pin, &run, runBOM.Parameters, event, observed)
 			}
 		}
 		builder.report(Progress{Phase: "training", Stage: stage.Name, RunID: pin.ID, State: RunRunning, Message: event.Message, Training: &event})
@@ -1078,7 +1083,7 @@ func clearResumePin(record *ModelRecord, runID string) {
 	}
 }
 
-func persistTrainingEvent(modelPath, runDirectory string, record *ModelRecord, pin RunPin, run *RunRecord, event training.Event, now time.Time) error {
+func persistTrainingEvent(modelPath, runDirectory string, record *ModelRecord, pin RunPin, run *RunRecord, parameters training.ResolvedParameters, event training.Event, now time.Time) error {
 	if event.Kind != "checkpoint" && event.Kind != "evaluation" {
 		return nil
 	}
@@ -1139,7 +1144,94 @@ func persistTrainingEvent(modelPath, runDirectory string, record *ModelRecord, p
 			}
 		}
 	}
-	return persistRunAndPin(modelPath, runDirectory, record, pin, *run, now)
+	var pruned []training.Checkpoint
+	if parameters.KeepLastCheckpoints > 0 && len(run.Progress.Checkpoints) > parameters.KeepLastCheckpoints {
+		var retained []training.Checkpoint
+		retained, pruned = selectRetainedCheckpoints(run.Progress.Checkpoints, run.Progress.Evaluations, parameters.KeepLastCheckpoints, parameters.ArtifactSelection)
+		if len(pruned) > 0 {
+			run.Progress.Checkpoints = retained
+			for index := range record.Runs {
+				if record.Runs[index].ID == pin.ID && record.Runs[index].Resume != nil {
+					record.Runs[index].Resume.Checkpoints = append([]training.Checkpoint(nil), retained...)
+					break
+				}
+			}
+		}
+	}
+	if err := persistRunAndPin(modelPath, runDirectory, record, pin, *run, now); err != nil {
+		return err
+	}
+	if len(pruned) > 0 {
+		pruneCheckpointArtifacts(runDirectory, pruned)
+	}
+	return nil
+}
+
+// selectRetainedCheckpoints keeps the latest keepLast checkpoints for resume
+// plus the current best evaluated checkpoint (lowest heldout_loss) unless
+// artifact_selection is "final". Checkpoints remain in strictly ascending step order.
+func selectRetainedCheckpoints(checkpoints []training.Checkpoint, evaluations []training.Evaluation, keepLast int, artifactSelection string) (retained, pruned []training.Checkpoint) {
+	if keepLast <= 0 || len(checkpoints) <= keepLast {
+		return checkpoints, nil
+	}
+	keepSteps := make(map[int64]bool, keepLast+1)
+	for _, checkpoint := range checkpoints[len(checkpoints)-keepLast:] {
+		keepSteps[checkpoint.Step] = true
+	}
+	if artifactSelection != "final" {
+		checkpointTokens := make(map[int64]int64, len(checkpoints))
+		for _, checkpoint := range checkpoints {
+			checkpointTokens[checkpoint.Step] = checkpoint.Tokens
+		}
+		bestStep := int64(0)
+		bestLoss := math.Inf(1)
+		for _, evaluation := range evaluations {
+			tokens, ok := checkpointTokens[evaluation.Step]
+			if !ok || tokens != evaluation.Tokens {
+				continue
+			}
+			loss, hasLoss := evaluation.Metrics["heldout_loss"]
+			if hasLoss && !math.IsNaN(loss) && !math.IsInf(loss, 0) && loss < bestLoss {
+				bestLoss = loss
+				bestStep = evaluation.Step
+			}
+		}
+		if bestStep > 0 {
+			keepSteps[bestStep] = true
+		}
+	}
+	retained = make([]training.Checkpoint, 0, len(keepSteps))
+	for _, checkpoint := range checkpoints {
+		if keepSteps[checkpoint.Step] {
+			retained = append(retained, checkpoint)
+		} else {
+			pruned = append(pruned, checkpoint)
+		}
+	}
+	return retained, pruned
+}
+
+func pruneCheckpointArtifacts(runDirectory string, pruned []training.Checkpoint) {
+	checkpointsRoot := filepath.Clean(filepath.Join(runDirectory, "artifacts", "checkpoints"))
+	removedDirs := make(map[string]bool, len(pruned))
+	for _, checkpoint := range pruned {
+		for _, artifact := range checkpoint.Artifacts {
+			clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(artifact.Path)))
+			if !strings.HasPrefix(clean, "artifacts/checkpoints/") {
+				continue
+			}
+			fullPath := filepath.Clean(filepath.Join(runDirectory, filepath.FromSlash(clean)))
+			dir := filepath.Dir(fullPath)
+			if dir != checkpointsRoot && strings.HasPrefix(dir, checkpointsRoot+string(filepath.Separator)) {
+				if !removedDirs[dir] {
+					removedDirs[dir] = true
+					_ = os.RemoveAll(dir)
+				}
+			} else if strings.HasPrefix(fullPath, checkpointsRoot+string(filepath.Separator)) {
+				_ = os.Remove(fullPath)
+			}
+		}
+	}
 }
 
 func updateDurableEvaluation(run *RunRecord, evaluation training.Evaluation) (bool, error) {

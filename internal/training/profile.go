@@ -202,6 +202,13 @@ func resolveParameters(parameters Parameters, steps, requestedTokens int64) (Res
 	if checkpointEvery < 0 || checkpointEvery > steps {
 		return ResolvedParameters{}, fmt.Errorf("checkpoint_every must be in 0..steps")
 	}
+	keepLastCheckpoints := 0
+	if parameters.KeepLastCheckpoints != nil {
+		keepLastCheckpoints = *parameters.KeepLastCheckpoints
+	}
+	if keepLastCheckpoints < 0 || keepLastCheckpoints > 100_000 {
+		return ResolvedParameters{}, fmt.Errorf("keep_last_checkpoints must be in 0..100000")
+	}
 	if evaluateEvery < 0 || evaluateEvery > steps {
 		return ResolvedParameters{}, fmt.Errorf("evaluate_every must be in 0..steps")
 	}
@@ -294,7 +301,7 @@ func resolveParameters(parameters Parameters, steps, requestedTokens int64) (Res
 		Schedule:        Schedule{Name: scheduleName, WarmupSteps: warmup, WarmdownSteps: warmdown, MinimumRateRatio: minimumRateRatio},
 		Data:            DataPlan{Order: order, ShuffleBufferRecords: shuffleBuffer, ShuffleBufferBytes: shuffleBufferBytes, Packing: "continuous-eos-v1", CorpusWeights: weights, RepeatUntilSteps: requestedTokens > 0},
 		Evaluation:      &EvaluationPolicy{Selection: selection, Fraction: evaluationFraction, MaxRecords: evaluationMaxRecords, MaxBytes: evaluationMaxBytes, Seed: parameters.EvaluationSeed},
-		CheckpointEvery: checkpointEvery, EvaluateEvery: evaluateEvery,
+		CheckpointEvery: checkpointEvery, KeepLastCheckpoints: keepLastCheckpoints, EvaluateEvery: evaluateEvery,
 		ArtifactSelection: parameters.ArtifactSelection,
 	}, nil
 }

@@ -1522,7 +1522,11 @@ class Trainer:
         weights_name = "model.safetensors"
         weights_path = os.path.join(self.artifact_directory, weights_name)
         backend_name = "torchtitan" if self.distributed else "pytorch"
-        evaluated_checkpoints = {checkpoint["step"]: checkpoint for checkpoint in self.checkpoints}
+        evaluated_checkpoints = {
+            checkpoint["step"]: checkpoint
+            for checkpoint in self.checkpoints
+            if not IS_PRIMARY or os.path.exists(os.path.join(self.artifact_directory, "checkpoints", f"step-{checkpoint['step']:08d}", "model.safetensors"))
+        }
         candidates = [evaluation for evaluation in self.evaluations if evaluation["step"] in evaluated_checkpoints]
         if self.parameters.get("artifact_selection") == "final":
             # The run's last weights, still verified against their held-out loss.
