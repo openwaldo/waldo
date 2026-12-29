@@ -1591,7 +1591,13 @@ func (source *canonicalRecordSource) Stream(ctx context.Context, consume func(Re
 	if consume == nil {
 		return fmt.Errorf("record consumer is required")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	for epoch := int64(0); source.repeat || epoch < source.epochs; epoch++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		emitted := int64(0)
 		if err := source.streamEpoch(ctx, epoch, func(record Record) error {
 			emitted++
@@ -1633,7 +1639,13 @@ func (source *canonicalRecordSource) streamInputGroup(ctx context.Context, epoch
 		return consume(record)
 	}
 	for _, input := range inputs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		err := shard.WalkRecords(input.Path, func(row int64, view shard.RecordView) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if !inputAllows(input, view) {
 				return nil
 			}
@@ -1683,6 +1695,9 @@ type balancedRecord struct {
 // targets. This keeps cumulative training exposure balanced even when record
 // lengths differ, while each corpus retains the bounded shuffle contract.
 func (source *canonicalRecordSource) streamBalancedEpoch(ctx context.Context, epoch int64, consume func(Record) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	groups := map[string][]Input{}
 	for _, input := range source.inputs {
 		if input.Corpus == "" {
@@ -1761,7 +1776,13 @@ func (source *canonicalRecordSource) streamBalancedEpoch(ctx context.Context, ep
 	emitted := make([]int64, len(streams))
 	activeCount := 0
 	for index, stream := range streams {
-		item, ok := <-stream
+		var item balancedRecord
+		var ok bool
+		select {
+		case item, ok = <-stream:
+		case <-streamContext.Done():
+			return streamContext.Err()
+		}
 		if !ok {
 			continue
 		}
@@ -1772,6 +1793,9 @@ func (source *canonicalRecordSource) streamBalancedEpoch(ctx context.Context, ep
 		activeCount++
 	}
 	for activeCount > 0 {
+		if err := streamContext.Err(); err != nil {
+			return err
+		}
 		selected := -1
 		for index := range streams {
 			if active[index] && (selected < 0 || weightedBefore(emitted[index], weights[index], emitted[selected], weights[selected])) {
@@ -1787,7 +1811,13 @@ func (source *canonicalRecordSource) streamBalancedEpoch(ctx context.Context, ep
 			return err
 		}
 		emitted[selected] += int64(record.tokenCount) + 1
-		item, ok := <-streams[selected]
+		var item balancedRecord
+		var ok bool
+		select {
+		case item, ok = <-streams[selected]:
+		case <-streamContext.Done():
+			return streamContext.Err()
+		}
 		if !ok {
 			// A weighted pass ends when its first corpus is exhausted. Draining
 			// the remaining corpora would silently change the declared token
