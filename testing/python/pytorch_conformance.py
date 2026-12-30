@@ -219,6 +219,17 @@ def run(model_source, device_name):
     measurements = {}
     assert_close("logits", waldo_logits, oracle_logits, absolute_tolerance, relative_tolerance, measurements)
 
+    # Keep the training control fixed and change only Q/K normalization.
+    qk_architecture = {**architecture, "qk_normalization": True}
+    qk_model = module.DecoderLM(qk_architecture).to(device=device, dtype=dtype)
+    qk_model.load_state_dict(model.state_dict(), strict=True)
+    with torch.no_grad():
+        qk_logits = qk_model(inputs)
+        qk_oracle = reference_logits(inputs, reference_parameters, qk_architecture)
+        if torch.allclose(oracle_logits, qk_oracle, atol=absolute_tolerance, rtol=relative_tolerance):
+            raise AssertionError("reference logits do not distinguish Q/K normalization")
+        assert_close("qk_normalized_logits", qk_logits, qk_oracle, absolute_tolerance, relative_tolerance, measurements)
+
     waldo_loss = masked_waldo_loss(waldo_logits, targets, mask)
     oracle_loss = masked_reference_loss(oracle_logits.float(), targets, mask.float())
     assert_close("masked_loss", waldo_loss, oracle_loss, loss_tolerance, relative_tolerance, measurements)
@@ -369,6 +380,7 @@ def run(model_source, device_name):
         "checks": len(measurements) + 1,
         "maximum_errors": {
             "logits": measurements["logits"],
+            "qk_normalized_logits": measurements["qk_normalized_logits"],
             "masked_loss": measurements["masked_loss"],
             "gradients": max(value for name, value in measurements.items() if name.startswith("gradient/")),
             "adamw_parameters": max(value for name, value in measurements.items() if name.startswith("adamw_parameter/")),

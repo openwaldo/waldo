@@ -98,6 +98,8 @@ Run the independent PyTorch numerical conformance gate with:
 This loads WALDO's production shared PyTorch model and compares it with a
 separate functional oracle for logits, masked causal loss, every gradient, one
 AdamW update and optimizer state, saved/reloaded logits, and next-token argmax.
+With the same weights and tokens, it also checks logits with Q/K normalization
+enabled and verifies that the oracle distinguishes the two settings.
 It always runs the FP64 CPU comparison and additionally runs FP32 CUDA when a
 CUDA device is available. The test requires PyTorch when invoked directly;
 `testing/all.sh` reports a skip on development hosts without PyTorch.
