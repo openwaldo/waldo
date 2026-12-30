@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -437,13 +438,21 @@ func Inspect(root, nameOrPath string) (Inspection, error) {
 			}
 		}
 		if run.Progress != nil {
-			for _, checkpoint := range run.Progress.Checkpoints {
+			for index, checkpoint := range run.Progress.Checkpoints {
+				newest := index == len(run.Progress.Checkpoints)-1
 				for _, artifact := range checkpoint.Artifacts {
 					clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(artifact.Path)))
 					if artifact.Path == "" || filepath.IsAbs(filepath.FromSlash(artifact.Path)) || clean != artifact.Path || !strings.HasPrefix(clean, "artifacts/checkpoints/") {
 						return Inspection{}, fmt.Errorf("run %s checkpoint artifact path %q is invalid", pin.ID, artifact.Path)
 					}
 					if err := CheckArtifactFile(filepath.Join(runDirectory, filepath.FromSlash(artifact.Path)), artifact); err != nil {
+						// openwaldo/waldo#66: retention may have removed an
+						// older checkpoint before its prune event reached
+						// durable progress. Keep the newest verified and let
+						// resume discard entries whose artifacts are gone.
+						if runBOM.Parameters.KeepLastCheckpoints > 0 && !newest && errors.Is(err, os.ErrNotExist) {
+							continue
+						}
 						return Inspection{}, fmt.Errorf("run %s checkpoint: %w", pin.ID, err)
 					}
 				}

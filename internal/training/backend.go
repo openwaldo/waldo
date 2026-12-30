@@ -264,7 +264,7 @@ type Parameters struct {
 	WarmupSteps             *int64            `json:"warmup_steps,omitempty" yaml:"warmup_steps,omitempty"`
 	WarmdownSteps           *int64            `json:"warmdown_steps,omitempty" yaml:"warmdown_steps,omitempty"`
 	MinimumRateRatio        *float64          `json:"minimum_learning_rate_ratio,omitempty" yaml:"minimum_learning_rate_ratio,omitempty"`
-	KeepCheckpoints         *int64            `json:"keep_checkpoints,omitempty" yaml:"keep_checkpoints,omitempty"` // openwaldo/waldo#66; 0 keeps every checkpoint
+	KeepLastCheckpoints     *int64            `json:"keep_last_checkpoints,omitempty" yaml:"keep_last_checkpoints,omitempty"` // openwaldo/waldo#66; 0 keeps every checkpoint
 	CheckpointEvery         *int64            `json:"checkpoint_every,omitempty" yaml:"checkpoint_every,omitempty"`
 	EvaluateEvery           *int64            `json:"evaluate_every,omitempty" yaml:"evaluate_every,omitempty"`
 	ShuffleBufferRecords    *int              `json:"shuffle_buffer_records,omitempty" yaml:"shuffle_buffer_records,omitempty"`
@@ -298,7 +298,7 @@ type ResolvedParameters struct {
 	Data                    DataPlan          `json:"data"`
 	Evaluation              *EvaluationPolicy `json:"evaluation,omitempty"`
 	CheckpointEvery         int64             `json:"checkpoint_every"`
-	KeepCheckpoints         int64             `json:"keep_checkpoints,omitempty"` // openwaldo/waldo#66; omitted when 0 so run identities stay unchanged
+	KeepLastCheckpoints     int64             `json:"keep_last_checkpoints,omitempty"` // openwaldo/waldo#66; omitted when 0 so run identities stay unchanged
 	EvaluateEvery           int64             `json:"evaluate_every"`
 	PlannedTokenCapacity    int64             `json:"planned_token_capacity"`
 	// ArtifactSelection "final" publishes the last weights; empty publishes the lowest held-out checkpoint.

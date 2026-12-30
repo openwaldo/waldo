@@ -414,10 +414,20 @@ func (event Event) Validate() error {
 	if event.TokensPerSecond < 0 {
 		return fmt.Errorf("worker event %q contains invalid throughput", event.Kind)
 	}
+	if event.Kind != "checkpoint_pruned" && event.FreedBytes != 0 {
+		return fmt.Errorf("worker event %q contains freed_bytes", event.Kind)
+	}
 	switch event.Kind {
-	case "progress", "log", "checkpoint_pruned":
+	case "progress", "log":
 		if event.Checkpoint != nil || event.Evaluation != nil {
 			return fmt.Errorf("worker event %q contains a typed payload", event.Kind)
+		}
+	case "checkpoint_pruned":
+		if event.Checkpoint != nil || event.Evaluation != nil {
+			return fmt.Errorf("worker event %q contains a typed payload", event.Kind)
+		}
+		if event.Step <= 0 {
+			return fmt.Errorf("worker event %q requires a positive step", event.Kind)
 		}
 	case "checkpoint":
 		if event.Checkpoint == nil || event.Evaluation != nil {

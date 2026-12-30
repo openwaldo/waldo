@@ -79,29 +79,39 @@ func TestResolveParametersCheckpointRetention(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.KeepCheckpoints != 0 {
-		t.Fatalf("default keep_checkpoints = %d", resolved.KeepCheckpoints)
+	if resolved.KeepLastCheckpoints != 0 {
+		t.Fatalf("default keep_last_checkpoints = %d", resolved.KeepLastCheckpoints)
 	}
 	encoded, err := json.Marshal(resolved)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(encoded, []byte("keep_checkpoints")) {
-		t.Fatalf("default resolved parameters persist keep_checkpoints: %s", encoded)
+	if bytes.Contains(encoded, []byte("keep_last_checkpoints")) {
+		t.Fatalf("default resolved parameters persist keep_last_checkpoints: %s", encoded)
 	}
 	keep := int64(3)
-	base.KeepCheckpoints = &keep
+	base.KeepLastCheckpoints = &keep
 	resolved, err = ResolveParameters(base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.KeepCheckpoints != 3 {
-		t.Fatalf("keep_checkpoints = %d", resolved.KeepCheckpoints)
+	if resolved.KeepLastCheckpoints != 3 {
+		t.Fatalf("keep_last_checkpoints = %d", resolved.KeepLastCheckpoints)
 	}
 	negative := int64(-1)
-	base.KeepCheckpoints = &negative
-	if _, err := ResolveParameters(base); err == nil {
-		t.Fatal("negative keep_checkpoints accepted")
+	base.KeepLastCheckpoints = &negative
+	if _, err := ResolveParameters(base); err == nil || err.Error() != "keep_last_checkpoints must be in 0..10000" {
+		t.Fatalf("negative keep_last_checkpoints error = %v", err)
+	}
+	excessive := int64(10001)
+	base.KeepLastCheckpoints = &excessive
+	if _, err := ResolveParameters(base); err == nil || err.Error() != "keep_last_checkpoints must be in 0..10000" {
+		t.Fatalf("excessive keep_last_checkpoints error = %v", err)
+	}
+	limit := int64(10000)
+	base.KeepLastCheckpoints = &limit
+	if resolved, err := ResolveParameters(base); err != nil || resolved.KeepLastCheckpoints != 10000 {
+		t.Fatalf("maximum keep_last_checkpoints = %d, error = %v", resolved.KeepLastCheckpoints, err)
 	}
 }
 

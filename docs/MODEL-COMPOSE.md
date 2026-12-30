@@ -644,6 +644,7 @@ must use one representation or the other, never both.
 | `warmdown_steps` | no | half of the run for `warmup-stable-warmdown`, otherwise `0` | Linear warmdown duration. Warmup plus warmdown cannot exceed the run. |
 | `minimum_learning_rate_ratio` | no | `0.1` for cosine, `0` for warmup-stable-warmdown; `0..1` | Final learning rate as a fraction of the peak. |
 | `checkpoint_every` | no | `min(500, steps)`; `0..steps` | Checkpoint interval. Explicit zero disables periodic checkpoints. |
+| `keep_last_checkpoints` | no | default `0` (keep every checkpoint); `0..10000` | When positive, keep the newest N checkpoints, the checkpoint with the lowest held-out loss, the previous newest for one save cycle, and the resume checkpoint; older checkpoint directories are renamed to non-step trash names before removal. |
 | `evaluate_every` | no | `min(500, steps)`; `0..steps` | Held-out evaluation interval. Explicit zero disables periodic evaluation; real backends still run safety and terminal artifact-quality evaluations whenever a held-out set exists. |
 | `shuffle_buffer_records` | no | default `1024`; `1..1000000` | Maximum records retained by deterministic bounded shuffle. |
 | `shuffle_buffer_bytes` | no | default 64 MiB; `1 B..16 GiB` | Maximum record text retained by deterministic bounded shuffle. |
@@ -659,6 +660,8 @@ WALDO versions before `evaluation_seed` and `artifact_selection` reject a
 compose that declares either as an unknown field. They also can't read a model
 trained with either: they report its run as not matching its model pin and
 refuse to list the model store that holds it.
+WALDO versions before `keep_last_checkpoints` reject a compose that declares
+it as an unknown field.
 
 Exactly one of `tokens`, `epochs`, or legacy `steps` is normally declared. A
 legacy compose may declare both `steps` and `epochs`; steps remains the exact

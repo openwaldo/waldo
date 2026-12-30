@@ -212,6 +212,23 @@ def commit_directory(temporary, destination):
         os.close(descriptor)
 
 
+def sweep_checkpoint_trash(artifact_directory):
+    # openwaldo/waldo#66: remove checkpoint directories left behind by an
+    # interrupted prune or save so a restarted worker can finish the cleanup.
+    directory = os.path.join(artifact_directory, "checkpoints")
+    if not os.path.isdir(directory):
+        return
+    for name in os.listdir(directory):
+        if not (name.startswith(".pruning-") or ".tmp-" in name):
+            continue
+        path = os.path.join(directory, name)
+        if os.path.isdir(path) and not os.path.islink(path):
+            try:
+                shutil.rmtree(path)
+            except OSError:
+                pass
+
+
 class Attention(nn.Module):
     def __init__(self, hidden, heads, kv_heads, qk_normalization=False):
         super().__init__()
@@ -351,6 +368,7 @@ class Trainer:
             raise ValueError("MLX backend does not implement the PyTorch compile control")
         self.artifact_directory = artifact_directory
         self.artifact_prefix = artifact_prefix.replace(os.sep, "/").strip("/")
+        sweep_checkpoint_trash(self.artifact_directory)
         self.sequence_length = self.parameters["sequence_length"]
         self.global_batch_size = self.parameters["batch_size"]
         self.gradient_accumulation_steps = self.parameters["gradient_accumulation_steps"]
@@ -699,9 +717,9 @@ class Trainer:
         self.prune_checkpoints()
 
     def prune_checkpoints(self):
-        # training.keep_checkpoints bounds checkpoint retention (openwaldo/waldo#66);
+        # training.keep_last_checkpoints bounds checkpoint retention (openwaldo/waldo#66);
         # absent or 0 keeps every checkpoint, matching runs before the knob existed.
-        keep = self.parameters.get("keep_checkpoints", 0)
+        keep = self.parameters.get("keep_last_checkpoints", 0)
         if not isinstance(keep, int) or isinstance(keep, bool) or keep <= 0:
             return
         directory = os.path.join(self.artifact_directory, "checkpoints")
@@ -718,12 +736,29 @@ class Trainer:
         if len(entries) <= keep:
             return
         retained = {step for step, _ in entries[-keep:]}
-        retained.add(self.step_number)
-        resume = self.resume or {}
-        for path in resume.get("paths") or []:
-            name = os.path.basename(os.path.dirname(os.path.abspath(path)))
-            if name.startswith("step-") and name[5:].isdigit():
-                retained.add(int(name[5:]))
+        if len(entries) >= 2:
+            # Keep the previous newest for one save cycle: a Go death between
+            # the checkpoint event and this prune must not leave the durable
+            # resume point on a deleted directory.
+            retained.add(entries[-2][0])
+        best_step = None
+        best_loss = None
+        existing_steps = {step for step, _ in entries}
+        for evaluation in self.evaluations:
+            if evaluation.get("step") not in existing_steps:
+                continue
+            loss_value = evaluation.get("metrics", {}).get("heldout_loss")
+            if loss_value is None:
+                continue
+            if best_loss is None or loss_value < best_loss:
+                best_loss = loss_value
+                best_step = evaluation.get("step")
+        if best_step is not None:
+            # Final selection publishes the lowest held-out checkpoint.
+            retained.add(best_step)
+        resume_step = (self.resume or {}).get("step")
+        if isinstance(resume_step, int) and not isinstance(resume_step, bool):
+            retained.add(resume_step)
         pruned = set()
         for step, path in entries:
             if step in retained:
@@ -735,8 +770,9 @@ class Trainer:
                         freed += os.path.getsize(os.path.join(root, name))
                     except OSError:
                         pass
+            trash = os.path.join(directory, f".pruning-{step}-{os.getpid()}")
             try:
-                shutil.rmtree(path)
+                os.rename(path, trash)
             except OSError as error:
                 emit("event", event={"kind": "log", "message": f"checkpoint step {step} could not be pruned: {error}"})
                 continue
@@ -750,6 +786,10 @@ class Trainer:
                     "freed_bytes": freed,
                 },
             )
+            try:
+                shutil.rmtree(trash)
+            except OSError as error:
+                emit("event", event={"kind": "log", "message": f"checkpoint step {step} pruned directory could not be removed: {error}"})
         if pruned:
             self.checkpoints = [checkpoint for checkpoint in self.checkpoints if checkpoint["step"] not in pruned]
 
@@ -783,7 +823,11 @@ class Trainer:
         self.consumed_tokens = resume["tokens"]
         self.consumed_by_corpus = state.get("consumption", {})
         self.replay_micro_batches = resume["step"] * self.gradient_accumulation_steps
-        self.checkpoints = list(resume.get("checkpoints") or [resume["checkpoint"]])
+        self.checkpoints = [
+            checkpoint
+            for checkpoint in (resume.get("checkpoints") or [resume["checkpoint"]])
+            if os.path.isdir(os.path.join(self.artifact_directory, "checkpoints", f"step-{checkpoint['step']:08d}"))
+        ]
         self.evaluations = list(resume.get("evaluations") or [])
 
     def evaluate_model(self):

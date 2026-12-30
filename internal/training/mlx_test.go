@@ -65,6 +65,28 @@ func TestMLXWorkerPublishesBestEvaluatedCheckpoint(t *testing.T) {
 	}
 }
 
+func TestMLXWorkerPrunesCheckpointRetentionSafely(t *testing.T) {
+	source := string(mlxWorker)
+	for _, expected := range []string{
+		`def sweep_checkpoint_trash(artifact_directory):`,
+		`sweep_checkpoint_trash(self.artifact_directory)`,
+		`keep = self.parameters.get("keep_last_checkpoints", 0)`,
+		`retained.add(entries[-2][0])`,
+		`loss_value = evaluation.get("metrics", {}).get("heldout_loss")`,
+		`retained.add(best_step)`,
+		`resume_step = (self.resume or {}).get("step")`,
+		`trash = os.path.join(directory, f".pruning-{step}-{os.getpid()}")`,
+		`os.rename(path, trash)`,
+		`shutil.rmtree(trash)`,
+		`name.startswith(".pruning-") or ".tmp-" in name`,
+		`if os.path.isdir(os.path.join(self.artifact_directory, "checkpoints", f"step-{checkpoint['step']:08d}"))`,
+	} {
+		if !strings.Contains(source, expected) {
+			t.Fatalf("MLX worker omits safe checkpoint retention behavior %q", expected)
+		}
+	}
+}
+
 func TestMLXResolverFailsClosed(t *testing.T) {
 	valid := json.RawMessage(`{"family":"decoder-transformer","vocabulary_size":259,"tokenizer":{"name":"byte","revision":"builtin-byte-schema-1"}}`)
 	if _, err := (MLXResolver{OS: "linux", Arch: "amd64"}).Resolve(context.Background(), ResolveRequest{Architecture: valid}); err == nil || !strings.Contains(err.Error(), "Apple Silicon") {
