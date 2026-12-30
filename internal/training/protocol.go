@@ -397,7 +397,7 @@ func (frame WorkerOutputFrame) Validate() error {
 }
 
 func (event Event) Validate() error {
-	if event.Step < 0 || event.Tokens < 0 || event.LearningRate < 0 || event.TokensPerSecond < 0 || event.DurationSeconds < 0 || event.DataWaitSeconds < 0 || event.TrainingFLOPs < 0 || event.AchievedTFLOPS < 0 || event.ModelFLOPUtilization < 0 || event.SkippedSteps < 0 || event.ETASeconds < 0 {
+	if event.Step < 0 || event.Tokens < 0 || event.LearningRate < 0 || event.TokensPerSecond < 0 || event.DurationSeconds < 0 || event.DataWaitSeconds < 0 || event.TrainingFLOPs < 0 || event.AchievedTFLOPS < 0 || event.ModelFLOPUtilization < 0 || event.SkippedSteps < 0 || event.ETASeconds < 0 || event.FreedBytes < 0 {
 		return fmt.Errorf("worker event %q contains negative progress", event.Kind)
 	}
 	if event.Loss != nil && (*event.Loss < 0 || math.IsNaN(*event.Loss) || math.IsInf(*event.Loss, 0)) {
@@ -415,7 +415,7 @@ func (event Event) Validate() error {
 		return fmt.Errorf("worker event %q contains invalid throughput", event.Kind)
 	}
 	switch event.Kind {
-	case "progress", "log":
+	case "progress", "log", "checkpoint_pruned":
 		if event.Checkpoint != nil || event.Evaluation != nil {
 			return fmt.Errorf("worker event %q contains a typed payload", event.Kind)
 		}

@@ -73,6 +73,38 @@ func TestResolveParametersPinsVersionedDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestResolveParametersCheckpointRetention(t *testing.T) {
+	base := Parameters{Steps: 1000, BatchSize: 8, SequenceLength: 512, LearningRate: 0.0003, Seed: 42}
+	resolved, err := ResolveParameters(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.KeepCheckpoints != 0 {
+		t.Fatalf("default keep_checkpoints = %d", resolved.KeepCheckpoints)
+	}
+	encoded, err := json.Marshal(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(encoded, []byte("keep_checkpoints")) {
+		t.Fatalf("default resolved parameters persist keep_checkpoints: %s", encoded)
+	}
+	keep := int64(3)
+	base.KeepCheckpoints = &keep
+	resolved, err = ResolveParameters(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.KeepCheckpoints != 3 {
+		t.Fatalf("keep_checkpoints = %d", resolved.KeepCheckpoints)
+	}
+	negative := int64(-1)
+	base.KeepCheckpoints = &negative
+	if _, err := ResolveParameters(base); err == nil {
+		t.Fatal("negative keep_checkpoints accepted")
+	}
+}
+
 func TestResolveParametersValidatesParallelismRequest(t *testing.T) {
 	base := Parameters{Steps: 1, BatchSize: 1, SequenceLength: 8, LearningRate: 0.001}
 	for _, value := range []string{"", ParallelismAuto, ParallelismData, ParallelismHybridSharded, ParallelismFullySharded} {

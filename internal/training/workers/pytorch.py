@@ -1219,7 +1219,67 @@ class Trainer:
         self.checkpoints.append(item)
         if report:
             self.report_checkpoint(item)
+        self.prune_checkpoints()
         return item
+
+    def prune_checkpoints(self):
+        # training.keep_checkpoints bounds checkpoint retention (openwaldo/waldo#66);
+        # absent or 0 keeps every checkpoint, matching runs before the knob existed.
+        keep = self.parameters.get("keep_checkpoints", 0)
+        if not isinstance(keep, int) or isinstance(keep, bool) or keep <= 0:
+            return
+        pruned = []
+        if IS_PRIMARY:
+            directory = os.path.join(self.artifact_directory, "checkpoints")
+            entries = []
+            if os.path.isdir(directory):
+                for name in os.listdir(directory):
+                    if not name.startswith("step-") or not name[5:].isdigit():
+                        continue
+                    path = os.path.join(directory, name)
+                    if os.path.isdir(path) and not os.path.islink(path):
+                        entries.append((int(name[5:]), path))
+            entries.sort()
+            if len(entries) > keep:
+                retained = {step for step, _ in entries[-keep:]}
+                retained.add(self.step_number)
+                resume = self.resume or {}
+                for path in resume.get("paths") or []:
+                    name = os.path.basename(os.path.dirname(os.path.abspath(path)))
+                    if name.startswith("step-") and name[5:].isdigit():
+                        retained.add(int(name[5:]))
+                for step, path in entries:
+                    if step in retained:
+                        continue
+                    freed = 0
+                    for root, _, files in os.walk(path):
+                        for name in files:
+                            try:
+                                freed += os.path.getsize(os.path.join(root, name))
+                            except OSError:
+                                pass
+                    try:
+                        shutil.rmtree(path)
+                    except OSError as error:
+                        emit("event", event={"kind": "log", "message": f"checkpoint step {step} could not be pruned: {error}"})
+                        continue
+                    pruned.append(step)
+                    emit(
+                        "event",
+                        event={
+                            "kind": "checkpoint_pruned",
+                            "message": f"checkpoint step {step} pruned, freed {freed} bytes",
+                            "step": step,
+                            "freed_bytes": freed,
+                        },
+                    )
+        if self.distributed:
+            values = [pruned]
+            torch.distributed.broadcast_object_list(values, src=0, device=self.device)
+            pruned = values[0]
+        if pruned:
+            pruned_steps = set(pruned)
+            self.checkpoints = [checkpoint for checkpoint in self.checkpoints if checkpoint["step"] not in pruned_steps]
 
     def restore_checkpoint(self):
         if self.resume["step"] <= 0 or self.resume["step"] > self.target_steps:
