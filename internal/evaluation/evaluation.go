@@ -63,6 +63,21 @@ func LoadDefinition(path string) (Definition, error) {
 	if definition.Contamination.ShingleWords < 1 || definition.Contamination.FuzzyRatio <= 0 || definition.Contamination.FuzzyRatio > 1 {
 		return Definition{}, fmt.Errorf("invalid evaluation contamination policy")
 	}
+	// Metric stores a numeric threshold in the BOM. Check presence separately
+	// because decoding into float64 makes omitted and null values look like zero.
+	var input struct {
+		Metrics []*struct {
+			Threshold *float64 `yaml:"threshold"`
+		} `yaml:"metrics"`
+	}
+	if err := yaml.Unmarshal(data, &input); err != nil {
+		return Definition{}, err
+	}
+	for i, metric := range input.Metrics {
+		if metric == nil || metric.Threshold == nil {
+			return Definition{}, fmt.Errorf("evaluation metrics[%d].threshold is required", i)
+		}
+	}
 	return definition, nil
 }
 
