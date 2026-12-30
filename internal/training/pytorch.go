@@ -20,7 +20,7 @@ import (
 	"github.com/openwaldo/waldo/internal/pytorchruntime"
 )
 
-const PyTorchRevision = "builtin-pytorch-worker-schema-1-r18"
+const PyTorchRevision = "builtin-pytorch-worker-schema-1-r19"
 
 //go:embed workers/pytorch.py
 var pyTorchWorker []byte

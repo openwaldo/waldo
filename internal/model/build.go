@@ -845,6 +845,10 @@ func (builder Builder) executeTrainingAttempt(ctx context.Context, name, modelPa
 	}
 	builder.report(Progress{Phase: "run", Stage: pin.Stage, RunID: pin.ID, State: RunRunning, Message: "training backend started"})
 
+	// openwaldo/waldo#66: a persistence failure cancels the worker context so
+	// it stops before pruning a checkpoint that durable progress still records.
+	attemptCtx, cancelAttempt := context.WithCancel(ctx)
+	defer cancelAttempt()
 	var progressMutex sync.Mutex
 	var progressErr error
 	report := func(event training.Event) {
@@ -857,11 +861,14 @@ func (builder Builder) executeTrainingAttempt(ctx context.Context, name, modelPa
 			} else {
 				progressErr = persistTrainingEvent(modelPath, runDirectory, record, pin, &run, event, observed)
 			}
+			if progressErr != nil {
+				cancelAttempt()
+			}
 		}
 		builder.report(Progress{Phase: "training", Stage: stage.Name, RunID: pin.ID, State: RunRunning, Message: event.Message, Training: &event})
 	}
 	artifactPrefix := "artifacts"
-	observation, backendErr := selection.Backend.Run(ctx, training.Request{
+	observation, backendErr := selection.Backend.Run(attemptCtx, training.Request{
 		ModelID:      record.ID,
 		RunBOMSHA256: pin.BOMSHA256,
 		RunID:        pin.ID, Stage: stage.Name, Objective: stage.Objective,
@@ -1108,8 +1115,13 @@ func persistTrainingEvent(modelPath, runDirectory string, record *ModelRecord, p
 				break
 			}
 		}
-		if index < 0 || index == len(run.Progress.Checkpoints)-1 {
+		if index < 0 {
 			return nil
+		}
+		if index == len(run.Progress.Checkpoints)-1 {
+			// openwaldo/waldo#66: the newest durable checkpoint is the resume
+			// point. The worker must not prune it; report it loudly if it does.
+			return fmt.Errorf("checkpoint_pruned event names the newest durable checkpoint step %d", event.Step)
 		}
 		run.Progress.Checkpoints = append(run.Progress.Checkpoints[:index], run.Progress.Checkpoints[index+1:]...)
 		for position := range record.Runs {

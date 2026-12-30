@@ -25,8 +25,8 @@ from torch.utils.checkpoint import checkpoint
 
 
 PROTOCOL_SCHEMA = 1
-WORKER_REVISION = "builtin-pytorch-worker-schema-1-r18"
-TORCHTITAN_REVISION = "builtin-torchtitan-worker-schema-1-r31"
+WORKER_REVISION = "builtin-pytorch-worker-schema-1-r19"
+TORCHTITAN_REVISION = "builtin-torchtitan-worker-schema-1-r32"
 IS_PRIMARY = True
 
 

@@ -272,3 +272,77 @@ func TestResumeSkipsCheckpointPrunedWithoutEvent(t *testing.T) {
 		t.Fatalf("completed retained checkpoints = %v", got)
 	}
 }
+
+func TestPersistenceFailureStopsWorkerBeforePrune(t *testing.T) {
+	root := t.TempDir()
+	keep := int64(1)
+	backend := backendFunc(func(ctx context.Context, request training.Request) (training.Observation, error) {
+		if request.Resume != nil {
+			return training.Observation{}, fmt.Errorf("unexpected resume: %+v", request.Resume)
+		}
+		telemetryPath := filepath.Join(filepath.Dir(request.ArtifactDirectory), TelemetryFilename)
+		checkpoints := make([]training.Checkpoint, 0, 3)
+		for step := int64(1); step <= 3; step++ {
+			checkpoints = append(checkpoints, emitRetentionCheckpoint(t, request, step, step*64))
+			if step == 1 {
+				// Corrupt the telemetry header so the next append fails deterministically.
+				if err := os.WriteFile(telemetryPath, []byte("corrupt telemetry header\n"), 0o644); err != nil {
+					return training.Observation{}, err
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				// A cancelled worker stops before it can prune past durable state.
+				return training.Observation{}, err
+			}
+			if step == 3 {
+				pruneRetentionCheckpoint(t, request, 1, true)
+				checkpoints = checkpoints[1:]
+			}
+		}
+		return finalRetentionObservation(t, request, 3, 192, checkpoints), nil
+	})
+	builder := retentionBuilder(root, backend)
+	if _, err := builder.Initialize("persist-failure", testArchitecture()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := builder.Train(context.Background(), "persist-failure", preparedFixture(t, retentionStage("pretrain", 3, &keep)))
+	if err == nil || !strings.Contains(err.Error(), "persist training progress") {
+		t.Fatalf("Train error = %v", err)
+	}
+	inspected, err := Inspect(root, "persist-failure")
+	if err != nil {
+		t.Fatalf("Inspect after persistence failure: %v", err)
+	}
+	if len(inspected.Runs) != 1 || inspected.Runs[0].Progress == nil {
+		t.Fatalf("inspected runs = %+v", inspected.Runs)
+	}
+	if got := checkpointSteps(inspected.Runs[0].Progress.Checkpoints); !reflect.DeepEqual(got, []int64{1}) {
+		t.Fatalf("durable progress checkpoints = %v", got)
+	}
+	newest := inspected.Runs[0].Progress.Checkpoints[len(inspected.Runs[0].Progress.Checkpoints)-1]
+	runDirectory := filepath.Join(inspected.Path, "runs", runDirectoryName(inspected.Model.Runs[0]))
+	for _, artifact := range newest.Artifacts {
+		if _, err := os.Stat(filepath.Join(runDirectory, filepath.FromSlash(artifact.Path))); err != nil {
+			t.Fatalf("newest durable checkpoint artifact %s: %v", artifact.Path, err)
+		}
+	}
+}
+
+func TestPruneEventForNewestDurableCheckpointFails(t *testing.T) {
+	root := t.TempDir()
+	keep := int64(2)
+	backend := backendFunc(func(_ context.Context, request training.Request) (training.Observation, error) {
+		emitRetentionCheckpoint(t, request, 1, 64)
+		emitRetentionCheckpoint(t, request, 2, 128)
+		request.Report(training.Event{Kind: "checkpoint_pruned", Message: "checkpoint step 2 pruned", Step: 2, FreedBytes: 42})
+		return finalRetentionObservation(t, request, 2, 128, []training.Checkpoint{{Step: 1}}), nil
+	})
+	builder := retentionBuilder(root, backend)
+	if _, err := builder.Initialize("prune-newest", testArchitecture()); err != nil {
+		t.Fatal(err)
+	}
+	_, err := builder.Train(context.Background(), "prune-newest", preparedFixture(t, retentionStage("pretrain", 2, &keep)))
+	if err == nil || !strings.Contains(err.Error(), "newest durable checkpoint step 2") {
+		t.Fatalf("Train error = %v", err)
+	}
+}
