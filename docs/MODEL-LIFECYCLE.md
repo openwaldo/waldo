@@ -794,8 +794,9 @@ world size in the run BOM. Every adapter receives the same architecture,
 hash-pinned BOM, resolved training profile, deterministic canonical-record stream,
 artifact directory, and progress sink. Adapters never parse Parquet or choose
 record order. An embedded worker communicates through schema-1 NDJSON: a begin
-frame, record frames from a shuffle bounded by both record count and retained
-bytes, an end frame, then typed progress,
+frame, then either record frames from a shuffle bounded by both record count
+and retained bytes or, for node-local and single-node prepared runs, sequence
+frames with micro_batch_end boundaries, an end frame, then typed progress,
 checkpoint, evaluation, completion, or error output frames.
 Human-readable training progress includes a remaining-time ETA after the
 startup sample; JSON progress exposes the underlying `eta_seconds` value.

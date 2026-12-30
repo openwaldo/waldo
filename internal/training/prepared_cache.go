@@ -394,28 +394,42 @@ func (writer *preparedCacheWriter) Abort() {
 
 func preparedStreamTopology(begin WorkerBegin) (int, int) {
 	worldSize, gpusPerNode := begin.Parallelism.WorldSize, begin.Parallelism.GPUsPerNode
-	if worldSize <= 0 {
+	if worldSize == 0 {
 		worldSize = 1
 	}
-	if gpusPerNode <= 0 && worldSize == 1 {
+	if gpusPerNode == 0 && worldSize == 1 {
 		gpusPerNode = 1
 	}
 	return worldSize, gpusPerNode
 }
 
 // usesPreparedSequenceStream reports whether the worker receives the compact
-// prepared sequence stream. Multi-node node-local training and single-node
-// training use it, so checkpoint resume can seek directly instead of replaying
-// the full record stream. The legacy rank-zero broadcast data plane still
-// forwards records to every distributed rank.
+// prepared sequence stream. Multi-node node-local training, single-node local
+// training, and explicitly configured prepared streams use it, so checkpoint
+// resume can seek directly instead of replaying the full record stream. The
+// legacy rank-zero broadcast data plane still forwards records to every
+// distributed rank, and unset or invalid topologies keep the record stream.
 func usesPreparedSequenceStream(begin WorkerBegin) bool {
+	worldSize, gpusPerNode := preparedStreamTopology(begin)
+	if worldSize < 1 || gpusPerNode < 1 {
+		return false
+	}
 	switch begin.Parallelism.DataPlane {
-	case DataPlaneNodeLocal, DataPlaneLocal:
-		return true
+	case DataPlaneNodeLocal:
+		return worldSize%gpusPerNode == 0
+	case DataPlaneLocal:
+		return worldSize == 1 && gpusPerNode == 1
 	case DataPlaneRankZero:
 		return false
 	}
-	if begin.Parallelism.WorldSize == 1 {
+	if begin.Parallelism.DataPlane != "" {
+		return false
+	}
+	if begin.Parallelism.WorldSize == 0 && begin.Parallelism.GPUsPerNode == 0 {
+		// Preserve the full-record stream for legacy or zero-valued requests.
+		return begin.PreparedCacheDirectory != "" && begin.PreparedIdentity != ""
+	}
+	if worldSize == 1 && gpusPerNode == 1 {
 		return true
 	}
 	return begin.PreparedCacheDirectory != "" && begin.PreparedIdentity != ""

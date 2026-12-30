@@ -56,6 +56,9 @@ func (source tokenizedRecordSource) Stream(ctx context.Context, consume func(Rec
 			for index := range record.LossMask {
 				record.LossMask[index] = true
 			}
+		} else if record.Conversation == nil && record.Text == "" && len(record.Tokens) > 0 && len(record.LossMask) == len(record.Tokens)+1 {
+			// Records that already carry framed token IDs and their target mask
+			// keep them; tokenizing empty text would discard both.
 		} else {
 			var err error
 			record.Tokens, record.LossMask, err = tokenizeRecord(record, source.codec, source.objective, source.conversation)
