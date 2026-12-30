@@ -9,12 +9,21 @@ repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd)
 
 echo "testing: documentation"
 
-if rg -n \
+# grep -E is POSIX; --include (a GNU/BSD extension) restricts the
+# recursive scan to markdown. A search error (exit status above 1)
+# fails the script instead of passing it.
+if grep -rnE --include='*.md' \
     'waldo index update|--rebuild-shards|waldo index ingest .*recipe\.ya?ml|--replace' \
-    "$repo_root/README.md" "$repo_root/AGENTS.md" "$repo_root/docs" \
-    --glob '*.md'; then
+    "$repo_root/README.md" "$repo_root/AGENTS.md" "$repo_root/docs"
+then
     echo "obsolete command or flag found in maintained documentation" >&2
     exit 1
+else
+    status=$?
+    if [ "$status" -gt 1 ]; then
+        echo "documentation search failed (exit $status)" >&2
+        exit 1
+    fi
 fi
 
 for target in \
