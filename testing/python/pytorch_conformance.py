@@ -300,10 +300,12 @@ def run(model_source, device_name):
         optimizer_payload = io.BytesIO()
         torch.save(candidate_optimizer.state_dict(), optimizer_payload)
         optimizer_payload.seek(0)
+        # Load on CPU like Trainer.restore_checkpoint. AdamW.load_state_dict
+        # keeps the foreach step on CPU and moves the fused step to the device.
         try:
-            reloaded_optimizer_state = torch.load(optimizer_payload, map_location=device, weights_only=True)
+            reloaded_optimizer_state = torch.load(optimizer_payload, map_location="cpu", weights_only=True)
         except TypeError:
-            reloaded_optimizer_state = torch.load(optimizer_payload, map_location=device)
+            reloaded_optimizer_state = torch.load(optimizer_payload, map_location="cpu")
         reloaded_candidate_optimizer = torch.optim.AdamW(candidate.parameters(), **options)
         reloaded_candidate_optimizer.load_state_dict(reloaded_optimizer_state)
         for original_parameter, reloaded_parameter in zip(
