@@ -139,15 +139,22 @@ func runModelGate(context Context, args []string, stdout, stderr io.Writer) erro
 	if err != nil {
 		return err
 	}
+	return writeGateResult(context, stdout, inspection.Model.Name, output, gate)
+}
+
+func writeGateResult(context Context, stdout io.Writer, name, output string, gate evaluation.GateReport) error {
 	if context.JSON {
-		return writeJSON(stdout, struct {
+		if err := writeJSON(stdout, struct {
 			Output string                `json:"output"`
 			Gate   evaluation.GateReport `json:"gate"`
-		}{output, gate})
+		}{output, gate}); err != nil {
+			return err
+		}
+	} else {
+		fmt.Fprintf(stdout, "wrote evaluation gate to %s (passed: %t)\n", output, gate.Promotion.Passed)
 	}
-	fmt.Fprintf(stdout, "wrote evaluation gate to %s (passed: %t)\n", output, gate.Promotion.Passed)
 	if !gate.Promotion.Passed {
-		return fmt.Errorf("model %s did not pass evaluation promotion gates", inspection.Model.Name)
+		return fmt.Errorf("model %s did not pass evaluation promotion gates", name)
 	}
 	return nil
 }

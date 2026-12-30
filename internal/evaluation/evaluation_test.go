@@ -7,6 +7,7 @@ package evaluation
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,4 +116,21 @@ func evaluationBOM(t *testing.T, limit OverlapLimit) BOM {
 		t.Fatal(err)
 	}
 	return bom
+}
+
+func TestResultRequiresExplicitValue(t *testing.T) {
+	for _, input := range []string{
+		`{"metric":"loss"}`,
+		`{"metric":"loss","value":null}`,
+		`{"metric":"loss","value":0,"unexpected":true}`,
+	} {
+		var result Result
+		if err := json.Unmarshal([]byte(input), &result); err == nil {
+			t.Errorf("accepted %s", input)
+		}
+	}
+	var result Result
+	if err := json.Unmarshal([]byte(`{"metric":"loss","value":0}`), &result); err != nil || result.Metric != "loss" || result.Value != 0 {
+		t.Fatalf("explicit zero: %+v, err=%v", result, err)
+	}
 }
