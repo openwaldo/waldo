@@ -510,6 +510,11 @@ class Trainer:
                 # Replay only fast-forwards the data stream. Speed is measured from the next trained step.
                 self.rate_window.restart()
             return
+        # A new best checkpoint is reported before its evaluation. If the worker
+        # stopped between those events, score the restored weights before training.
+        if self.resume and self.step_number == self.resume["step"] and self.evaluation_due():
+            self.record_evaluation(None)
+            self.last_step_finished = time.perf_counter()
         step_started = time.perf_counter()
         self.data_wait_seconds += max(0.0, step_started - self.last_step_finished)
         if self.accumulation_number == 0:
@@ -608,12 +613,7 @@ class Trainer:
                     "eta_seconds": eta,
                 },
             )
-        evaluate_every = self.parameters["evaluate_every"]
-        safety_steps = {1}
-        evaluate_due = bool(self.evaluation_sequences) and (
-            self.step_number in safety_steps or (evaluate_every > 0 and self.step_number % evaluate_every == 0)
-        )
-        if evaluate_due:
+        if self.evaluation_due():
             self.record_evaluation(loss_value)
         due = checkpoint_due(self.step_number, self.parameters["checkpoint_every"], self.saved_at, time.monotonic(),
                              live_setting("training", "checkpoint_minutes"))
@@ -751,6 +751,15 @@ class Trainer:
             total_tokens += float(token_count.item())
         self.model.train()
         return total_loss / total_tokens
+
+    def evaluation_due(self):
+        if not self.evaluation_sequences:
+            return False
+        if self.evaluations and self.evaluations[-1]["step"] >= self.step_number:
+            return False
+        evaluate_every = self.parameters["evaluate_every"]
+        safety_steps = {1}
+        return self.step_number in safety_steps or (evaluate_every > 0 and self.step_number % evaluate_every == 0)
 
     def record_evaluation(self, _training_loss):
         if not self.evaluation_sequences:

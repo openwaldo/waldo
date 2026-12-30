@@ -10,7 +10,9 @@
 
 import ast
 import os
+import time
 import unittest
+from unittest.mock import Mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WORKERS = {
@@ -53,6 +55,37 @@ def rate_namespace(tree, path):
         module_node(tree, ast.ClassDef, "RateWindow", path),
     ]
     return execute(nodes, path, {})
+
+
+class MLXResumeEvaluationTest(unittest.TestCase):
+    def test_recovers_only_missing_scheduled_scores_before_the_next_batch(self):
+        path = WORKERS["mlx"]
+        node = module_node(parse(path), ast.ClassDef, "Trainer", path)
+        # Stop at the first tensor allocation, before training can change the weights.
+        mx = Mock()
+        mx.array.side_effect = StopIteration
+        trainer = execute([node], path, {"mx": mx, "time": time})["Trainer"]
+        for step, every, recorded, expected in (
+            (1, 0, [], True),       # mandatory first evaluation
+            (6, 3, [1, 3], True),  # worker stopped between checkpoint and score
+            (6, 3, [1, 3, 6], False),
+            (5, 3, [1, 3], False),  # checkpoint only
+            (6, 0, [1], False),
+        ):
+            with self.subTest(step=step, every=every, recorded=recorded):
+                worker = trainer.__new__(trainer)
+                worker.resume = {"step": step}
+                worker.step_number, worker.target_steps = step, 10
+                worker.parameters = {"evaluate_every": every}
+                worker.evaluation_sequences = [([1, 2], [1])]
+                worker.evaluations = [{"step": s} for s in recorded]
+                worker.record_evaluation = Mock()
+                worker.batch = [([1, 2], [1], {})]
+                worker.replay_micro_batches = worker.accumulation_number = 0
+                worker.last_step_finished = worker.data_wait_seconds = 0
+                with self.assertRaises(StopIteration):
+                    worker.train_batch()
+                self.assertEqual(worker.record_evaluation.call_count, int(expected))
 
 
 class ResumeProgressAccountingTest(unittest.TestCase):
