@@ -12,7 +12,10 @@ if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
 fi
 
 mlx_python=""
-for candidate in "$(command -v python3 2>/dev/null || true)" /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+# Keep the search order aligned with pythonCandidates in internal/training/mlx.go.
+for candidate in "$(command -v python3 2>/dev/null || true)" \
+                 "$(command -v python 2>/dev/null || true)" \
+                 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
   [ -n "$candidate" ] && [ -x "$candidate" ] || continue
   if "$candidate" -c 'import mlx.core as mx; mx.eval(mx.array([1]))' >/dev/null 2>&1; then
     mlx_python=$candidate
