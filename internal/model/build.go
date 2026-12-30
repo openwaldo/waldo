@@ -547,6 +547,13 @@ func (builder Builder) storeStageSelection(snapshot training.StagePreflight) err
 	if path == "" {
 		return nil
 	}
+	// The stage-selection cache is shared across binaries: older builds read
+	// it with strict JSON and reject fields they do not know. Retention is
+	// not part of evaluation selection, so clear it in the stored copy
+	// (openwaldo/waldo#66 compat, found by omribz156 on this PR).
+	stored := snapshot
+	stored.Parameters.KeepLastCheckpoints = 0
+	snapshot = stored
 	return writeJSONAtomic(path, snapshot)
 }
 
