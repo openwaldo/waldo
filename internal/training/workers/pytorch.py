@@ -878,26 +878,32 @@ class Trainer:
                 self.train_batch()
 
     def add_prepared_sequence(self, sequence):
-        if not self.distributed:
-            raise ValueError("prepared rank sequence requires distributed training")
+        if self.replay_micro_batches > 0:
+            # WALDO's prepared stream starts at the exact checkpoint boundary,
+            # so Python must not consume the already-trained prefix again.
+            self.replay_micro_batches = 0
+            self.replay_total_micro_batches = 0
+            self.rate_window.restart()
         ordinal = int(sequence["ordinal"])
-        local_world = int(os.environ.get("LOCAL_WORLD_SIZE", "1"))
-        node_rank = int(os.environ.get("GROUP_RANK", "0"))
-        owner = ordinal % self.world_size
-        if owner // local_world != node_rank:
-            raise ValueError(f"prepared sequence {ordinal} was delivered to the wrong node")
-        if owner == self.rank:
-            tokens = [int(token) for token in sequence["tokens"]]
-            target_mask = [float(value) for value in sequence["loss_mask"]]
-            window = self.sequence_length + 1
-            if len(tokens) > window or len(target_mask) != len(tokens) - 1:
-                raise ValueError(f"prepared sequence {ordinal} has invalid dimensions")
-            padded = tokens + [self.tokenizer.pad_id] * (window - len(tokens))
-            mask = target_mask + [0.0] * (self.sequence_length - len(target_mask))
-            self.batch.append((padded, mask, sequence.get("consumption", {})))
+        if self.distributed:
+            local_world = int(os.environ.get("LOCAL_WORLD_SIZE", "1"))
+            node_rank = int(os.environ.get("GROUP_RANK", "0"))
+            owner = ordinal % self.world_size
+            if owner // local_world != node_rank:
+                raise ValueError(f"prepared sequence {ordinal} was delivered to the wrong node")
+            if owner != self.rank:
+                return
+        tokens = [int(token) for token in sequence["tokens"]]
+        target_mask = [float(value) for value in sequence["loss_mask"]]
+        window = self.sequence_length + 1
+        if len(tokens) > window or len(target_mask) != len(tokens) - 1:
+            raise ValueError(f"prepared sequence {ordinal} has invalid dimensions")
+        padded = tokens + [self.tokenizer.pad_id] * (window - len(tokens))
+        mask = target_mask + [0.0] * (self.sequence_length - len(target_mask))
+        self.batch.append((padded, mask, sequence.get("consumption", {})))
 
     def finish_prepared_micro_batch(self):
-        if not self.distributed or len(self.batch) != self.batch_size:
+        if len(self.batch) != self.batch_size:
             raise ValueError(
                 f"rank {self.rank} assembled {len(self.batch)} prepared sequences; expected {self.batch_size}"
             )

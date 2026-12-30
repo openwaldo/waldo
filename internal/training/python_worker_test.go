@@ -7,6 +7,7 @@ package training
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,215 @@ import (
 	"testing"
 	"time"
 )
+
+func TestSingleNodeResumeUsesPreparedCacheAndSeeks(t *testing.T) {
+	parameters, err := ResolveParameters(Parameters{Steps: 3, BatchSize: 4, SequenceLength: 2, LearningRate: 0.001})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := make([]int, 24)
+	for index := range tokens {
+		tokens[index] = index + 10
+	}
+	record := Record{ID: "one", Tokens: tokens, LossMask: make([]bool, len(tokens)+1), Corpus: "corpus"}
+	for index := range record.LossMask {
+		record.LossMask[index] = true
+	}
+	events := make(chan Event, 8)
+	request := Request{
+		RunBOMSHA256: strings.Repeat("f", 64), Parameters: parameters,
+		Parallelism:            Parallelism{DataPlane: DataPlaneLocal},
+		Records:                staticRecordSource{record},
+		PreparedCacheDirectory: t.TempDir(), PreparedCacheMaxBytes: 1 << 20,
+		Report: func(event Event) { events <- event },
+	}
+	begin := workerBeginFromRequest(request)
+	if begin.Parallelism.WorldSize != 0 || begin.Parallelism.GPUsPerNode != 0 {
+		t.Fatalf("single-node parallelism = %+v, want default topology", begin.Parallelism)
+	}
+	foreground, stopFresh, err := startPreparedCacheBuilder(context.Background(), request, begin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if foreground.PreparedCacheDirectory != "" || foreground.PreparedIdentity != "" {
+		t.Fatalf("single-node fresh run did not start the parallel prepared cache builder: %+v", foreground)
+	}
+	var fresh bytes.Buffer
+	if err := WriteWorkerInput(context.Background(), &fresh, foreground, request.Records, nil); err != nil {
+		stopFresh()
+		t.Fatal(err)
+	}
+	if strings.Contains(fresh.String(), `"kind":"record"`) || !strings.Contains(fresh.String(), `"kind":"sequence"`) {
+		stopFresh()
+		t.Fatalf("single-node fresh stream did not use prepared sequences: %s", fresh.String())
+	}
+	persisted := false
+	deadline := time.After(5 * time.Second)
+	for !persisted {
+		select {
+		case event := <-events:
+			if strings.Contains(event.Message, "persisted and indexed") {
+				persisted = true
+			}
+		case <-deadline:
+			stopFresh()
+			t.Fatal("single-node parallel prepared cache did not complete")
+		}
+	}
+	stopFresh()
+	ready, err := preparedCacheReady(begin)
+	if err != nil || !ready {
+		t.Fatalf("single-node prepared cache ready=%t err=%v", ready, err)
+	}
+	begin.Resume = &WorkerResume{Step: 2}
+	request.Resume = &ResumePoint{Step: 2}
+	foreground, stop, err := startPreparedCacheBuilder(context.Background(), request, begin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	seeking := false
+	for !seeking {
+		select {
+		case event := <-events:
+			if strings.Contains(event.Message, "seeking directly") {
+				seeking = true
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("single-node resume did not report seeking directly on the prepared stream")
+		}
+	}
+	var resumed bytes.Buffer
+	if err := WriteWorkerInput(context.Background(), &resumed, foreground, refusingRecordSource{}, nil); err != nil {
+		t.Fatalf("single-node resume reopened the record stream: %v", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(resumed.Bytes()))
+	var ordinals []int64
+	boundaries := 0
+	for {
+		var frame WorkerInputFrame
+		if err := decoder.Decode(&frame); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			t.Fatal(err)
+		}
+		switch frame.Kind {
+		case "sequence":
+			ordinals = append(ordinals, frame.Sequence.Ordinal)
+		case "micro_batch_end":
+			boundaries++
+		case "record":
+			t.Fatal("single-node resume streamed a full record frame")
+		}
+	}
+	if len(ordinals) != 4 || ordinals[0] != 8 || ordinals[3] != 11 || boundaries != 1 {
+		t.Fatalf("single-node resumed stream ordinals=%v boundaries=%d", ordinals, boundaries)
+	}
+	assertPreparedStreamClearsWorkerReplay(t)
+}
+
+const workerPreparedStreamCheck = `import ast
+import os
+import sys
+
+
+def trainer_methods(path, names):
+    with open(path, encoding="utf-8") as stream:
+        tree = ast.parse(stream.read(), filename=path)
+    trainer = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Trainer")
+    methods = {node.name: node for node in trainer.body if isinstance(node, ast.FunctionDef)}
+    module = ast.Module(body=[methods[name] for name in names], type_ignores=[])
+    ast.fix_missing_locations(module)
+    namespace = {"os": os}
+    exec(compile(module, path, "exec"), namespace)
+    return namespace
+
+
+class RateWindow:
+    def __init__(self):
+        self.restarts = 0
+
+    def restart(self):
+        self.restarts += 1
+
+
+class Tokenizer:
+    pad_id = 0
+
+
+class Fake:
+    batch_size = 2
+    sequence_length = 4
+    tokenizer = Tokenizer()
+
+    def __init__(self, distributed):
+        self.distributed = distributed
+        self.rank = 0
+        self.world_size = 1
+        self.batch = []
+        self.replay_micro_batches = 14
+        self.rate_window = RateWindow()
+        self.train_calls = 0
+
+    def train_batch(self, final=False):
+        self.train_calls += 1
+        self.batch = []
+
+
+def check_worker(path, worker, distributed):
+    namespace = trainer_methods(path, ("add_prepared_sequence", "finish_prepared_micro_batch"))
+    add = namespace["add_prepared_sequence"]
+    finish = namespace["finish_prepared_micro_batch"]
+    fake = Fake(distributed)
+    if worker == "pytorch":
+        fake.replay_total_micro_batches = 14
+    first = {"ordinal": 8, "tokens": [1, 2, 3, 4, 5], "loss_mask": [True, False, True, True], "consumption": {"corpus": 3}}
+    second = {"ordinal": 9, "tokens": [6, 7, 8, 9, 10], "loss_mask": [True, True, True, True], "consumption": {"corpus": 4}}
+    add(fake, first)
+    if fake.replay_micro_batches != 0 or fake.rate_window.restarts != 1:
+        raise AssertionError(f"{worker}: prepared stream did not clear checkpoint replay")
+    if worker == "pytorch" and fake.replay_total_micro_batches != 0:
+        raise AssertionError("pytorch: prepared stream kept the replay total")
+    add(fake, second)
+    if len(fake.batch) != 2:
+        raise AssertionError(f"{worker}: prepared sequences were not batched")
+    finish(fake)
+    if fake.train_calls != 1:
+        raise AssertionError(f"{worker}: prepared micro-batch boundary did not train")
+    if fake.batch:
+        raise AssertionError(f"{worker}: prepared micro-batch boundary left sequences buffered")
+
+
+check_worker(sys.argv[1], "pytorch", False)
+check_worker(sys.argv[2], "mlx", True)
+print("ok")
+`
+
+func assertPreparedStreamClearsWorkerReplay(t *testing.T) {
+	t.Helper()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is not available")
+	}
+	directory := t.TempDir()
+	pytorchPath := filepath.Join(directory, "pytorch.py")
+	mlxPath := filepath.Join(directory, "mlx.py")
+	scriptPath := filepath.Join(directory, "check_workers.py")
+	if err := os.WriteFile(pytorchPath, pyTorchWorker, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mlxPath, mlxWorker, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scriptPath, []byte(workerPreparedStreamCheck), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output, err := exec.Command(python, scriptPath, pytorchPath, mlxPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("worker prepared-stream check: %v\n%s", err, output)
+	}
+}
 
 func TestPreparedCacheBuildsInParallelWithFreshTraining(t *testing.T) {
 	parameters, err := ResolveParameters(Parameters{Steps: 1, BatchSize: 2, SequenceLength: 2, LearningRate: 0.001})

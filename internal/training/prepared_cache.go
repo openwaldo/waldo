@@ -392,12 +392,42 @@ func (writer *preparedCacheWriter) Abort() {
 	}
 }
 
+func preparedStreamTopology(begin WorkerBegin) (int, int) {
+	worldSize, gpusPerNode := begin.Parallelism.WorldSize, begin.Parallelism.GPUsPerNode
+	if worldSize <= 0 {
+		worldSize = 1
+	}
+	if gpusPerNode <= 0 && worldSize == 1 {
+		gpusPerNode = 1
+	}
+	return worldSize, gpusPerNode
+}
+
+// usesPreparedSequenceStream reports whether the worker receives the compact
+// prepared sequence stream. Multi-node node-local training and single-node
+// training use it, so checkpoint resume can seek directly instead of replaying
+// the full record stream. The legacy rank-zero broadcast data plane still
+// forwards records to every distributed rank.
+func usesPreparedSequenceStream(begin WorkerBegin) bool {
+	switch begin.Parallelism.DataPlane {
+	case DataPlaneNodeLocal, DataPlaneLocal:
+		return true
+	case DataPlaneRankZero:
+		return false
+	}
+	if begin.Parallelism.WorldSize == 1 {
+		return true
+	}
+	return begin.PreparedCacheDirectory != "" && begin.PreparedIdentity != ""
+}
+
 func preparedCacheReady(begin WorkerBegin) (bool, error) {
 	if begin.PreparedCacheDirectory == "" || begin.PreparedIdentity == "" {
 		return false, nil
 	}
+	worldSize, gpusPerNode := preparedStreamTopology(begin)
 	directory := filepath.Join(begin.PreparedCacheDirectory, begin.PreparedIdentity, fmt.Sprintf("node-%d", begin.DataNodeRank))
-	_, err := loadPreparedCache(directory, begin.PreparedIdentity, begin.PreparedBOMSHA256, begin.DataNodeRank, begin.Parallelism.WorldSize, begin.Parallelism.GPUsPerNode, begin.Parameters.BatchSize/begin.Parameters.GradientAccumulation, false)
+	_, err := loadPreparedCache(directory, begin.PreparedIdentity, begin.PreparedBOMSHA256, begin.DataNodeRank, worldSize, gpusPerNode, begin.Parameters.BatchSize/begin.Parameters.GradientAccumulation, false)
 	if os.IsNotExist(err) {
 		return false, nil
 	}

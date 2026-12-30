@@ -314,7 +314,7 @@ func tokenizedWorkerSources(request Request) (RecordSource, RecordSource, error)
 
 func startPreparedCacheBuilder(ctx context.Context, request Request, begin WorkerBegin) (WorkerBegin, func(), error) {
 	noop := func() {}
-	if begin.Parallelism.DataPlane != DataPlaneNodeLocal || begin.PreparedCacheDirectory == "" || begin.PreparedIdentity == "" {
+	if !usesPreparedSequenceStream(begin) || begin.PreparedCacheDirectory == "" || begin.PreparedIdentity == "" {
 		return begin, noop, nil
 	}
 	ready, err := preparedCacheReady(begin)

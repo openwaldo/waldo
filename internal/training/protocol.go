@@ -165,7 +165,7 @@ func writeWorkerInputUntil(ctx context.Context, output io.Writer, begin WorkerBe
 	if begin.EvaluateOnly || (begin.Resume != nil && begin.Resume.Step == begin.Parameters.Steps) {
 		return encoder.Encode(WorkerInputFrame{Kind: "end", Schema: WorkerProtocolSchema})
 	}
-	if begin.Parallelism.DataPlane == DataPlaneNodeLocal {
+	if usesPreparedSequenceStream(begin) {
 		if err := writePreparedSequences(ctx, encoder, begin, records, stopRecords); err != nil {
 			return err
 		}
@@ -187,9 +187,8 @@ func writeWorkerInputUntil(ctx context.Context, output io.Writer, begin WorkerBe
 }
 
 func writePreparedSequences(ctx context.Context, encoder *json.Encoder, begin WorkerBegin, records RecordSource, stopRecords <-chan struct{}) error {
-	worldSize := begin.Parallelism.WorldSize
-	GPUsPerNode := begin.Parallelism.GPUsPerNode
-	if worldSize < 2 || GPUsPerNode < 1 || worldSize%GPUsPerNode != 0 || begin.DataNodeRank < 0 || begin.DataNodeRank >= worldSize/GPUsPerNode {
+	worldSize, GPUsPerNode := preparedStreamTopology(begin)
+	if worldSize < 1 || GPUsPerNode < 1 || worldSize%GPUsPerNode != 0 || begin.DataNodeRank < 0 || begin.DataNodeRank >= worldSize/GPUsPerNode {
 		return fmt.Errorf("invalid node-local prepared-data topology")
 	}
 	resumeSequences := int64(0)
