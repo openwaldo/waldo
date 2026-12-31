@@ -635,8 +635,17 @@ func loadPreparedCache(directory, identity, bomSHA256 string, nodeRank, worldSiz
 	if decoder.Decode(&struct{}{}) != io.EOF {
 		return preparedCacheManifest{}, fmt.Errorf("unexpected content after prepared cache manifest")
 	}
-	if manifest.Kind != "openwaldo-prepared-sequences" || manifest.Schema < 1 || manifest.Schema > 3 || manifest.Identity != identity || manifest.NodeRank != nodeRank || manifest.WorldSize != worldSize || manifest.GPUsPerNode != GPUsPerNode || manifest.GlobalMicroBatch != globalMicroBatch || manifest.Sequences < 1 || len(manifest.Chunks) == 0 {
+	if manifest.Kind != "openwaldo-prepared-sequences" || manifest.Schema < 1 || manifest.Schema > 3 || manifest.Identity != identity || manifest.NodeRank != nodeRank || manifest.WorldSize != worldSize || manifest.GPUsPerNode != GPUsPerNode || manifest.GlobalMicroBatch != globalMicroBatch {
 		return preparedCacheManifest{}, fmt.Errorf("prepared cache manifest identity differs")
+	}
+	if manifest.Sequences < 1 || len(manifest.Chunks) == 0 {
+		// A partial first batch can end before this node's first ordinal.
+		// Its schema-3 cache then contains only the manifest.
+		firstLocal := int64(nodeRank * GPUsPerNode)
+		if manifest.Schema != 3 || manifest.Sequences != 0 || len(manifest.Chunks) != 0 ||
+			manifest.GlobalSequences < 1 || manifest.GlobalSequences > firstLocal || firstLocal >= int64(worldSize) {
+			return preparedCacheManifest{}, fmt.Errorf("invalid empty prepared cache partition")
+		}
 	}
 	if manifest.Schema == 3 && (!validPreparedSHA256(bomSHA256) || manifest.BOMSHA256 != bomSHA256 || manifest.Format != "compact-binary-v1") {
 		return preparedCacheManifest{}, fmt.Errorf("prepared cache manifest Run BOM binding differs")

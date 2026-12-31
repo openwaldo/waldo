@@ -1886,6 +1886,47 @@ func TestPreparedSequenceCachePreservesPartialGlobalBatchBoundary(t *testing.T) 
 	}
 }
 
+func TestPreparedSequenceCacheAllowsEmptySecondaryPartition(t *testing.T) {
+	parameters, err := ResolveParametersForSteps(Parameters{Epochs: 1, BatchSize: 2, SequenceLength: 2, LearningRate: 0.001}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first window has no supervised targets. Only node 0 owns a sequence.
+	record := Record{ID: "one", Tokens: []int{10, 11, 12, 13}, LossMask: []bool{false, false, false, true, true}, Corpus: "corpus"}
+	begin := WorkerBegin{
+		Parameters: parameters, Tokenizer: TokenizerSpec{EOSID: 2}, DataNodeRank: 1,
+		Parallelism:            Parallelism{WorldSize: 2, GPUsPerNode: 1, DataPlane: DataPlaneNodeLocal},
+		PreparedCacheDirectory: t.TempDir(), PreparedIdentity: strings.Repeat("c", 64), PreparedBOMSHA256: strings.Repeat("f", 64),
+	}
+	var first, retry bytes.Buffer
+	if err := WriteWorkerInput(t.Context(), &first, begin, staticRecordSource{record}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := preparedCacheReady(begin); err != nil || !ready {
+		t.Fatalf("empty secondary cache ready=%t err=%v", ready, err)
+	}
+	if err := WriteWorkerInput(t.Context(), &retry, begin, refusingRecordSource{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(first.Bytes(), retry.Bytes()) || strings.Contains(retry.String(), `"kind":"sequence"`) || strings.Contains(retry.String(), `"kind":"micro_batch_end"`) {
+		t.Fatalf("unexpected secondary stream: %s", retry.String())
+	}
+
+	// Two global sequences would require a real sequence on node 1.
+	begin.PreparedCacheDirectory = t.TempDir()
+	writer, err := newPreparedCacheWriter(begin.PreparedCacheDirectory, begin.PreparedIdentity, begin.PreparedBOMSHA256, 1, 2, 1, 2, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Abort()
+	if err := writer.Commit(2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := preparedCacheReady(begin); err == nil {
+		t.Fatal("accepted a missing local sequence")
+	}
+}
+
 func TestPreparedSequenceCacheStopsAtByteLimit(t *testing.T) {
 	parameters, err := ResolveParameters(Parameters{Steps: 1, BatchSize: 2, SequenceLength: 2, LearningRate: 0.001})
 	if err != nil {
