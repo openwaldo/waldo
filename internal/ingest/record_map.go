@@ -230,7 +230,7 @@ func streamMappedJSONL(ctx context.Context, plan Plan, input PlanInput, emit fun
 			return fmt.Errorf("line %d: %w", line, err)
 		}
 		object, ok := raw.(map[string]any)
-		if !ok {
+		if !ok || decoder.InputOffset() != int64(len(data)) {
 			_ = reader.Close()
 			return fmt.Errorf("line %d must be one JSON object", line)
 		}
