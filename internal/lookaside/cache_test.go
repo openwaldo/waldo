@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -79,6 +80,37 @@ func TestFetchReportsDownloadAndCacheVerificationBytes(t *testing.T) {
 	}
 }
 
+func TestCacheVerificationLeaseSurvivesConcurrentPurge(t *testing.T) {
+	content := "verified while purge runs"
+	digest := digestOf(content)
+	cache, err := NewCache(t.TempDir(), &http.Client{Transport: &fakeTransport{content: content}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := cache.Fetch(context.Background(), "https://objects.example/item", digest, int64(len(content)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	if _, err := cache.FetchWithProgress(context.Background(), "https://objects.example/item", digest, int64(len(content)), func(event FetchProgress) {
+		if called || event.Phase != "cache" {
+			return
+		}
+		called = true
+		if purged, err := cache.PurgeUsed(); err != nil || purged.Objects != 0 {
+			t.Fatalf("PurgeUsed() during verification = %+v, %v", purged, err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("cache verification did not report progress")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("verified object was removed: %v", err)
+	}
+}
+
 func TestFetchRejectsWrongDigestWithoutCacheEntry(t *testing.T) {
 	cache, err := NewCache(t.TempDir(), &http.Client{Transport: &fakeTransport{content: "wrong"}})
 	if err != nil {
@@ -91,6 +123,50 @@ func TestFetchRejectsWrongDigestWithoutCacheEntry(t *testing.T) {
 	path, _ := cache.Path(digest)
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("invalid object was left at cache path: %v", err)
+	}
+}
+
+func TestFetchStopsAtDeclaredSizeBoundary(t *testing.T) {
+	reader := &countingReadCloser{reader: io.LimitReader(zeroReader{}, 1<<20)}
+	cache, err := NewCache(t.TempDir(), &http.Client{Transport: bodyTransport{body: reader}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.Fetch(context.Background(), "https://objects.example/oversized", strings.Repeat("0", 64), 1024); err == nil || !strings.Contains(err.Error(), "size mismatch") {
+		t.Fatalf("Fetch() error = %v", err)
+	}
+	if reader.read != 1025 {
+		t.Fatalf("source bytes read = %d, want 1025", reader.read)
+	}
+}
+
+func TestFetchBoundsReferenceWithoutEncodedSize(t *testing.T) {
+	reader := &countingReadCloser{reader: io.LimitReader(zeroReader{}, MaximumUnknownObjectBytes+4096)}
+	cache, err := NewCache(t.TempDir(), &http.Client{Transport: bodyTransport{body: reader}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.Fetch(context.Background(), "https://objects.example/unknown-size", strings.Repeat("0", 64), 0); err == nil || !strings.Contains(err.Error(), "references without an encoded size") {
+		t.Fatalf("Fetch() error = %v", err)
+	}
+	if reader.read != MaximumUnknownObjectBytes+1 {
+		t.Fatalf("source bytes read = %d, want %d", reader.read, MaximumUnknownObjectBytes+1)
+	}
+}
+
+func TestFetchRejectsPreCanceledLocalSource(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "object")
+	if err := os.WriteFile(source, []byte("content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cache, err := NewCache(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.Fetch(ctx, source, digestOf("content"), 7); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Fetch() error = %v, want context.Canceled", err)
 	}
 }
 
@@ -138,6 +214,44 @@ func TestPurgeUsedRemovesSuccessfulFetches(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("fetched cache object remains: %v", err)
+	}
+}
+
+func TestLeaseProtectsObjectFromPurgeAndPrune(t *testing.T) {
+	root := t.TempDir()
+	content := "leased object"
+	digest := digestOf(content)
+	cache, err := NewCache(root, &http.Client{Transport: &fakeTransport{content: content}}, WithPersistentStorage(t.TempDir(), 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := cache.Fetch(context.Background(), "https://objects.example/item", digest, int64(len(content)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := cache.AcquireLease(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if purged, err := cache.PurgeUsed(); err != nil || purged.Objects != 0 {
+		t.Fatalf("leased PurgeUsed() = %+v, %v", purged, err)
+	}
+	cache.mu.Lock()
+	delete(cache.used, path)
+	cache.mu.Unlock()
+	if err := cache.prune(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("leased object was removed: %v", err)
+	}
+	release()
+	cache.markUsed(path)
+	if purged, err := cache.PurgeUsed(); err != nil || purged.Objects != 1 {
+		t.Fatalf("released PurgeUsed() = %+v, %v", purged, err)
+	}
+	if _, err := cache.AcquireLease(filepath.Join(root, "not-an-object")); err == nil {
+		t.Fatal("AcquireLease accepted an invalid cache path")
 	}
 }
 
@@ -436,6 +550,32 @@ func TestProbeLocalFileUsesStat(t *testing.T) {
 type fakeTransport struct {
 	content  string
 	requests int
+}
+
+type bodyTransport struct{ body io.ReadCloser }
+
+func (transport bodyTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: transport.body, Header: make(http.Header)}, nil
+}
+
+type countingReadCloser struct {
+	reader io.Reader
+	read   int64
+}
+
+func (reader *countingReadCloser) Read(buffer []byte) (int, error) {
+	n, err := reader.reader.Read(buffer)
+	reader.read += int64(n)
+	return n, err
+}
+
+func (*countingReadCloser) Close() error { return nil }
+
+type zeroReader struct{}
+
+func (zeroReader) Read(buffer []byte) (int, error) {
+	clear(buffer)
+	return len(buffer), nil
 }
 
 type failingTransport struct{}

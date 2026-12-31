@@ -30,6 +30,12 @@ experiments over the same immutable corpus may set
 verified objects and `lookaside.cache.max-size` bounds the retained working
 set. Multi-host launch propagates the rank-0 policy and bound to workers.
 
+Amended 2026-12-31: asynchronous in-process consumers may acquire a validated
+lease on a verified cache object. Purging and LRU pruning serialize their
+lease check with removal and leave leased objects in place until the consumer
+releases them. Leases are intentionally local to one `Cache` instance; they do
+not replace coordination between processes sharing a cache directory.
+
 ## Consequences
 
 - Successful audit, verification, export, calibration, and training release
