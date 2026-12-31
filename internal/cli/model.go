@@ -2360,6 +2360,35 @@ func compactDuration(seconds int64) string {
 	}
 }
 
+// An older automatic plan omitted one target per record per epoch. If that
+// changed the schedule, retrying the same command would start a new run.
+func checkAutomaticRetry(inspection model.Inspection, prepared model.PreparedStage) error {
+	n := len(inspection.RunBOMs)
+	if n == 0 {
+		return nil
+	}
+	last, prior := inspection.Runs[n-1], inspection.RunBOMs[n-1]
+	if last.State != model.RunInterrupted || last.Progress == nil || len(last.Progress.Checkpoints) == 0 ||
+		prior.Stage != prepared.Stage.Name || prior.StageType != prepared.Stage.Type || prior.Objective != prepared.Stage.Objective {
+		return nil
+	}
+	old, next := prior.Parameters, prepared.Stage.Parameters
+	if old.Steps >= next.Steps || old.Epochs != next.Epochs || old.BatchSize != next.BatchSize || old.SequenceLength != next.SequenceLength ||
+		old.LearningRate != next.LearningRate || old.Seed != next.Seed {
+		return nil
+	}
+	// Compare the persisted representation, which can omit empty slices.
+	previous, err := json.Marshal(prior.CorpusBOM)
+	if err != nil {
+		return err
+	}
+	current, err := json.Marshal(prepared.BOM)
+	if err != nil || !bytes.Equal(previous, current) {
+		return err
+	}
+	return fmt.Errorf("interrupted run %s used %d steps, but continuous byte packing now requires %d; resume with the original WALDO binary", prior.ID, old.Steps, next.Steps)
+}
+
 func prepareDefaultTrainingStage(context Context, inspection model.Inspection, paths []string, epochs int64, batch int64, learningRate float64, seed uint64, audit bool, cache *lookaside.Cache, progress io.Writer) (model.PreparedStage, error) {
 	architecture := inspection.Model.Architecture
 	if architecture.Tokenizer.Name != "byte" || architecture.Tokenizer.Revision != training.ByteTokenizerRevision || architecture.VocabularySize != 259 {
@@ -2412,6 +2441,9 @@ func prepareDefaultTrainingStage(context Context, inspection model.Inspection, p
 		steps++
 	}
 	prepared.Stage.Parameters.Steps = steps
+	if err := checkAutomaticRetry(inspection, prepared); err != nil {
+		return model.PreparedStage{}, err
+	}
 	epochLabel := "epochs"
 	if epochs == 1 {
 		epochLabel = "epoch"

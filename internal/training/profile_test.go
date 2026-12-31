@@ -257,8 +257,45 @@ func TestRecordPartitionPinsAndExcludesHeldOutRecords(t *testing.T) {
 			t.Fatalf("held-out record %s appears in training", key)
 		}
 	}
-	if targets, err := first.TrainingByteTargets(context.Background()); err != nil || targets <= 0 {
-		t.Fatalf("training targets = %d, err = %v", targets, err)
+	want := int64(len(trainingIDs)*(len(texts[0])+1) - 1)
+	if targets, err := first.TrainingByteTargets(context.Background()); err != nil || targets != want {
+		t.Fatalf("training targets = %d, err = %v, want %d", targets, err, want)
+	}
+}
+
+func TestTrainingByteTargetsMatchContinuousPacking(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		texts  []string
+		epochs int64
+		want   int64
+	}{
+		{"one byte predicts EOS", []string{"a"}, 1, 1},
+		{"EOS in final partial window", []string{"abcdefghi"}, 1, 9},
+		{"across records and epochs", []string{"ab", "cd"}, 2, 11},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			zero := 0.0
+			parameters, err := ResolveParameters(Parameters{
+				Steps: 1, Epochs: tc.epochs, BatchSize: 1, SequenceLength: 8,
+				LearningRate: 0.001, EvaluationFraction: &zero,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			partition, err := NewRecordPartition([]Input{writeTrainingShard(t, tc.texts)}, parameters)
+			if err != nil {
+				t.Fatal(err)
+			}
+			targets, err := partition.TrainingByteTargets(context.Background())
+			if err != nil || targets != tc.want {
+				t.Fatalf("training targets = %d, err = %v, want %d", targets, err, tc.want)
+			}
+			steps, err := partition.TrainingSteps(context.Background())
+			if err != nil || steps != (targets+7)/8 {
+				t.Fatalf("packed steps = %d, err = %v for %d targets", steps, err, targets)
+			}
+		})
 	}
 }
 
