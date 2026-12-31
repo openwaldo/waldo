@@ -97,6 +97,54 @@ func TestProbePathsDetectsJSONObjectLargerThanSample(t *testing.T) {
 	}
 }
 
+func TestProbePathsDetectsPlainJSONLWithLargeRecords(t *testing.T) {
+	const prefix = `{"text":"`
+	for _, test := range []struct {
+		name, before string
+		want         int
+	}{
+		{"first", "", 1},
+		{"second", "{\"text\":\"first\"}\n", 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Split a UTF-8 rune across the probe boundary.
+			text := strings.Repeat("a", probeBytes-len(test.before)-len(prefix)-1) + "é"
+			path := filepath.Join(t.TempDir(), "large.JSONL")
+			writeProbeFile(t, path, test.before+prefix+text+"\"}\n")
+			plan := mappedFixturePlan(t, path, InputProfile{
+				Format: "jsonl", Type: ProfileRecordMap, Fields: ProfileFields{Text: []string{"text"}},
+			})
+			rows := collectMappedRows(t, plan)
+			if len(rows) != test.want || rows[test.want-1].Text != text {
+				t.Fatalf("got %d rows, want %d with intact final text", len(rows), test.want)
+			}
+		})
+	}
+}
+
+func TestProbePathsRequiresPlainJSONLObjectPrefix(t *testing.T) {
+	long := strings.Repeat("a", probeBytes)
+	for name, contents := range map[string]string{
+		"complete file":   `{"text":"unfinished`,
+		"invalid object":  "{not json" + long,
+		"incomplete line": "{\"text\":\n" + long,
+		"array":           `[{"text":"` + long + `"}]`,
+		"invalid UTF-8":   "{\"text\":\"\xff" + long + "\"}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "bad.jsonl")
+			writeProbeFile(t, path, contents)
+			probe, err := ProbePaths(t.Context(), []string{path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if probe.Artifacts[0].Format == "jsonl" {
+				t.Fatalf("unexpected JSONL detection: %+v", probe.Artifacts[0])
+			}
+		})
+	}
+}
+
 func TestNewPlanPinsMappingsAndIdentity(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "input.parquet")
