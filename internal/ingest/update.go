@@ -52,6 +52,7 @@ func preserveSourceContext(existing, fresh []index.Source) []index.Source {
 			prior.License = fresh[position].License
 			prior.LicenseEvidence = fresh[position].LicenseEvidence
 			prior.Content = fresh[position].Content
+			prior.InputFormats = fresh[position].InputFormats
 			prior.Acquisition = fresh[position].Acquisition
 			prior.SHA256 = fresh[position].SHA256
 			prior.Files = fresh[position].Files
