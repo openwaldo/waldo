@@ -21,7 +21,7 @@ const userAssistantJinja = `{%- set start = 0 %}
 {%- endif %}
 {%- endif %}
 {%- for message in messages[start:] %}
-{{- '\n\n' }}
+{%- if tools or not loop.first %}{{ '\n\n' }}{%- endif %}
 {%- if message['role'] == 'assistant' %}
 {{- 'Assistant:' + message['content'] }}{%- if message['tool_calls'] %}{{ message['tool_calls'] | tojson }}{%- endif %}
 {%- elif message['role'] == 'tool' %}
