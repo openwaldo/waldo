@@ -98,3 +98,66 @@ func TestByteBPEArtifactSchemaFixture(t *testing.T) {
 		t.Fatalf("artifact fixture changed: %+v", artifact)
 	}
 }
+
+func TestByteBPEChunkBoundaries(t *testing.T) {
+	sample := "猫猫 aaaaa banana banana bandana     \n\t猫! \t \r\n  aa " + strings.Repeat("a", 65)
+	artifact, err := TrainByteBPE([]Sample{{ID: "sample", Text: sample}}, 300, 1024, strings.Repeat("d", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	codec, err := artifact.Codec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pin token IDs as well as reversibility. Splitting differently can
+	// preserve the original bytes but change the worker's training inputs.
+	for _, test := range []struct {
+		text string
+		want []int
+	}{
+		{"", nil},
+		{"aaaaa aaaaa", []int{260, 100, 290}},
+		{"     \n\t猫!", []int{293, 36}},
+		{"  aa!\xff\t\n ", []int{264, 259, 36, 258, 12, 13, 35}},
+		{strings.Repeat("a", 63) + "猫猫", []int{270, 285, 234, 266, 267}},
+		{strings.Repeat("a", 65), []int{270, 270, 100}},
+	} {
+		got := codec.Encode(test.text)
+		if !reflect.DeepEqual(got, test.want) {
+			t.Fatalf("Encode(%q) = %v, want %v", test.text, got, test.want)
+		}
+		if decoded := codec.Decode(got); decoded != test.text {
+			t.Fatalf("Decode(%v) = %q, want %q", got, decoded, test.text)
+		}
+		if count := codec.Count(test.text); count != len(test.want) {
+			t.Fatalf("Count(%q) = %d, want %d", test.text, count, len(test.want))
+		}
+	}
+}
+
+func BenchmarkByteBPE(b *testing.B) {
+	sample := "Training a tokenizer on mixed text.\n  token_count := len(ids) // Grüße 世界\n"
+	artifact, err := TrainByteBPE([]Sample{{ID: "sample", Text: sample}}, 320, 1024, strings.Repeat("a", 64))
+	if err != nil {
+		b.Fatal(err)
+	}
+	codec, err := artifact.Codec()
+	if err != nil {
+		b.Fatal(err)
+	}
+	text := strings.Repeat(sample, 32)
+	b.Run("Count", func(b *testing.B) {
+		b.SetBytes(int64(len(text)))
+		b.ReportAllocs()
+		for b.Loop() {
+			codec.Count(text)
+		}
+	})
+	b.Run("Encode", func(b *testing.B) {
+		b.SetBytes(int64(len(text)))
+		b.ReportAllocs()
+		for b.Loop() {
+			codec.Encode(text)
+		}
+	})
+}
