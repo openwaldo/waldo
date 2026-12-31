@@ -3,8 +3,41 @@
 # Copyright (c) 2026 Gregory M. Kurtzer
 # SPDX-License-Identifier: Apache-2.0
 
+import math
+
 import mlx.core as mx
 import mlx.nn as nn
+
+
+def stiefel_matrix_mlx(out_dim, in_dim, target_std):
+    """Draw a Haar-uniform semi-orthogonal matrix scaled to exact target RMS."""
+    rows, cols = int(out_dim), int(in_dim)
+    if rows >= cols:
+        sample = mx.random.normal((rows, cols), dtype=mx.float32)
+        q, r = mx.linalg.qr(sample, stream=mx.cpu)
+        diag = mx.diag(r)
+        signs = mx.where(diag >= 0, mx.ones_like(diag), -mx.ones_like(diag))
+        q = q * signs[None, :]
+    else:
+        sample = mx.random.normal((cols, rows), dtype=mx.float32)
+        q, r = mx.linalg.qr(sample, stream=mx.cpu)
+        diag = mx.diag(r)
+        signs = mx.where(diag >= 0, mx.ones_like(diag), -mx.ones_like(diag))
+        q = (q * signs[None, :]).T
+    rms = mx.sqrt(mx.mean(q * q))
+    return q * (target_std / mx.maximum(rms, mx.array(1e-12, dtype=mx.float32)))
+
+
+def orthogonalize_swiglu_up_vs_gate_mlx(w_up, w_gate, eps=1e-12):
+    """Row-wise Gram-Schmidt projection making SwiGLU up rows orthogonal to gate rows."""
+    g = w_gate.astype(mx.float32)
+    u = w_up.astype(mx.float32)
+    dot = mx.sum(u * g, axis=-1, keepdims=True)
+    gnorm2 = mx.maximum(mx.sum(g * g, axis=-1, keepdims=True), mx.array(eps, dtype=mx.float32))
+    u_orth = u - (dot / gnorm2) * g
+    orig_norm = mx.sqrt(mx.sum(u * u, axis=-1, keepdims=True))
+    new_norm = mx.maximum(mx.sqrt(mx.sum(u_orth * u_orth, axis=-1, keepdims=True)), mx.array(eps, dtype=mx.float32))
+    return (u_orth * (orig_norm / new_norm)).astype(w_up.dtype)
 
 
 class Attention(nn.Module):
@@ -112,6 +145,8 @@ class DecoderLM(nn.Module):
             self.output = nn.Linear(hidden, vocabulary, bias=False)
 
     def initialize(self):
+        init_mode = self.architecture.get("initialization", "normal")
+        residual_std = 0.02 / math.sqrt(2 * max(len(self.layers), 1))
         normal = nn.init.normal(mean=0.0, std=0.02)
         self.embedding.weight = normal(self.embedding.weight)
         for layer in self.layers:
@@ -119,11 +154,27 @@ class DecoderLM(nn.Module):
                 projection.weight = normal(projection.weight)
         if not self.tie_embeddings:
             self.output.weight = normal(self.output.weight)
-        if self.architecture.get("initialization", "normal") == "depth-scaled":
-            residual = nn.init.normal(mean=0.0, std=0.02 / (2 * len(self.layers)) ** 0.5)
+        if init_mode == "depth-scaled":
+            residual = nn.init.normal(mean=0.0, std=residual_std)
             for layer in self.layers:
                 layer.attention.o_proj.weight = residual(layer.attention.o_proj.weight)
                 layer.feed_forward.down.weight = residual(layer.feed_forward.down.weight)
+        elif init_mode in ("stiefel-depth-scaled", "axial-crystal"):
+            for layer in self.layers:
+                for projection, std in (
+                    (layer.attention.q_proj, 0.02),
+                    (layer.attention.k_proj, 0.02),
+                    (layer.attention.v_proj, 0.02),
+                    (layer.attention.o_proj, residual_std),
+                    (layer.feed_forward.gate, 0.02),
+                    (layer.feed_forward.up, 0.02),
+                    (layer.feed_forward.down, residual_std),
+                ):
+                    projection.weight = stiefel_matrix_mlx(projection.weight.shape[0], projection.weight.shape[1], std)
+                if init_mode == "axial-crystal":
+                    layer.feed_forward.up.weight = orthogonalize_swiglu_up_vs_gate_mlx(
+                        layer.feed_forward.up.weight, layer.feed_forward.gate.weight
+                    )
 
     def logits(self, value):
         value = self.norm(value)

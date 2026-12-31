@@ -326,6 +326,11 @@ def orthogonalize_swiglu_up_vs_gate_mlx(w_up, w_gate, eps=1e-12):
     return (u_orth * (orig_norm / new_norm)).astype(w_up.dtype)
 
 
+def is_legacy_mlx_flat_optimizer_state(unflattened):
+    """Return True when restored MLX optimizer state comes from a single flat optim.AdamW."""
+    return isinstance(unflattened, dict) and "base" not in unflattened and "residual" not in unflattened
+
+
 class DepthScaledAdamW:
     """Apply depth-matched residual_lr_scale to residual-output projections in MLX."""
 
@@ -861,7 +866,23 @@ class Trainer:
             raise ValueError("MLX checkpoint state does not match the requested run and resume point")
         self.model.load_weights(paths["model.safetensors"])
         optimizer_state = mx.load(paths["optimizer.safetensors"])
-        self.optimizer.state = tree_unflatten(list(optimizer_state.items()))
+        unflattened_optimizer = tree_unflatten(list(optimizer_state.items()))
+        optimizer_parameters = self.parameters["optimizer"]
+        if (
+            isinstance(self.optimizer, DepthScaledAdamW)
+            and optimizer_parameters.get("residual_lr_scale", "") == ""
+            and is_legacy_mlx_flat_optimizer_state(unflattened_optimizer)
+        ):
+            # Legacy depth-scaled checkpoints written before ADR 0093 used a single flat optim.AdamW.
+            # Preserve the flat optimizer layout and flat LR across resumed steps and subsequent checkpoints.
+            self.residual_lr_scale_factor = 1.0
+            self.optimizer = optim.AdamW(
+                learning_rate=self.parameters["learning_rate"],
+                betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
+                eps=optimizer_parameters["epsilon"],
+                weight_decay=optimizer_parameters["weight_decay"],
+            )
+        self.optimizer.state = unflattened_optimizer
         mx.eval(self.model.parameters(), self.optimizer.state)
         mx.random.seed(state["random"]["seed"])
         self.step_number = resume["step"]

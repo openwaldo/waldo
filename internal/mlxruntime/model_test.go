@@ -22,3 +22,16 @@ func TestSharedModelAppliesComposeDropout(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedModelAppliesSeedCrystalInit(t *testing.T) {
+	for _, required := range []string{
+		`def stiefel_matrix_mlx`,
+		`def orthogonalize_swiglu_up_vs_gate_mlx`,
+		`"stiefel-depth-scaled"`,
+		`"axial-crystal"`,
+	} {
+		if !strings.Contains(modelSource, required) {
+			t.Fatalf("shared MLX model does not contain %q", required)
+		}
+	}
+}

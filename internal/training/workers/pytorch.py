@@ -841,25 +841,7 @@ class Trainer:
         self.compiled_model = torch.compile(self.model, dynamic=False) if self.parameters.get("compile", False) else self.model
         optimizer_parameters = self.parameters["optimizer"]
         self.residual_lr_scale_factor = resolve_residual_lr_scale(self.architecture, optimizer_parameters)
-        param_groups = build_optimizer_param_groups(
-            list(self.model.named_parameters()),
-            self.parameters["learning_rate"],
-            optimizer_parameters,
-            self.residual_lr_scale_factor,
-        )
-        if optimizer_parameters["name"] == "muon-adamw":
-            if self.distributed and self.parallelism_strategy != "data-parallel":
-                raise ValueError("muon-adamw currently requires data-parallel placement; sharded Muon is not yet implemented")
-            self.optimizer = MuonAdamW(None, param_groups=param_groups)
-        else:
-            self.optimizer = torch.optim.AdamW(
-                param_groups,
-                lr=self.parameters["learning_rate"],
-                betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
-                eps=optimizer_parameters["epsilon"],
-                weight_decay=optimizer_parameters["weight_decay"],
-                foreach=not self.distributed or self.parallelism_strategy == "data-parallel",
-            )
+        self.optimizer = self._build_optimizer(self.residual_lr_scale_factor)
         scaler_enabled = self.device.type == "cuda" and self.compute_dtype == torch.float16
         if scaler_enabled and self.distributed and self.parallelism_strategy != "data-parallel":
             from torch.distributed.fsdp.sharded_grad_scaler import ShardedGradScaler
@@ -926,6 +908,49 @@ class Trainer:
         with torch.autocast(device_type=self.device.type, dtype=self.compute_dtype, enabled=enabled):
             target = self.compiled_model if compiled and model is self.model else model
             return target(tokens)
+
+    def _build_optimizer(self, residual_lr_scale_factor):
+        optimizer_parameters = self.parameters["optimizer"]
+        param_groups = build_optimizer_param_groups(
+            list(self.model.named_parameters()),
+            self.parameters["learning_rate"],
+            optimizer_parameters,
+            residual_lr_scale_factor,
+        )
+        if optimizer_parameters["name"] == "muon-adamw":
+            if self.distributed and self.parallelism_strategy != "data-parallel":
+                raise ValueError("muon-adamw currently requires data-parallel placement; sharded Muon is not yet implemented")
+            return MuonAdamW(None, param_groups=param_groups)
+        return torch.optim.AdamW(
+            param_groups,
+            lr=self.parameters["learning_rate"],
+            betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
+            eps=optimizer_parameters["epsilon"],
+            weight_decay=optimizer_parameters["weight_decay"],
+            foreach=not self.distributed or self.parallelism_strategy == "data-parallel",
+        )
+
+    def _adapt_optimizer_for_legacy_checkpoint(self, optimizer_state):
+        """Detect pre-ADR-0093 flat-LR optimizer checkpoints when residual_lr_scale was omitted."""
+        if not isinstance(optimizer_state, dict):
+            return
+        optimizer_parameters = self.parameters["optimizer"]
+        if optimizer_parameters.get("residual_lr_scale", "") != "" or self.residual_lr_scale_factor == 1.0:
+            return
+        saved_groups = optimizer_state.get("param_groups")
+        if not isinstance(saved_groups, list):
+            return
+        if len(saved_groups) == len(self.optimizer.param_groups):
+            return
+        flat_groups = build_optimizer_param_groups(
+            list(self.model.named_parameters()),
+            self.parameters["learning_rate"],
+            optimizer_parameters,
+            1.0,
+        )
+        if len(saved_groups) == len(flat_groups):
+            self.residual_lr_scale_factor = 1.0
+            self.optimizer = self._build_optimizer(1.0)
 
     def logical(self, name):
         return "/".join(part for part in (self.artifact_prefix, name) if part)
@@ -1424,6 +1449,7 @@ class Trainer:
         ):
             raise ValueError("PyTorch checkpoint state does not match the requested run, backend, and resume point")
         runtime = torch.load(self.resume_paths["runtime.pt"], map_location="cpu", weights_only=True)
+        self._adapt_optimizer_for_legacy_checkpoint(runtime.get("optimizer"))
         if self.distributed:
             from torch.distributed.checkpoint.state_dict import set_optimizer_state_dict, StateDictOptions
 

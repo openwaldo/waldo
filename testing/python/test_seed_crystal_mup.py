@@ -250,6 +250,151 @@ class SeedCrystalPyTorchGeometryTest(unittest.TestCase):
         offdiag = (gram - torch.eye(8)).abs().max().item()
         self.assertLess(offdiag, 1e-4)
 
+    def test_legacy_depth_scaled_checkpoint_resume_two_restores_bit_identical(self):
+        """Legacy c07ed8a depth-scaled checkpoints (flat LR, omitted residual_lr_scale) must resume bit-identically across two restores."""
+        trainer_ns = load_ast_subset(
+            PYTORCH_WORKER_PATH,
+            {
+                "DEPTH_SCALED_INITS",
+                "RESIDUAL_OUT_SUFFIXES",
+                "is_residual_output_param",
+                "resolve_residual_lr_scale",
+                "build_optimizer_param_groups",
+                "zeropower_via_newton_schulz5",
+                "MuonAdamW",
+                "Trainer",
+            },
+            {
+                "math": math,
+                "torch": torch,
+                "nn": torch.nn,
+                "F": torch.nn.functional,
+                "Optional": __import__("typing").Optional,
+            },
+        )
+        TrainerCls = trainer_ns["Trainer"]
+        arch = {
+            "vocabulary_size": 259,
+            "hidden_size": 16,
+            "intermediate_size": 40,
+            "layers": 2,
+            "attention_heads": 4,
+            "key_value_heads": 2,
+            "dropout": 0.0,
+            "tie_embeddings": True,
+            "qk_normalization": False,
+            "initialization": "depth-scaled",
+        }
+        decoder_cls = self.shared_ns["WALDO_SHARED_DECODER_LM"]
+        lrs = [1e-3, 8e-4, 6e-4]
+        batches = [
+            (torch.randint(0, 259, (2, 8), generator=torch.Generator().manual_seed(10 + s)),
+             torch.randint(0, 259, (2, 8), generator=torch.Generator().manual_seed(20 + s)))
+            for s in range(3)
+        ]
+
+        for opt_name in ("adamw", "muon-adamw"):
+            with self.subTest(optimizer=opt_name):
+                opt_params = {
+                    "name": opt_name,
+                    "beta1": 0.9,
+                    "beta2": 0.95,
+                    "epsilon": 1e-8,
+                    "weight_decay": 0.1,
+                }
+
+                def make_legacy_opt(model):
+                    if opt_name == "muon-adamw":
+                        mats = [p for n, p in model.named_parameters() if p.ndim == 2 and "embedding" not in n and "output" not in n]
+                        adams = [p for n, p in model.named_parameters() if not (p.ndim == 2 and "embedding" not in n and "output" not in n)]
+                        opt = trainer_ns["MuonAdamW"](mats, adams, lr=lrs[0], betas=(0.9, 0.95), eps=1e-8, weight_decay=0.1)
+                        for g in opt.param_groups:
+                            g.pop("lr_scale", None)
+                        return opt
+                    return torch.optim.AdamW(model.parameters(), lr=lrs[0], betas=(0.9, 0.95), eps=1e-8, weight_decay=0.1)
+
+                def run_step(model, opt, step_idx):
+                    x, y = batches[step_idx]
+                    for g in opt.param_groups:
+                        g["lr"] = lrs[step_idx] * g.get("lr_scale", 1.0)
+                    opt.zero_grad(set_to_none=True)
+                    logits = model(x)
+                    loss = torch.nn.functional.cross_entropy(logits.reshape(-1, 259), y.reshape(-1))
+                    loss.backward()
+                    opt.step()
+
+                # 1. Uninterrupted 3-step legacy flat-LR reference
+                torch.manual_seed(101)
+                ref_model = decoder_cls(arch)
+                ref_model.initialize()
+                ref_opt = make_legacy_opt(ref_model)
+                for s in range(3):
+                    run_step(ref_model, ref_opt, s)
+
+                # 2. Save step-1 legacy c07ed8a checkpoint
+                torch.manual_seed(101)
+                leg_model = decoder_cls(arch)
+                leg_model.initialize()
+                leg_opt = make_legacy_opt(leg_model)
+                run_step(leg_model, leg_opt, 0)
+                ckpt1_model = {k: v.detach().clone() for k, v in leg_model.state_dict().items()}
+                ckpt1_opt = {
+                    "state": {k: {sk: (sv.clone() if torch.is_tensor(sv) else sv) for sk, sv in v.items()} for k, v in leg_opt.state_dict()["state"].items()},
+                    "param_groups": [dict(g) for g in leg_opt.state_dict()["param_groups"]],
+                }
+
+                # 3. Restore #1 on PR #59 trainer (which defaults to depth-matched residual_lr_scale=0.5)
+                def make_pr59_trainer(weights_sd, opt_sd):
+                    tr = object.__new__(TrainerCls)
+                    tr.architecture = arch
+                    tr.parameters = {"learning_rate": lrs[0], "optimizer": dict(opt_params)}
+                    tr.distributed = False
+                    tr.parallelism_strategy = "data-parallel"
+                    tr.model = decoder_cls(arch)
+                    tr.model.load_state_dict(weights_sd)
+                    tr.residual_lr_scale_factor = trainer_ns["resolve_residual_lr_scale"](arch, opt_params)
+                    self.assertAlmostEqual(tr.residual_lr_scale_factor, 0.5, places=6)
+                    tr.optimizer = tr._build_optimizer(tr.residual_lr_scale_factor)
+                    tr._adapt_optimizer_for_legacy_checkpoint(opt_sd)
+                    self.assertEqual(tr.residual_lr_scale_factor, 1.0)
+                    tr.optimizer.load_state_dict(opt_sd)
+                    return tr
+
+                tr1 = make_pr59_trainer(ckpt1_model, ckpt1_opt)
+                run_step(tr1.model, tr1.optimizer, 1)
+
+                # 4. Save step-2 checkpoint and restore a SECOND time -> step 3
+                ckpt2_model = {k: v.detach().clone() for k, v in tr1.model.state_dict().items()}
+                ckpt2_opt = {
+                    "state": {k: {sk: (sv.clone() if torch.is_tensor(sv) else sv) for sk, sv in v.items()} for k, v in tr1.optimizer.state_dict()["state"].items()},
+                    "param_groups": [dict(g) for g in tr1.optimizer.state_dict()["param_groups"]],
+                }
+                tr2 = make_pr59_trainer(ckpt2_model, ckpt2_opt)
+                run_step(tr2.model, tr2.optimizer, 2)
+
+                for (n_ref, p_ref), (n_res, p_res) in zip(ref_model.named_parameters(), tr2.model.named_parameters()):
+                    self.assertEqual(n_ref, n_res)
+                    self.assertTrue(torch.equal(p_ref, p_res), f"{opt_name}: mismatch on {n_ref} after two restores")
+
+    def test_mlx_shared_model_and_legacy_optimizer_detection(self):
+        mlx_shared_path = os.path.join(REPO_ROOT, "internal", "mlxruntime", "model.py")
+        with open(mlx_shared_path, encoding="utf-8") as stream:
+            mlx_shared = stream.read()
+        self.assertIn("def stiefel_matrix_mlx", mlx_shared)
+        self.assertIn("def orthogonalize_swiglu_up_vs_gate_mlx", mlx_shared)
+        self.assertIn('"stiefel-depth-scaled"', mlx_shared)
+        self.assertIn('"axial-crystal"', mlx_shared)
+        self.assertIn("WALDO_SHARED_DECODER_LM = DecoderLM", mlx_shared)
+
+        mlx_ns = load_ast_subset(
+            MLX_WORKER_PATH,
+            {"is_legacy_mlx_flat_optimizer_state"},
+            {},
+        )
+        detect = mlx_ns["is_legacy_mlx_flat_optimizer_state"]
+        self.assertTrue(detect({"step": 1, "learning_rate": 1e-3, "state": {"embedding": {}}}))
+        self.assertFalse(detect({"base": {"step": 1}, "residual": {"step": 1}}))
+
 
 if __name__ == "__main__":
     unittest.main()
