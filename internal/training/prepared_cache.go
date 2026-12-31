@@ -363,6 +363,9 @@ func (writer *preparedCacheWriter) Commit(globalSequences int64) error {
 			return err
 		}
 		if _, validateErr := loadPreparedCache(writer.target, writer.manifest.Identity, writer.manifest.BOMSHA256, writer.manifest.NodeRank, writer.manifest.WorldSize, writer.manifest.GPUsPerNode, writer.manifest.GlobalMicroBatch, true); validateErr != nil {
+			if os.IsNotExist(validateErr) && nodeDirExists(writer.target) {
+				return fmt.Errorf("existing prepared cache is incomplete: %w", validateErr)
+			}
 			return fmt.Errorf("concurrent prepared cache differs: %w", validateErr)
 		}
 		// A concurrent complete cache won the rename. Abort removes our copy.
@@ -390,6 +393,14 @@ func (writer *preparedCacheWriter) Abort() {
 		writer.lock.Close()
 		writer.lock = nil
 	}
+}
+
+// nodeDirExists reports whether the per-node prepared cache directory itself
+// is present. ENOENT is a clean cache miss only when the whole directory is
+// absent; a missing manifest or chunk inside it is corruption.
+func nodeDirExists(directory string) bool {
+	_, err := os.Stat(directory)
+	return err == nil
 }
 
 func preparedStreamTopology(begin WorkerBegin) (int, int) {
@@ -442,7 +453,7 @@ func preparedCacheReady(begin WorkerBegin) (bool, error) {
 	worldSize, gpusPerNode := preparedStreamTopology(begin)
 	directory := filepath.Join(begin.PreparedCacheDirectory, begin.PreparedIdentity, fmt.Sprintf("node-%d", begin.DataNodeRank))
 	_, err := loadPreparedCache(directory, begin.PreparedIdentity, begin.PreparedBOMSHA256, begin.DataNodeRank, worldSize, gpusPerNode, begin.Parameters.BatchSize/begin.Parameters.GradientAccumulation, false)
-	if os.IsNotExist(err) {
+	if os.IsNotExist(err) && !nodeDirExists(directory) {
 		return false, nil
 	}
 	if err != nil {
