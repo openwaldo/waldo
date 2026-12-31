@@ -190,6 +190,17 @@ def begin_frame(fixture, directory, accumulation, strategy):
                 parallelism={"strategy": strategy})
 
 
+def place_cpu_ddp(trainer, rank, world):
+    # Match production DDP. With accumulation, the first backward pass
+    # runs inside no_sync(), which is incompatible with static_graph.
+    trainer.distributed, trainer.rank, trainer.world_size = True, rank, world
+    trainer.batch_size = trainer.global_micro_batch_size // world
+    trainer.model = torch.nn.parallel.DistributedDataParallel(
+        trainer.model, broadcast_buffers=False, gradient_as_bucket_view=True,
+        static_graph=trainer.gradient_accumulation_steps == 1)
+    trainer.compiled_model = trainer.model
+
+
 def worker(args):
     require_cuda_authorization(args.device)
     fixture = verify_fixture(args.fixture)
@@ -211,14 +222,7 @@ def worker(args):
         begin = begin_frame(fixture, args.fixture, args.accumulation, args.strategy)
         trainer = module.Trainer(begin, args.output, "artifacts", "torchtitan" if args.device == "cuda" else "cpu")
         if args.device == "cpu":
-            # Production distributed placement is CUDA-only. Adapt placement
-            # after CPU construction; preserve the real sampler/train_batch.
-            trainer.distributed = True
-            trainer.rank, trainer.world_size = rank, world
-            trainer.batch_size = trainer.global_micro_batch_size // world
-            trainer.model = torch.nn.parallel.DistributedDataParallel(
-                trainer.model, broadcast_buffers=False, gradient_as_bucket_view=True, static_graph=True)
-            trainer.compiled_model = trainer.model
+            place_cpu_ddp(trainer, rank, world)
         snapshots, observed_rows, local_logits = [], [], {}
         rows = fixture["cases"][args.case]
         lookup = {tuple(row["tokens"]): i for i, row in enumerate(rows)}

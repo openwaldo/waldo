@@ -102,11 +102,7 @@ def worker(args):
         output.mkdir(parents=True, exist_ok=True)
         trainer = module.Trainer(begin, str(output), "artifacts", "torchtitan" if args.device == "cuda" else "cpu")
         if args.device == "cpu" and not resume_mode:
-            trainer.distributed, trainer.rank, trainer.world_size = True, rank, world
-            trainer.batch_size = trainer.global_micro_batch_size // world
-            trainer.model = torch.nn.parallel.DistributedDataParallel(
-                trainer.model, broadcast_buffers=False, gradient_as_bucket_view=True, static_graph=True)
-            trainer.compiled_model = trainer.model
+            base.place_cpu_ddp(trainer, rank, world)
         if any(p.dtype != torch.float32 for _, p in base.named_parameters(trainer)):
             raise AssertionError("master weights must remain FP32")
 
