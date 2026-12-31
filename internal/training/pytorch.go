@@ -93,6 +93,9 @@ func (resolver PyTorchResolver) Resolve(ctx context.Context, request ResolveRequ
 	if architecture.Family != "decoder-transformer" {
 		return Selection{}, fmt.Errorf("PyTorch backend does not support architecture family %q", architecture.Family)
 	}
+	if err := validateDenseOnlyArchitecture(request.Architecture, "PyTorch"); err != nil {
+		return Selection{}, err
+	}
 	if err := ValidateArchitectureTokenizer(request.Architecture); err != nil {
 		return Selection{}, fmt.Errorf("PyTorch backend: %w", err)
 	}

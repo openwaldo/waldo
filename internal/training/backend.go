@@ -8,6 +8,7 @@
 package training
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -86,6 +87,27 @@ type Parallelism struct {
 	DataPlane                string `json:"data_plane,omitempty"`
 	EstimatedModelStateBytes uint64 `json:"estimated_model_state_bytes"`
 	MemoryPerGPUBytes        uint64 `json:"memory_per_gpu_bytes"`
+}
+
+// validateDenseOnlyArchitecture rejects architecture.moe on built-in dense-only
+// training resolvers until W3 Sparse-MoE worker execution lands (ADR 0092).
+// Forecasting remains available because host assessment handles resolver errors
+// as non-ready host forecasts rather than fatal errors.
+func validateDenseOnlyArchitecture(raw json.RawMessage, label string) error {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var arch struct {
+		MoE json.RawMessage `json:"moe"`
+	}
+	if err := json.Unmarshal(raw, &arch); err != nil {
+		return fmt.Errorf("decode architecture for %s: %w", label, err)
+	}
+	trimmed := bytes.TrimSpace(arch.MoE)
+	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		return fmt.Errorf("%s backend does not yet support architecture.moe execution (planned for W3; ADR 0092); forecasting remains available", label)
+	}
+	return nil
 }
 
 func ValidateParallelismRequest(value string) error {

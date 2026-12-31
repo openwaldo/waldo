@@ -509,6 +509,9 @@ func validateTorchArchitecture(raw json.RawMessage, label string) error {
 	if architecture.Family != "decoder-transformer" {
 		return fmt.Errorf("%s backend does not support architecture family %q", label, architecture.Family)
 	}
+	if err := validateDenseOnlyArchitecture(raw, label); err != nil {
+		return err
+	}
 	if err := ValidateArchitectureTokenizer(raw); err != nil {
 		return fmt.Errorf("%s backend: %w", label, err)
 	}

@@ -232,6 +232,11 @@ func writeModelForecast(stdout io.Writer, report model.ResourceForecast, hostFor
 		}
 	}
 	if architecture != nil && report.ApproximateParameters > 0 {
+		if architecture.MoE != nil && fitness.Architecture.ActiveParametersPerToken > 0 {
+			activeShare := 100 * float64(fitness.Architecture.ActiveParametersPerToken) / float64(report.ApproximateParameters)
+			fmt.Fprintf(stdout, "ACTIVE:      %s per token (%.1f%% of parameters)\n",
+				humanModelParameters(fitness.Architecture.ActiveParametersPerToken), activeShare)
+		}
 		tokenParameters := fitness.Architecture.TokenIOParameters
 		share := fitness.Architecture.TokenIOPercent
 		fmt.Fprintf(stdout, "TOKEN I/O:   %s (%.1f%% of parameters)\n", humanModelParameters(tokenParameters), share)
@@ -244,8 +249,26 @@ func writeModelForecast(stdout io.Writer, report model.ResourceForecast, hostFor
 				humanModelParameters(fitness.Architecture.QueryParametersPerLayer), humanModelParameters(fitness.Architecture.KeyParametersPerLayer),
 				humanModelParameters(fitness.Architecture.ValueParametersPerLayer), humanModelParameters(fitness.Architecture.AttentionOutputParametersPerLayer),
 				fitness.Architecture.GQAQueryHeads, fitness.Architecture.GQAKeyValueHeads)
-			fmt.Fprintf(stdout, "MLP:         %s per layer (SwiGLU gate + up + down)\n",
-				humanModelParameters(fitness.Architecture.MLPGateParametersPerLayer+fitness.Architecture.MLPUpParametersPerLayer+fitness.Architecture.MLPDownParametersPerLayer))
+			if architecture.MoE != nil && architecture.Layers > architecture.MoE.FirstKDenseReplace {
+				moe := architecture.MoE
+				moeLayers := architecture.Layers - moe.FirstKDenseReplace
+				moePerLayer := (fitness.Architecture.RoutedExpertParameters + fitness.Architecture.SharedExpertParameters) / moeLayers
+				activePerLayer := moe.ExpertsPerTok*3*architecture.HiddenSize*moe.MoEIntermediateSize + fitness.Architecture.SharedExpertParameters/moeLayers
+				routerPerLayer := fitness.Architecture.RouterParameters / moeLayers
+				if moe.FirstKDenseReplace == 0 {
+					fmt.Fprintf(stdout, "MLP:         %s per MoE layer (%s active/tok; %d routed top-%d + %d shared; router %s/layer)\n",
+						humanModelParameters(moePerLayer), humanModelParameters(activePerLayer),
+						moe.NumExperts, moe.ExpertsPerTok, moe.SharedExperts, humanModelParameters(routerPerLayer))
+				} else {
+					densePerLayer := fitness.Architecture.MLPGateParametersPerLayer + fitness.Architecture.MLPUpParametersPerLayer + fitness.Architecture.MLPDownParametersPerLayer
+					fmt.Fprintf(stdout, "MLP:         %s per MoE layer (%s active/tok; %d MoE layers, %d dense layers @ %s/layer; router %s/layer)\n",
+						humanModelParameters(moePerLayer), humanModelParameters(activePerLayer),
+						moeLayers, moe.FirstKDenseReplace, humanModelParameters(densePerLayer), humanModelParameters(routerPerLayer))
+				}
+			} else {
+				fmt.Fprintf(stdout, "MLP:         %s per layer (SwiGLU gate + up + down)\n",
+					humanModelParameters(fitness.Architecture.MLPGateParametersPerLayer+fitness.Architecture.MLPUpParametersPerLayer+fitness.Architecture.MLPDownParametersPerLayer))
+			}
 			fmt.Fprintf(stdout, "NORMS/BIAS:  %s / %s; positional embeddings %s (RoPE)\n",
 				humanModelParameters(fitness.Architecture.NormalizationParameters), humanModelParameters(fitness.Architecture.BiasParameters),
 				humanModelParameters(fitness.Architecture.PositionalEmbeddingParameters))

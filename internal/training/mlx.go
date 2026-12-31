@@ -87,6 +87,9 @@ func (resolver MLXResolver) Resolve(ctx context.Context, request ResolveRequest)
 	if architecture.Family != "decoder-transformer" {
 		return Selection{}, fmt.Errorf("MLX backend does not support architecture family %q", architecture.Family)
 	}
+	if err := validateDenseOnlyArchitecture(request.Architecture, "MLX"); err != nil {
+		return Selection{}, err
+	}
 	if err := ValidateArchitectureTokenizer(request.Architecture); err != nil {
 		return Selection{}, fmt.Errorf("MLX backend: %w", err)
 	}
