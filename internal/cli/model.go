@@ -93,9 +93,13 @@ func composeLookingForecastInput(path string) (bool, error) {
 		return false, err
 	}
 	var header struct {
-		Kind string `yaml:"kind"`
+		Kind string `json:"kind" yaml:"kind"`
 	}
-	if err := yaml.Unmarshal(data, &header); err != nil {
+	decode := yaml.Unmarshal
+	if extension == ".json" {
+		decode = json.Unmarshal
+	}
+	if err := decode(data, &header); err != nil {
 		return true, nil
 	}
 	return header.Kind != "index" && header.Kind != "manifest", nil

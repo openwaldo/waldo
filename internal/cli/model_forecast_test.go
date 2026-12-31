@@ -148,6 +148,43 @@ func TestModelForecastDistinguishesComposeInputErrorsFromIndexSelections(t *test
 	}
 }
 
+func TestModelForecastReadsJSONManifestWithEscapedSurrogatePair(t *testing.T) {
+	root := fixtureCLIIndex(t)
+	manifestPath := filepath.Join(root, "books", "books.json")
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	escaped := strings.Replace(string(data), `"title": "Books"`, `"title": "Books \ud83d\udcda"`, 1)
+	if escaped == string(data) {
+		t.Fatal("fixture title not found")
+	}
+	if err := os.WriteFile(manifestPath, []byte(escaped), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WALDO_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+	t.Chdir(t.TempDir())
+	if err := config.Save(config.Config{
+		Index: root,
+		Model: config.Model{Backend: "fake"},
+		Lookaside: config.Lookaside{
+			Cache: filepath.Join(t.TempDir(), "cache"), Scratch: filepath.Join(t.TempDir(), "scratch"),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"--json", "model", "forecast", manifestPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
+	}
+	var output struct {
+		Tokens int64 `json:"tokens"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &output); err != nil || output.Tokens <= 0 {
+		t.Fatalf("output = %q, err = %v", stdout.String(), err)
+	}
+}
+
 func TestWriteModelForecastUsesApprovedCompactColumns(t *testing.T) {
 	report := model.ResourceForecast{ApproximateParameters: 9_543_210, PlannedTokens: 1_048_576_000, Configurations: []model.HardwareConfiguration{
 		{Manufacturer: "Apple", Accelerator: "M4 Max 40-core GPU", GPUs: 1, Nodes: 1, MemoryPerGPUBytes: 128 << 30, ApproximateSeconds: 48 * 24 * 60 * 60},
