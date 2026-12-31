@@ -39,8 +39,10 @@ demonstrated both fixes with zero extra Python dependencies:
 - **Stage C1.1 (`350M` dense, `65K` vocab, `2048` seq, `297.80M` tokens /
   `4,544` steps across 3 L4 waves):** Pure PyTorch checkpointed chunked
   cross-entropy (`cross_entropy_chunk_tokens = 1024`) lowered peak VRAM by
-  `-5.52 GiB` (`18.92 GiB -> 13.40 GiB`) with exact `0.000000` loss and
-  gradient parity. Validation BPB improved monotonically across all 3 waves
+  `-5.52 GiB` (`18.92 GiB -> 13.40 GiB`) while preserving the masked objective
+  (`0.000000` FP32 parity in unit tests; note that floating-point reduction
+  rounding can still introduce small loss/gradient differences across chunk
+  boundaries, especially in mixed precision). Validation BPB improved monotonically across all 3 waves
   (`val_neutral 0.78488 -> 0.64942`, `val_code 0.55612 -> 0.44977`,
   `val_tools 0.43911 -> 0.32794`), and live inspection of all `138` 8-bit
   momentum buffers at `step 4,544` confirmed zero dead-zone collapse
