@@ -39,7 +39,7 @@ provider="$work/provider.json"
 export WALDO_CONFIG="$work/config.json"
 
 echo "testing: complete fake-model lifecycle"
-(cd "$repo_root" && GOCACHE="$work/go-cache" go build -o "$binary" ./cmd/waldo)
+(cd "$repo_root" && GOCACHE="${GOCACHE:-$work/go-cache}" go build -o "$binary" ./cmd/waldo)
 mkdir -p "$raw_input"
 cat > "$raw_input/records.jsonl" <<'EOF'
 {"text":"Contact test@example.org; this assessed row must be excluded.","metadata":{"namespace":0}}

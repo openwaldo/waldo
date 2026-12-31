@@ -38,7 +38,7 @@ compose="$work/model.yaml"
 export WALDO_CONFIG="$work/config.json"
 
 echo "testing: structured conversation ingestion and training lifecycle"
-(cd "$repo_root" && GOCACHE="$work/go-cache" go build -o "$binary" ./cmd/waldo)
+(cd "$repo_root" && GOCACHE="${GOCACHE:-$work/go-cache}" go build -o "$binary" ./cmd/waldo)
 mkdir -p "$raw_root"
 
 cat > "$fixture" <<'EOF'
@@ -109,7 +109,7 @@ grep -Eq 'recipe:[[:space:]]+parquet-go/0\.30\.1/zstd-6/page-1m/rg-64m/conversat
 
 jsonl=$(find "$export_root/data" -type f -name '*.jsonl' -print -quit)
 [ -n "$jsonl" ] || { echo "conversation JSONL export not found" >&2; exit 1; }
-(cd "$repo_root" && GOCACHE="$work/go-cache" go run ./testing/e2e/validate_conversation "$jsonl")
+(cd "$repo_root" && GOCACHE="${GOCACHE:-$work/go-cache}" go run ./testing/e2e/validate_conversation "$jsonl")
 
 cat > "$compose" <<'EOF'
 kind: waldo-model-compose

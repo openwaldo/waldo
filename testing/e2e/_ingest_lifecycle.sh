@@ -66,8 +66,8 @@ validator="$work/validate-jsonl"
 export WALDO_CONFIG="$work/config.json"
 
 echo "building WALDO and the E2E validator"
-(cd "$repo_root" && GOCACHE="$work/go-cache" go build -o "$binary" ./cmd/waldo)
-(cd "$repo_root" && GOCACHE="$work/go-cache" go build -o "$validator" ./testing/e2e/validate_jsonl.go)
+(cd "$repo_root" && GOCACHE="${GOCACHE:-$work/go-cache}" go build -o "$binary" ./cmd/waldo)
+(cd "$repo_root" && GOCACHE="${GOCACHE:-$work/go-cache}" go build -o "$validator" ./testing/e2e/validate_jsonl.go)
 
 echo "generating UTF-8, multiline, and duplicate source content"
 mkdir -p "$fixture"

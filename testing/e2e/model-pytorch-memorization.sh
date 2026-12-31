@@ -56,7 +56,7 @@ chat_json="$work/chat.json"
 export WALDO_CONFIG="$work/config.json"
 
 echo "testing: compose-driven PyTorch memorization control with $torch_python"
-(cd "$repo_root" && GOCACHE="$work/go-cache" go build -o "$binary" ./cmd/waldo)
+(cd "$repo_root" && GOCACHE="${GOCACHE:-$work/go-cache}" go build -o "$binary" ./cmd/waldo)
 mkdir -p "$source_root/raw"
 cat > "$input" <<'EOF'
 {"text":"A|OpenWALDO memorization control: red green blue. The fixed answer is sapphire. END"}

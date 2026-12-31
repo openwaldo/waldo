@@ -60,7 +60,7 @@ quantized_export="$work/quantized-export"
 export WALDO_CONFIG="$work/config.json"
 
 echo "testing: real MLX model lifecycle with $mlx_python"
-(cd "$repo_root" && GOCACHE="$work/go-cache" go build -o "$binary" ./cmd/waldo)
+(cd "$repo_root" && GOCACHE="${GOCACHE:-$work/go-cache}" go build -o "$binary" ./cmd/waldo)
 mkdir -p "$source_root/raw"
 cat > "$input" <<'EOF'
 {"text":"OpenWALDO trains real weights through MLX. This record validates the complete backend."}
