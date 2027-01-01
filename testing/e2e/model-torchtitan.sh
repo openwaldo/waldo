@@ -56,7 +56,7 @@ compose="$work/model.yaml"
 export WALDO_CONFIG="$work/config.json"
 
 echo "testing: real TorchTitan model lifecycle with $titan_python"
-(cd "$repo_root" && GOCACHE="$work/go-cache" go build -o "$binary" ./cmd/waldo)
+(cd "$repo_root" && GOCACHE="${GOCACHE:-$work/go-cache}" go build -o "$binary" ./cmd/waldo)
 mkdir -p "$input"
 printf 'OpenWALDO validates its distributed TorchTitan adapter.\n' > "$input/one.txt"
 printf 'Internal checkpoints preserve exact FP32 training state.\n' > "$input/two.txt"

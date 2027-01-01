@@ -19,6 +19,11 @@ Run the complete local suite with:
 ./testing/all.sh
 ```
 
+By default, each local end-to-end script uses a temporary Go build cache.
+To reuse compiled packages across scripts and runs, set `GOCACHE` to an
+absolute directory, for example `GOCACHE="$(go env GOCACHE)" ./testing/all.sh`.
+Each script still builds its binaries in its own temporary workspace.
+
 For an explicitly CPU-only suite, use `WALDO_TEST_CPU_ONLY=1 ./testing/all.sh`.
 This hides CUDA devices from the conformance test and skips accelerator lifecycle
 scripts, including MLX. Skipped hardware coverage is not a hardware qualification.

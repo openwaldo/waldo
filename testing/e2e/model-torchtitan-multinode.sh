@@ -61,7 +61,7 @@ rendezvous="127.0.0.1:29500"
 rendezvous_id="waldo-mn-smoke"
 
 echo "testing: multi-node (2-node) TorchTitan lifecycle with $titan_python"
-(cd "$repo_root" && GOCACHE="$work/go-cache" go build -o "$binary" ./cmd/waldo)
+(cd "$repo_root" && GOCACHE="${GOCACHE:-$work/go-cache}" go build -o "$binary" ./cmd/waldo)
 printf 'OpenWALDO validates its multi-node TorchTitan rendezvous.\nThis corpus is disposable.\n' > "$input"
 
 "$binary" index init "$index_root" >/dev/null

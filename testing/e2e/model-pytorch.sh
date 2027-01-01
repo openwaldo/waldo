@@ -59,7 +59,7 @@ gguf_export="$work/gguf-export"
 export WALDO_CONFIG="$work/config.json"
 
 echo "testing: real PyTorch model lifecycle with $torch_python"
-(cd "$repo_root" && GOCACHE="$work/go-cache" go build -o "$binary" ./cmd/waldo)
+(cd "$repo_root" && GOCACHE="${GOCACHE:-$work/go-cache}" go build -o "$binary" ./cmd/waldo)
 mkdir -p "$source_root/raw"
 cat > "$input" <<'EOF'
 {"text":"OpenWALDO trains real weights through PyTorch. This record validates the Linux backend."}
