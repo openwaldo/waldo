@@ -268,6 +268,7 @@ type Parameters struct {
 	SequenceLength          int64             `json:"sequence_length" yaml:"sequence_length"`
 	LearningRate            float64           `json:"learning_rate" yaml:"learning_rate"`
 	Optimizer               string            `json:"optimizer,omitempty" yaml:"optimizer,omitempty"`
+	ResidualLRScale         string            `json:"residual_lr_scale,omitempty" yaml:"residual_lr_scale,omitempty"`
 	Schedule                string            `json:"schedule,omitempty" yaml:"schedule,omitempty"`
 	Seed                    uint64            `json:"seed" yaml:"seed"`
 	WeightDecay             *float64          `json:"weight_decay,omitempty" yaml:"weight_decay,omitempty"`
@@ -316,11 +317,12 @@ type ResolvedParameters struct {
 }
 
 type Optimizer struct {
-	Name        string  `json:"name"`
-	WeightDecay float64 `json:"weight_decay"`
-	Beta1       float64 `json:"beta1"`
-	Beta2       float64 `json:"beta2"`
-	Epsilon     float64 `json:"epsilon"`
+	Name            string  `json:"name"`
+	WeightDecay     float64 `json:"weight_decay"`
+	Beta1           float64 `json:"beta1"`
+	Beta2           float64 `json:"beta2"`
+	Epsilon         float64 `json:"epsilon"`
+	ResidualLRScale string  `json:"residual_lr_scale,omitempty"`
 }
 
 type Schedule struct {

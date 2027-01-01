@@ -25,8 +25,8 @@ from torch.utils.checkpoint import checkpoint
 
 
 PROTOCOL_SCHEMA = 1
-WORKER_REVISION = "builtin-pytorch-worker-schema-1-r19"
-TORCHTITAN_REVISION = "builtin-torchtitan-worker-schema-1-r32"
+WORKER_REVISION = "builtin-pytorch-worker-schema-1-r20"
+TORCHTITAN_REVISION = "builtin-torchtitan-worker-schema-1-r33"
 IS_PRIMARY = True
 
 
@@ -464,14 +464,98 @@ def zeropower_via_newton_schulz5(gradient, steps=5):
     return value.mT if transposed else value
 
 
+RESIDUAL_OUT_SUFFIXES = (
+    "o_proj.weight",
+    "out_proj.weight",
+    "feed_forward.down.weight",
+    "down_proj.weight",
+)
+
+
+def is_residual_output_param(name):
+    return any(name.endswith(suffix) for suffix in RESIDUAL_OUT_SUFFIXES)
+
+
+def resolve_residual_lr_scale(architecture, optimizer_parameters):
+    """Return residual-output LR multiplier matching depth-scaled residual init std 1/sqrt(2L)."""
+    mode = (optimizer_parameters or {}).get("residual_lr_scale", "")
+    if mode == "none":
+        return 1.0
+    num_layers = max(int(architecture.get("layers", 1)), 1)
+    if mode == "depth-matched":
+        return 1.0 / math.sqrt(2.0 * num_layers)
+    if architecture.get("initialization", "normal") == "depth-scaled":
+        return 1.0 / math.sqrt(2.0 * num_layers)
+    return 1.0
+
+
+def build_optimizer_param_groups(named_parameters, base_lr, optimizer_parameters, residual_lr_scale):
+    """Split parameters cleanly so residual-output projections receive depth-matched LR."""
+    name_kind = optimizer_parameters["name"]
+    betas = (optimizer_parameters["beta1"], optimizer_parameters["beta2"])
+    eps = optimizer_parameters["epsilon"]
+    weight_decay = optimizer_parameters["weight_decay"]
+    if name_kind == "muon-adamw":
+        buckets = {
+            ("muon", 1.0): [],
+            ("muon", residual_lr_scale): [],
+            ("adamw", 1.0): [],
+            ("adamw", residual_lr_scale): [],
+        }
+        for name, parameter in named_parameters:
+            scale = residual_lr_scale if (residual_lr_scale != 1.0 and is_residual_output_param(name)) else 1.0
+            kind = "muon" if (parameter.ndim == 2 and "embedding" not in name and "output" not in name) else "adamw"
+            buckets[(kind, scale)].append(parameter)
+        groups = []
+        for (kind, scale), params in buckets.items():
+            if not params:
+                continue
+            if kind == "muon":
+                groups.append({
+                    "params": params,
+                    "optimizer_kind": "muon",
+                    "lr": base_lr * scale,
+                    "lr_scale": scale,
+                    "momentum": 0.95,
+                    "weight_decay": weight_decay,
+                })
+            else:
+                groups.append({
+                    "params": params,
+                    "optimizer_kind": "adamw",
+                    "lr": base_lr * scale,
+                    "lr_scale": scale,
+                    "betas": betas,
+                    "eps": eps,
+                    "weight_decay": weight_decay,
+                })
+        return groups
+    base_params = []
+    residual_params = []
+    for name, parameter in named_parameters:
+        if residual_lr_scale != 1.0 and is_residual_output_param(name):
+            residual_params.append(parameter)
+        else:
+            base_params.append(parameter)
+    groups = []
+    if base_params:
+        groups.append({"params": base_params, "lr": base_lr, "lr_scale": 1.0, "weight_decay": weight_decay})
+    if residual_params:
+        groups.append({"params": residual_params, "lr": base_lr * residual_lr_scale, "lr_scale": residual_lr_scale, "weight_decay": weight_decay})
+    return groups
+
+
 class MuonAdamW(torch.optim.Optimizer):
     """Muon for hidden matrices and AdamW for embeddings, heads, and vectors."""
-    def __init__(self, matrix_parameters, adam_parameters, lr, betas, eps, weight_decay):
-        groups = []
-        if matrix_parameters:
-            groups.append({"params": matrix_parameters, "optimizer_kind": "muon", "lr": lr, "momentum": 0.95, "weight_decay": weight_decay})
-        if adam_parameters:
-            groups.append({"params": adam_parameters, "optimizer_kind": "adamw", "lr": lr, "betas": betas, "eps": eps, "weight_decay": weight_decay})
+    def __init__(self, matrix_parameters, adam_parameters=None, lr=1e-3, betas=(0.9, 0.95), eps=1e-8, weight_decay=0.1, param_groups=None):
+        if param_groups is not None:
+            groups = param_groups
+        else:
+            groups = []
+            if matrix_parameters:
+                groups.append({"params": matrix_parameters, "optimizer_kind": "muon", "lr": lr, "lr_scale": 1.0, "momentum": 0.95, "weight_decay": weight_decay})
+            if adam_parameters:
+                groups.append({"params": adam_parameters, "optimizer_kind": "adamw", "lr": lr, "lr_scale": 1.0, "betas": betas, "eps": eps, "weight_decay": weight_decay})
         super().__init__(groups, {})
 
     @torch.no_grad()
@@ -685,33 +769,8 @@ class Trainer:
                 fully_shard(self.model, mesh=fsdp_mesh)
         self.compiled_model = torch.compile(self.model, dynamic=False) if self.parameters.get("compile", False) else self.model
         optimizer_parameters = self.parameters["optimizer"]
-        if optimizer_parameters["name"] == "muon-adamw":
-            if self.distributed and self.parallelism_strategy != "data-parallel":
-                raise ValueError("muon-adamw currently requires data-parallel placement; sharded Muon is not yet implemented")
-            matrix_parameters = []
-            adam_parameters = []
-            for name, parameter in self.model.named_parameters():
-                if parameter.ndim == 2 and "embedding" not in name and "output" not in name:
-                    matrix_parameters.append(parameter)
-                else:
-                    adam_parameters.append(parameter)
-            self.optimizer = MuonAdamW(
-                matrix_parameters,
-                adam_parameters,
-                lr=self.parameters["learning_rate"],
-                betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
-                eps=optimizer_parameters["epsilon"],
-                weight_decay=optimizer_parameters["weight_decay"],
-            )
-        else:
-            self.optimizer = torch.optim.AdamW(
-                self.model.parameters(),
-                lr=self.parameters["learning_rate"],
-                betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
-                eps=optimizer_parameters["epsilon"],
-                weight_decay=optimizer_parameters["weight_decay"],
-                foreach=not self.distributed or self.parallelism_strategy == "data-parallel",
-            )
+        self.residual_lr_scale_factor = resolve_residual_lr_scale(self.architecture, optimizer_parameters)
+        self.optimizer = self._build_optimizer(self.residual_lr_scale_factor)
         scaler_enabled = self.device.type == "cuda" and self.compute_dtype == torch.float16
         if scaler_enabled and self.distributed and self.parallelism_strategy != "data-parallel":
             from torch.distributed.fsdp.sharded_grad_scaler import ShardedGradScaler
@@ -778,6 +837,49 @@ class Trainer:
         with torch.autocast(device_type=self.device.type, dtype=self.compute_dtype, enabled=enabled):
             target = self.compiled_model if compiled and model is self.model else model
             return target(tokens)
+
+    def _build_optimizer(self, residual_lr_scale_factor):
+        optimizer_parameters = self.parameters["optimizer"]
+        param_groups = build_optimizer_param_groups(
+            list(self.model.named_parameters()),
+            self.parameters["learning_rate"],
+            optimizer_parameters,
+            residual_lr_scale_factor,
+        )
+        if optimizer_parameters["name"] == "muon-adamw":
+            if self.distributed and self.parallelism_strategy != "data-parallel":
+                raise ValueError("muon-adamw currently requires data-parallel placement; sharded Muon is not yet implemented")
+            return MuonAdamW(None, param_groups=param_groups)
+        return torch.optim.AdamW(
+            param_groups,
+            lr=self.parameters["learning_rate"],
+            betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
+            eps=optimizer_parameters["epsilon"],
+            weight_decay=optimizer_parameters["weight_decay"],
+            foreach=not self.distributed or self.parallelism_strategy == "data-parallel",
+        )
+
+    def _adapt_optimizer_for_legacy_checkpoint(self, optimizer_state):
+        """Preserve legacy flat-LR optimizer layout when resuming checkpoints with residual_lr_scale omitted."""
+        if not isinstance(optimizer_state, dict):
+            return
+        optimizer_parameters = self.parameters["optimizer"]
+        if optimizer_parameters.get("residual_lr_scale", "") != "" or self.residual_lr_scale_factor == 1.0:
+            return
+        saved_groups = optimizer_state.get("param_groups")
+        if not isinstance(saved_groups, list):
+            return
+        if len(saved_groups) == len(self.optimizer.param_groups):
+            return
+        flat_groups = build_optimizer_param_groups(
+            list(self.model.named_parameters()),
+            self.parameters["learning_rate"],
+            optimizer_parameters,
+            1.0,
+        )
+        if len(saved_groups) == len(flat_groups):
+            self.residual_lr_scale_factor = 1.0
+            self.optimizer = self._build_optimizer(1.0)
 
     def logical(self, name):
         return "/".join(part for part in (self.artifact_prefix, name) if part)
@@ -976,7 +1078,7 @@ class Trainer:
         should_report = next_step == 1 or next_step == self.target_steps or next_step % report_every == 0
         current_learning_rate = self.learning_rate(next_step)
         for group in self.optimizer.param_groups:
-            group["lr"] = current_learning_rate
+            group["lr"] = current_learning_rate * float(group.get("lr_scale", 1.0))
         final_accumulation = self.accumulation_number + 1 >= self.gradient_accumulation_steps or final
         synchronize_gradients = not (
             self.distributed and self.parallelism_strategy == "data-parallel" and not final_accumulation
@@ -1384,6 +1486,7 @@ class Trainer:
         ):
             raise ValueError("PyTorch checkpoint state does not match the requested run, backend, and resume point")
         runtime = torch.load(self.resume_paths["runtime.pt"], map_location="cpu", weights_only=True)
+        self._adapt_optimizer_for_legacy_checkpoint(runtime.get("optimizer"))
         if self.distributed:
             from torch.distributed.checkpoint.state_dict import set_optimizer_state_dict, StateDictOptions
 

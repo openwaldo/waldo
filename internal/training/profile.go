@@ -121,6 +121,10 @@ func resolveParameters(parameters Parameters, steps, requestedTokens int64) (Res
 	if optimizerName != "adamw" && optimizerName != "muon-adamw" {
 		return ResolvedParameters{}, fmt.Errorf("unsupported optimizer %q", optimizerName)
 	}
+	residualLRScale := parameters.ResidualLRScale
+	if residualLRScale != "" && residualLRScale != "depth-matched" && residualLRScale != "none" {
+		return ResolvedParameters{}, fmt.Errorf("residual_lr_scale must be depth-matched, none, or omitted")
+	}
 	scheduleName := parameters.Schedule
 	if scheduleName == "" {
 		scheduleName = "cosine"
@@ -297,7 +301,7 @@ func resolveParameters(parameters Parameters, steps, requestedTokens int64) (Res
 		DistributionPolicy: parameters.DistributionPolicy,
 		SequenceLength:     parameters.SequenceLength, LearningRate: parameters.LearningRate,
 		Seed: parameters.Seed, PlannedTokenCapacity: capacity,
-		Optimizer:       Optimizer{Name: optimizerName, WeightDecay: weightDecay, Beta1: 0.9, Beta2: 0.95, Epsilon: 1e-8},
+		Optimizer:       Optimizer{Name: optimizerName, WeightDecay: weightDecay, Beta1: 0.9, Beta2: 0.95, Epsilon: 1e-8, ResidualLRScale: residualLRScale},
 		Schedule:        Schedule{Name: scheduleName, WarmupSteps: warmup, WarmdownSteps: warmdown, MinimumRateRatio: minimumRateRatio},
 		Data:            DataPlan{Order: order, ShuffleBufferRecords: shuffleBuffer, ShuffleBufferBytes: shuffleBufferBytes, Packing: "continuous-eos-v1", CorpusWeights: weights, RepeatUntilSteps: requestedTokens > 0},
 		Evaluation:      &EvaluationPolicy{Selection: selection, Fraction: evaluationFraction, MaxRecords: evaluationMaxRecords, MaxBytes: evaluationMaxBytes, Seed: parameters.EvaluationSeed},

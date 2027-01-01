@@ -637,6 +637,7 @@ must use one representation or the other, never both.
 | `sequence_length` | yes | positive integer, at most `context_tokens` | Number of predicted token targets per packed sequence. |
 | `learning_rate` | yes | finite positive number | Peak optimizer learning rate. |
 | `optimizer` | no | `adamw` or `muon-adamw`; default `adamw` | Optimizer recipe. Muon applies orthogonalized momentum updates to hidden matrices and AdamW to embeddings, output heads, and vectors; it currently requires PyTorch data-parallel placement. |
+| `residual_lr_scale` | no | `depth-matched` or `none`; default `depth-matched` for `depth-scaled` initialization and `none` for `normal` | Scales the learning rate on residual output projections (`o_proj`, FFN `down`) by `1 / sqrt(2 * layers)` so optimizer step magnitudes match `depth-scaled` initialization across depth. Omitting it retains legacy flat-group checkpoint compatibility on resume. |
 | `schedule` | no | `cosine` or `warmup-stable-warmdown`; default `cosine` | Learning-rate schedule. |
 | `seed` | no | default `0` | Controls deterministic shuffling, evaluation selection (unless `evaluation_seed` is set), initialization, and training randomness. Reference composes set it explicitly. |
 | `weight_decay` | no | default `0.1`; `0..1` | AdamW weight decay. Explicit zero disables it. |
