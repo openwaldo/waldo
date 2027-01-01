@@ -47,17 +47,22 @@ func runModelEvaluationBOM(context Context, args []string, stdout, stderr io.Wri
 	if err != nil {
 		return err
 	}
+	bomSHA256, err := bom.SHA256()
+	if err != nil {
+		return err
+	}
 	output, err := writeEvaluationJSON(args[1], bom, boolOption(context, "force"))
 	if err != nil {
 		return err
 	}
 	if context.JSON {
 		return writeJSON(stdout, struct {
-			Output string         `json:"output"`
-			BOM    evaluation.BOM `json:"bom"`
-		}{output, bom})
+			Output              string         `json:"output"`
+			BOM                 evaluation.BOM `json:"bom"`
+			EvaluationBOMSHA256 string         `json:"evaluation_bom_sha256"`
+		}{output, bom, bomSHA256})
 	}
-	fmt.Fprintf(stdout, "wrote evaluation BOM %s to %s\n", bom.DefinitionSHA256[:12], output)
+	fmt.Fprintf(stdout, "wrote evaluation BOM %s to %s\n", bomSHA256, output)
 	return nil
 }
 

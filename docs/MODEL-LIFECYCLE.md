@@ -772,6 +772,11 @@ waldo model evaluation-bom core-v1.yaml core-v1.bom.json
 waldo model gate conversation2 core-v1.bom.json core-v1.results.json core-v1.gate.json
 ```
 
+Use the full digest printed by `model evaluation-bom` as
+`evaluation_bom_sha256` in the results file. With `--json`, read the
+top-level `evaluation_bom_sha256` field. This digest covers the definition
+and the selected corpus. Hashing the formatted file gives a different value.
+
 The evaluator-owned results file uses kind `openwaldo-evaluation-results`,
 schema 1, the evaluation BOM SHA-256, and a `results` array of metric/value
 pairs. Each result needs an explicit numeric value. An omitted or null value
