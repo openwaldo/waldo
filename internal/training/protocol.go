@@ -19,6 +19,8 @@ import (
 const WorkerProtocolSchema = 1
 
 type WorkerBegin struct {
+	preparedKey            *preparedCacheKey
+	preparedPayloadID      string
 	ModelID                string                `json:"model_id"`
 	RunID                  string                `json:"run_id"`
 	Stage                  string                `json:"stage"`
@@ -198,17 +200,28 @@ func writePreparedSequences(ctx context.Context, encoder *json.Encoder, begin Wo
 			return fmt.Errorf("prepared resume position overflows int64")
 		}
 	}
-	if begin.PreparedCacheDirectory != "" && begin.PreparedIdentity != "" {
-		replayed, err := replayPreparedSequences(begin.PreparedCacheDirectory, begin.PreparedIdentity, begin.PreparedBOMSHA256, begin.DataNodeRank, worldSize, GPUsPerNode, begin.Parameters.BatchSize/begin.Parameters.GradientAccumulation, begin.PreparedCacheMaxBytes, resumeSequences, encoder)
-		if err != nil {
-			return err
+	manifest, cacheWriter, err := openPreparedCache(ctx, begin, worldSize, GPUsPerNode, true)
+	if err != nil {
+		return fmt.Errorf("prepared sequence cache: %w", err)
+	}
+	defer cacheWriter.Abort()
+	if encoder == nil && !cacheWriter.enabled {
+		// A concurrent writer can claim or finish the build before we start.
+		if manifest.Schema == 0 {
+			return fmt.Errorf("another writer owns the cache or the stream exceeds the configured byte limit")
 		}
-		if replayed {
-			return nil
-		}
+		return nil
 	}
 	sequenceLength := int(begin.Parameters.SequenceLength)
 	globalMicroBatch := begin.Parameters.BatchSize / begin.Parameters.GradientAccumulation
+	if manifest.Schema != 0 {
+		replay := replayIndexedPreparedSequences
+		if manifest.Schema < 3 {
+			replay = replayLegacyPreparedSequences
+		}
+		_, err := replay(begin.preparedDirectory(), manifest, begin.DataNodeRank, worldSize, GPUsPerNode, globalMicroBatch, resumeSequences, encoder)
+		return err
+	}
 	targetSequences, overflow := multiplyInt64(begin.Parameters.Steps, begin.Parameters.BatchSize)
 	if overflow {
 		return fmt.Errorf("prepared sequence target overflows int64")
@@ -217,11 +230,6 @@ func writePreparedSequences(ctx context.Context, encoder *json.Encoder, begin Wo
 	var masks []bool
 	var corpora []string
 	ordinal := int64(0)
-	cacheWriter, err := newPreparedCacheWriter(begin.PreparedCacheDirectory, begin.PreparedIdentity, begin.PreparedBOMSHA256, begin.DataNodeRank, worldSize, GPUsPerNode, globalMicroBatch, begin.PreparedCacheMaxBytes)
-	if err != nil {
-		return err
-	}
-	defer cacheWriter.Abort()
 	emitSequence := func(piece []int, targetMask []bool, targetCorpora []string) error {
 		if !anyMask(targetMask) {
 			return nil

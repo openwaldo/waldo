@@ -26,6 +26,7 @@ var preparedChunkLimit int64 = 16 << 20
 const preparedChunkMagic = "OWPS3\x00\x00\x01"
 
 type preparedCacheManifest struct {
+	digest           string
 	Kind             string               `json:"kind"`
 	Schema           int                  `json:"schema"`
 	Identity         string               `json:"identity"`
@@ -51,7 +52,8 @@ type preparedCacheChunk struct {
 
 type preparedCacheWriter struct {
 	enabled      bool
-	base         string
+	reference    *WorkerBegin
+	lock         *os.File
 	target       string
 	temporary    string
 	manifest     preparedCacheManifest
@@ -227,11 +229,11 @@ func decodePreparedChunk(input io.Reader, consume func(PreparedSequence) error) 
 	return rows, first, last, nil
 }
 
-func newPreparedCacheWriter(base, identity, bomSHA256 string, nodeRank, worldSize, GPUsPerNode int, globalMicroBatch, maxBytes int64) (*preparedCacheWriter, error) {
+func newPreparedCacheWriter(begin WorkerBegin, worldSize, GPUsPerNode int) (*preparedCacheWriter, error) {
 	writer := &preparedCacheWriter{}
-	if base == "" || identity == "" {
-		return writer, nil
-	}
+	base, identity, bomSHA256 := begin.PreparedCacheDirectory, begin.PreparedIdentity, begin.PreparedBOMSHA256
+	nodeRank := begin.DataNodeRank
+	globalMicroBatch := begin.Parameters.BatchSize / begin.Parameters.GradientAccumulation
 	if !validPreparedSHA256(bomSHA256) {
 		return nil, fmt.Errorf("prepared cache requires a valid Run BOM SHA-256")
 	}
@@ -253,10 +255,9 @@ func newPreparedCacheWriter(base, identity, bomSHA256 string, nodeRank, worldSiz
 		return nil, err
 	}
 	writer.enabled = true
-	writer.base = base
 	writer.target = filepath.Join(parent, fmt.Sprintf("node-%d", nodeRank))
 	writer.temporary = temporary
-	writer.maxBytes = maxBytes
+	writer.maxBytes = begin.PreparedCacheMaxBytes
 	writer.manifest = preparedCacheManifest{Kind: "openwaldo-prepared-sequences", Schema: 3, Identity: identity, BOMSHA256: bomSHA256, Format: "compact-binary-v1", NodeRank: nodeRank, WorldSize: worldSize, GPUsPerNode: GPUsPerNode, GlobalMicroBatch: globalMicroBatch}
 	return writer, nil
 }
@@ -364,8 +365,13 @@ func (writer *preparedCacheWriter) Commit(globalSequences int64) error {
 		if _, validateErr := loadPreparedCache(writer.target, writer.manifest.Identity, writer.manifest.BOMSHA256, writer.manifest.NodeRank, writer.manifest.WorldSize, writer.manifest.GPUsPerNode, writer.manifest.GlobalMicroBatch, true); validateErr != nil {
 			return fmt.Errorf("concurrent prepared cache differs: %w", validateErr)
 		}
+		// A concurrent complete cache won the rename. Abort removes our copy.
+		return nil
 	}
 	writer.temporary = ""
+	if writer.reference != nil {
+		return writer.reference.publishReference(manifest)
+	}
 	return nil
 }
 
@@ -378,32 +384,12 @@ func (writer *preparedCacheWriter) Abort() {
 	}
 	if writer.temporary != "" {
 		_ = os.RemoveAll(writer.temporary)
+		writer.temporary = ""
 	}
-}
-
-func replayPreparedSequences(base, identity, bomSHA256 string, nodeRank, worldSize, GPUsPerNode int, globalMicroBatch, maxBytes, resumeSequences int64, encoder *json.Encoder) (bool, error) {
-	directory := filepath.Join(base, identity, fmt.Sprintf("node-%d", nodeRank))
-	manifest, err := loadPreparedCache(directory, identity, bomSHA256, nodeRank, worldSize, GPUsPerNode, globalMicroBatch, false)
-	if os.IsNotExist(err) {
-		return false, nil
+	if writer.lock != nil {
+		writer.lock.Close()
+		writer.lock = nil
 	}
-	if err != nil {
-		return false, fmt.Errorf("prepared sequence cache: %w", err)
-	}
-	var totalBytes int64
-	for _, chunk := range manifest.Chunks {
-		totalBytes += chunk.Bytes
-	}
-	if maxBytes > 0 && totalBytes > maxBytes {
-		if err := os.RemoveAll(directory); err != nil {
-			return false, fmt.Errorf("remove oversized prepared sequence cache: %w", err)
-		}
-		return false, nil
-	}
-	if manifest.Schema == 3 {
-		return replayIndexedPreparedSequences(directory, manifest, nodeRank, worldSize, GPUsPerNode, globalMicroBatch, resumeSequences, encoder)
-	}
-	return replayLegacyPreparedSequences(directory, manifest, nodeRank, worldSize, GPUsPerNode, globalMicroBatch, resumeSequences, encoder)
 }
 
 func preparedCacheReady(begin WorkerBegin) (bool, error) {
@@ -421,6 +407,30 @@ func preparedCacheReady(begin WorkerBegin) (bool, error) {
 	return true, nil
 }
 
+// Hash the same bounded bytes that will be decoded, before the worker can
+// consume even one frame from this chunk.
+func readPreparedChunk(path string, chunk preparedCacheChunk, buffer []byte) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	// The manifest caps the allocation at preparedChunkLimit. Reading one
+	// extra byte also detects a file that grew after the metadata check.
+	if int64(cap(buffer)) < chunk.Bytes+1 {
+		buffer = make([]byte, chunk.Bytes+1)
+	}
+	n, err := io.ReadFull(file, buffer[:chunk.Bytes+1])
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
+	data := buffer[:n]
+	if int64(n) != chunk.Bytes || preparedDigest(data) != chunk.SHA256 {
+		return nil, fmt.Errorf("prepared cache chunk %s digest differs", chunk.Path)
+	}
+	return data, nil
+}
+
 func replayIndexedPreparedSequences(directory string, manifest preparedCacheManifest, nodeRank, worldSize, GPUsPerNode int, globalMicroBatch, resumeSequences int64, encoder *json.Encoder) (bool, error) {
 	boundaryLimit := manifest.GlobalSequences/globalMicroBatch - resumeSequences/globalMicroBatch
 	if boundaryLimit < 0 {
@@ -433,17 +443,18 @@ func replayIndexedPreparedSequences(directory string, manifest preparedCacheMani
 	expectedFirst := resumeSequences + int64(nodeRank*GPUsPerNode)
 	emitted, boundaries := int64(0), int64(0)
 	previousOrdinal := int64(-1)
+	var buffer []byte
 	for _, chunk := range manifest.Chunks {
 		if chunk.LastOrdinal < expectedFirst {
 			continue
 		}
 		path := filepath.Join(directory, chunk.Path)
-		file, err := os.Open(path)
+		var err error
+		buffer, err = readPreparedChunk(path, chunk, buffer)
 		if err != nil {
 			return false, err
 		}
-		digest := sha256.New()
-		rows, first, last, decodeErr := decodePreparedChunk(io.TeeReader(file, digest), func(sequence PreparedSequence) error {
+		rows, first, last, decodeErr := decodePreparedChunk(bytes.NewReader(buffer), func(sequence PreparedSequence) error {
 			ownerRank := int(sequence.Ordinal % int64(worldSize))
 			if sequence.Ordinal <= previousOrdinal || ownerRank/GPUsPerNode != nodeRank {
 				return fmt.Errorf("prepared cache contains invalid sequence %d", sequence.Ordinal)
@@ -471,14 +482,10 @@ func replayIndexedPreparedSequences(directory string, manifest preparedCacheMani
 			}
 			return nil
 		})
-		closeErr := file.Close()
 		if decodeErr != nil {
 			return false, decodeErr
 		}
-		if closeErr != nil {
-			return false, closeErr
-		}
-		if rows != chunk.Sequences || first != chunk.FirstOrdinal || last != chunk.LastOrdinal || hex.EncodeToString(digest.Sum(nil)) != chunk.SHA256 {
+		if rows != chunk.Sequences || first != chunk.FirstOrdinal || last != chunk.LastOrdinal {
 			return false, fmt.Errorf("prepared cache chunk %s differs from its manifest", chunk.Path)
 		}
 	}
@@ -596,11 +603,11 @@ func loadPreparedCache(directory, identity, bomSHA256 string, nodeRank, worldSiz
 			return preparedCacheManifest{}, fmt.Errorf("invalid prepared cache chunk %d", position)
 		}
 		path := filepath.Join(directory, chunk.Path)
-		info, err := os.Stat(path)
+		info, err := os.Lstat(path)
 		if err != nil {
-			return preparedCacheManifest{}, err
+			return preparedCacheManifest{}, fmt.Errorf("prepared cache chunk %d: %w", position, err)
 		}
-		if info.Size() != chunk.Bytes {
+		if !info.Mode().IsRegular() || info.Size() != chunk.Bytes {
 			return preparedCacheManifest{}, fmt.Errorf("prepared cache chunk %d digest differs", position)
 		}
 		if verify {
@@ -621,6 +628,7 @@ func loadPreparedCache(directory, identity, bomSHA256 string, nodeRank, worldSiz
 	if sequences != manifest.Sequences {
 		return preparedCacheManifest{}, fmt.Errorf("prepared cache manifest sequence count differs")
 	}
+	manifest.digest = preparedDigest(data)
 	return manifest, nil
 }
 
