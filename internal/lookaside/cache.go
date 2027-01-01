@@ -40,7 +40,13 @@ type Cache struct {
 	mirrors         []string
 	mu              sync.Mutex
 	used            map[string]bool
+	leases          map[string]int
 }
+
+// MaximumUnknownObjectBytes bounds legacy lookaside references that provide a
+// digest but no encoded size. New object references should always record an
+// exact positive size.
+const MaximumUnknownObjectBytes int64 = 64 << 20
 
 type ProbeResult struct {
 	URL    string `json:"url"`
@@ -84,7 +90,7 @@ func NewCache(root string, client *http.Client, options ...Option) (*Cache, erro
 	if client == nil {
 		client = http.DefaultClient
 	}
-	cache := &Cache{root: abs, scratch: abs, client: client, used: map[string]bool{}}
+	cache := &Cache{root: abs, scratch: abs, client: client, used: map[string]bool{}, leases: map[string]int{}}
 	for _, option := range options {
 		option(cache)
 	}
@@ -273,23 +279,35 @@ func (cache *Cache) Fetch(ctx context.Context, objectURL, digest string, expecte
 // and remote transfer. Progress is observational and never changes identity
 // verification or installation semantics.
 func (cache *Cache) FetchWithProgress(ctx context.Context, objectURL, digest string, expectedBytes int64, progress func(FetchProgress)) (string, error) {
+	if _, err := fetchMaximum(expectedBytes); err != nil {
+		return "", err
+	}
 	destination, err := cache.Path(digest)
 	if err != nil {
 		return "", err
 	}
+	cache.mu.Lock()
 	if info, err := os.Stat(destination); err == nil && !info.IsDir() {
-		if err := verifyFileWithProgress(destination, digest, expectedBytes, progress); err == nil {
+		cache.leases[destination]++
+		cache.mu.Unlock()
+		verifyErr := verifyFileWithProgress(destination, digest, expectedBytes, progress)
+		cache.mu.Lock()
+		cache.releaseLeaseLocked(destination)
+		if verifyErr == nil {
 			_ = os.Chtimes(destination, time.Now(), time.Now())
-			cache.markUsed(destination)
+			cache.used[destination] = true
+			cache.mu.Unlock()
 			return destination, nil
 		}
 		// A cache entry is derived and addressed by its expected content. Once
 		// it fails that identity it has no valid use, so remove it before the
 		// repair fetch rather than allowing any consumer to observe it.
 		if err := os.Remove(destination); err != nil {
+			cache.mu.Unlock()
 			return "", fmt.Errorf("remove corrupt cached object %s: %w", digest, err)
 		}
 	}
+	cache.mu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 		return "", err
 	}
@@ -306,7 +324,6 @@ func (cache *Cache) FetchWithProgress(ctx context.Context, objectURL, digest str
 		}
 		seen[candidate] = true
 		if err := cache.fetchCandidate(ctx, candidate, destination, digest, expectedBytes, progress); err == nil {
-			cache.markUsed(destination)
 			if cache.retain {
 				_ = cache.prune()
 			}
@@ -343,17 +360,23 @@ func (cache *Cache) PurgeUsed() (Stats, error) {
 		if err != nil || filepath.Clean(objectPath) != expected {
 			return purged, fmt.Errorf("refuse to purge invalid cache object path %q", objectPath)
 		}
+		cache.mu.Lock()
+		if cache.leases[objectPath] > 0 {
+			cache.mu.Unlock()
+			continue
+		}
 		info, err := os.Stat(objectPath)
 		if err == nil {
 			if err := os.Remove(objectPath); err != nil {
+				cache.mu.Unlock()
 				return purged, err
 			}
 			purged.Objects++
 			purged.Bytes += info.Size()
 		} else if !os.IsNotExist(err) {
+			cache.mu.Unlock()
 			return purged, err
 		}
-		cache.mu.Lock()
 		delete(cache.used, objectPath)
 		cache.mu.Unlock()
 		second := filepath.Dir(objectPath)
@@ -367,6 +390,46 @@ func (cache *Cache) PurgeUsed() (Stats, error) {
 		}
 	}
 	return purged, nil
+}
+
+// AcquireLease pins a verified cache object against PurgeUsed and LRU pruning
+// on this Cache instance. The path must be a present content-addressed object
+// owned by this cache. Callers must invoke the returned release function.
+func (cache *Cache) AcquireLease(objectPath string) (func(), error) {
+	clean := filepath.Clean(objectPath)
+	digest := filepath.Base(clean)
+	expected, err := cache.Path(digest)
+	if err != nil || clean != expected {
+		return nil, fmt.Errorf("refuse to lease invalid cache object path %q", objectPath)
+	}
+	cache.mu.Lock()
+	info, err := os.Stat(clean)
+	if err != nil {
+		cache.mu.Unlock()
+		return nil, fmt.Errorf("lease cache object %s: %w", digest, err)
+	}
+	if !info.Mode().IsRegular() {
+		cache.mu.Unlock()
+		return nil, fmt.Errorf("lease cache object %s: not a regular file", digest)
+	}
+	cache.leases[clean]++
+	cache.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			cache.mu.Lock()
+			cache.releaseLeaseLocked(clean)
+			cache.mu.Unlock()
+		})
+	}, nil
+}
+
+func (cache *Cache) releaseLeaseLocked(path string) {
+	if cache.leases[path] <= 1 {
+		delete(cache.leases, path)
+	} else {
+		cache.leases[path]--
+	}
 }
 
 func (cache *Cache) markUsed(path string) {
@@ -394,13 +457,21 @@ func (cache *Cache) fetchCandidate(ctx context.Context, objectURL, destination, 
 		_ = os.Remove(temporaryPath)
 	}()
 
+	maximum, err := fetchMaximum(expectedBytes)
+	if err != nil {
+		return fmt.Errorf("fetch %s: %w", objectURL, err)
+	}
+	bounded := io.LimitReader(&contextReader{ctx: ctx, reader: reader}, maximum+1)
 	hasher := sha256.New()
-	written, copyErr := io.Copy(io.MultiWriter(temporary, hasher), &fetchProgressReader{reader: reader, total: expectedBytes, phase: "download", progress: progress})
+	written, copyErr := io.Copy(io.MultiWriter(temporary, hasher), &fetchProgressReader{reader: bounded, total: expectedBytes, phase: "download", progress: progress})
 	if copyErr != nil {
 		return fmt.Errorf("fetch %s: %w", objectURL, copyErr)
 	}
 	if expectedBytes > 0 && written != expectedBytes {
 		return fmt.Errorf("fetch %s: size mismatch: got %d bytes, want %d", objectURL, written, expectedBytes)
+	}
+	if expectedBytes <= 0 && written > maximum {
+		return fmt.Errorf("fetch %s: object exceeds the %d-byte limit for references without an encoded size", objectURL, maximum)
 	}
 	if got := hex.EncodeToString(hasher.Sum(nil)); got != digest {
 		return fmt.Errorf("fetch %s: sha256 mismatch: got %s, want %s", objectURL, got, digest)
@@ -441,9 +512,13 @@ func (cache *Cache) fetchCandidate(ctx context.Context, objectURL, destination, 
 	if err := installed.Close(); err != nil {
 		return err
 	}
+	cache.mu.Lock()
 	if err := os.Rename(installedPath, destination); err != nil {
+		cache.mu.Unlock()
 		return err
 	}
+	cache.used[destination] = true
+	cache.mu.Unlock()
 	installedOK = true
 	return nil
 }
@@ -470,28 +545,29 @@ func (cache *Cache) prune() error {
 		return err
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].used.Before(entries[j].used) })
-	cache.mu.Lock()
-	inUse := make(map[string]bool, len(cache.used))
-	for path := range cache.used {
-		inUse[path] = true
-	}
-	cache.mu.Unlock()
 	for _, candidate := range entries {
 		if total <= cache.maxBytes {
 			break
 		}
-		if inUse[candidate.path] {
+		cache.mu.Lock()
+		if cache.used[candidate.path] || cache.leases[candidate.path] > 0 {
+			cache.mu.Unlock()
 			continue
 		}
 		if err := os.Remove(candidate.path); err != nil && !os.IsNotExist(err) {
+			cache.mu.Unlock()
 			return err
 		}
+		cache.mu.Unlock()
 		total -= candidate.size
 	}
 	return nil
 }
 
 func (cache *Cache) open(ctx context.Context, objectURL string) (io.ReadCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("fetch %s: %w", objectURL, err)
+	}
 	parsed, err := url.Parse(objectURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse lookaside URL %q: %w", objectURL, err)
@@ -506,12 +582,25 @@ func (cache *Cache) open(ctx context.Context, objectURL string) (io.ReadCloser, 
 		if err != nil {
 			return nil, err
 		}
-		return os.Open(filepath.FromSlash(path))
+		return openRegularFile(ctx, filepath.FromSlash(path))
 	case "":
-		return os.Open(objectURL)
+		return openRegularFile(ctx, objectURL)
 	default:
 		return nil, fmt.Errorf("unsupported lookaside URL scheme %q", parsed.Scheme)
 	}
+}
+
+func fetchMaximum(expectedBytes int64) (int64, error) {
+	if expectedBytes < 0 {
+		return 0, fmt.Errorf("expected object size cannot be negative")
+	}
+	if expectedBytes == 0 {
+		return MaximumUnknownObjectBytes, nil
+	}
+	if expectedBytes == int64(^uint64(0)>>1) {
+		return 0, fmt.Errorf("expected object size is too large")
+	}
+	return expectedBytes, nil
 }
 
 func (cache *Cache) openHTTP(ctx context.Context, objectURL string) (io.ReadCloser, error) {
@@ -565,8 +654,15 @@ func verifyFileWithProgress(path, digest string, expectedBytes int64, progress f
 	if err != nil {
 		return err
 	}
+	maximum, err := fetchMaximum(expectedBytes)
+	if err != nil {
+		return err
+	}
 	if expectedBytes > 0 && info.Size() != expectedBytes {
 		return fmt.Errorf("%s: size mismatch: got %d bytes, want %d", path, info.Size(), expectedBytes)
+	}
+	if expectedBytes == 0 && info.Size() > maximum {
+		return fmt.Errorf("%s: object exceeds the %d-byte limit for references without an encoded size", path, maximum)
 	}
 	hasher := sha256.New()
 	total := expectedBytes

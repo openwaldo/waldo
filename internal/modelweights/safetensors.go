@@ -27,6 +27,11 @@ type sourceTensor struct {
 	dataStart  int64
 }
 
+// The Safetensors format rejects headers larger than 100 MB. Keeping the same
+// bound prevents a valid-looking length prefix from causing excessive memory
+// allocation before any JSON has been validated.
+const maximumSafetensorsHeaderBytes uint64 = 100_000_000
+
 // Inspect validates a Safetensors file and returns its tensor descriptors and
 // string metadata without materializing tensor payloads.
 func Inspect(path string) (map[string]Descriptor, map[string]string, error) {
@@ -259,12 +264,22 @@ func readHeader(file *os.File) (map[string]json.RawMessage, int64, error) {
 		return nil, 0, fmt.Errorf("read Safetensors header length: %w", err)
 	}
 	headerLength := binary.LittleEndian.Uint64(length[:])
-	if headerLength == 0 || headerLength > 1<<30 {
+	if headerLength == 0 || headerLength > maximumSafetensorsHeaderBytes {
 		return nil, 0, fmt.Errorf("invalid Safetensors header length %d", headerLength)
 	}
-	header := make([]byte, headerLength)
-	if _, err := io.ReadFull(file, header); err != nil {
+	info, err := file.Stat()
+	if err != nil {
+		return nil, 0, fmt.Errorf("stat Safetensors file: %w", err)
+	}
+	if info.Size() < 8 || headerLength > uint64(info.Size()-8) {
+		return nil, 0, fmt.Errorf("read Safetensors header: declared length %d exceeds file size %d", headerLength, info.Size())
+	}
+	header, err := io.ReadAll(io.LimitReader(file, int64(headerLength)))
+	if err != nil {
 		return nil, 0, fmt.Errorf("read Safetensors header: %w", err)
+	}
+	if uint64(len(header)) != headerLength {
+		return nil, 0, fmt.Errorf("read Safetensors header: %w", io.ErrUnexpectedEOF)
 	}
 	var decoded map[string]json.RawMessage
 	if err := json.Unmarshal(header, &decoded); err != nil {
