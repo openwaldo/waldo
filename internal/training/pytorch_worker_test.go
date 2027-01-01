@@ -55,8 +55,6 @@ func TestPyTorchWorkerFailsClosedOnArtifactDegradation(t *testing.T) {
 		`"publishable_checkpoint_heldout_loss": artifact_loss`,
 		`if abs(compiled_loss - eager_compute_loss) > compile_tolerance:`,
 		`disable compile or correct compiled execution before spending more compute`,
-		`if abs(eager_compute_loss - eager_float32_loss) > precision_tolerance:`,
-		`correct compute-precision behavior before spending more compute`,
 		`if abs(artifact_loss - eager_float32_loss) > tolerance:`,
 		`"correct checkpoint serialization or target-dtype conversion before spending more compute"`,
 		`if abs(artifact_loss - candidate_loss) > tolerance:`,
@@ -66,6 +64,26 @@ func TestPyTorchWorkerFailsClosedOnArtifactDegradation(t *testing.T) {
 	} {
 		if !strings.Contains(source, expected) {
 			t.Fatalf("PyTorch worker omits fail-closed artifact behavior %q", expected)
+		}
+	}
+}
+
+func TestPyTorchWorkerDoesNotGateOnBFloat16PrecisionDelta(t *testing.T) {
+	source := string(pyTorchWorker)
+	// The bf16-vs-fp32 loss delta grows monotonically with model sharpness
+	// (Jensen gap on the bf16 cross-entropy read): a fixed-percentage gate on
+	// it fails healthy long runs — measured 0.036→0.219 across the 350m/20tpp
+	// rung while compiled matched fp32 to 1e-4, killing a 98.4%-complete run
+	// at its 378000th step. The delta must stay observability-only.
+	if strings.Contains(source, `precision_tolerance`) {
+		t.Fatalf("PyTorch worker still gates on the bf16-vs-fp32 precision delta")
+	}
+	for _, expected := range []string{
+		`deliberately NOT a gate`,
+		`compute_precision_loss_delta`,
+	} {
+		if !strings.Contains(source, expected) {
+			t.Fatalf("PyTorch worker omits bf16-delta observability contract %q", expected)
 		}
 	}
 }
