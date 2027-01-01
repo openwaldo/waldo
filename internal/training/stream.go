@@ -1073,8 +1073,10 @@ func (partition RecordPartition) TrainingByteTargets(ctx context.Context) (int64
 		if err != nil {
 			return err
 		}
+		// Records and epochs share one stream. Only its first token lacks
+		// a predecessor, so subtract it once after counting all epochs.
 		value := int64(0)
-		for _, supervised := range mask[1:] {
+		for _, supervised := range mask {
 			if supervised {
 				value++
 			}

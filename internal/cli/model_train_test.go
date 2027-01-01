@@ -19,6 +19,37 @@ import (
 	"github.com/openwaldo/waldo/internal/training"
 )
 
+func TestAutomaticRetryKeepsInterruptedSchedule(t *testing.T) {
+	prior := model.RunBOM{
+		ID: "pending", Stage: "train-0001", StageType: "pre-training", Objective: "causal-language-modeling",
+		Parameters: training.ResolvedParameters{Steps: 501, Epochs: 501, SequenceLength: 512, BatchSize: 1},
+	}
+	inspection := model.Inspection{
+		Runs:    []model.RunRecord{{State: model.RunInterrupted, Progress: &training.Progress{Checkpoints: []training.Checkpoint{{Step: 500}}}}},
+		RunBOMs: []model.RunBOM{prior},
+	}
+	stage := model.Stage{
+		Name: prior.Stage, Type: prior.StageType, Objective: prior.Objective,
+		Parameters: training.Parameters{Steps: 502, Epochs: 501, SequenceLength: 512, BatchSize: 1},
+	}
+	prepared := model.PreparedStage{Stage: stage, BOM: corpus.BOM{SubManifests: []corpus.SubManifestPin{}}}
+	if err := checkAutomaticRetry(inspection, prepared); err == nil || !strings.Contains(err.Error(), "original WALDO binary") {
+		t.Fatalf("retry with a different schedule: %v", err)
+	}
+	for name, change := range map[string]func(*model.PreparedStage){
+		"same schedule": func(p *model.PreparedStage) { p.Stage.Parameters.Steps = 501 },
+		"new epochs":    func(p *model.PreparedStage) { p.Stage.Parameters.Epochs++ },
+		"new corpus":    func(p *model.PreparedStage) { p.BOM.Paths = []string{"other"} },
+		"other stage":   func(p *model.PreparedStage) { p.Stage.Type = "fine-tuning" },
+	} {
+		candidate := prepared
+		change(&candidate)
+		if err := checkAutomaticRetry(inspection, candidate); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestParseModelTrainDefaultsAndValidatesEpochs(t *testing.T) {
 	context, args, err := parseCobraCommand(t, []string{"model", "train"}, []string{"foo", "core/books", "science/papers"})
 	if err != nil {

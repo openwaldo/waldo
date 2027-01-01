@@ -150,6 +150,13 @@ token estimate. It then reports and persists the derived optimizer-step count:
 steps = ceil(byte targets / (batch size × sequence length))
 ```
 
+Each training record contributes its bytes and one EOS token per epoch.
+Packing continues across records and epochs, so only the first token of the
+entire stream is excluded from the target count. Older versions also excluded
+one target per record per epoch. If this correction changes the planned
+steps for an interrupted automatic run with a checkpoint, use the original
+binary to finish that run before upgrading.
+
 The byte-target count excludes the held-out set. Backends evaluate its
 per-record EOS-packed sequences without gradients and report `heldout_loss`
 and `heldout_perplexity`; the old current-training-batch loss is not presented
