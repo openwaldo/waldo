@@ -253,6 +253,9 @@ func openPreparedCache(ctx context.Context, begin WorkerBegin, world, local int,
 		}
 		return manifest, disabled, nil
 	}
+	if os.IsNotExist(err) && nodeDirExists(begin.preparedDirectory()) {
+		return empty, nil, fmt.Errorf("prepared cache is incomplete: %w", err)
+	}
 	if !os.IsNotExist(err) {
 		return empty, nil, err
 	}
@@ -267,6 +270,9 @@ func openPreparedCache(ctx context.Context, begin WorkerBegin, world, local int,
 	}()
 	// Another writer may have committed between the lookup and lock.
 	manifest, err = begin.loadManifest(world, local)
+	if os.IsNotExist(err) && nodeDirExists(begin.preparedDirectory()) {
+		return empty, nil, fmt.Errorf("prepared cache is incomplete: %w", err)
+	}
 	if os.IsNotExist(err) {
 		manifest, err = begin.derivePreparedCache(ctx)
 	}

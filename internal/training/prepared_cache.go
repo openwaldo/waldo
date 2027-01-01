@@ -363,6 +363,9 @@ func (writer *preparedCacheWriter) Commit(globalSequences int64) error {
 			return err
 		}
 		if _, validateErr := loadPreparedCache(writer.target, writer.manifest.Identity, writer.manifest.BOMSHA256, writer.manifest.NodeRank, writer.manifest.WorldSize, writer.manifest.GPUsPerNode, writer.manifest.GlobalMicroBatch, true); validateErr != nil {
+			if os.IsNotExist(validateErr) && nodeDirExists(writer.target) {
+				return fmt.Errorf("existing prepared cache is incomplete: %w", validateErr)
+			}
 			return fmt.Errorf("concurrent prepared cache differs: %w", validateErr)
 		}
 		// A concurrent complete cache won the rename. Abort removes our copy.
@@ -392,13 +395,65 @@ func (writer *preparedCacheWriter) Abort() {
 	}
 }
 
+// nodeDirExists reports whether the per-node prepared cache directory itself
+// is present. ENOENT is a clean cache miss only when the whole directory is
+// absent; a missing manifest or chunk inside it is corruption.
+func nodeDirExists(directory string) bool {
+	_, err := os.Stat(directory)
+	return err == nil
+}
+
+func preparedStreamTopology(begin WorkerBegin) (int, int) {
+	worldSize, gpusPerNode := begin.Parallelism.WorldSize, begin.Parallelism.GPUsPerNode
+	if worldSize == 0 {
+		worldSize = 1
+	}
+	if gpusPerNode == 0 && worldSize == 1 {
+		gpusPerNode = 1
+	}
+	return worldSize, gpusPerNode
+}
+
+// usesPreparedSequenceStream reports whether the worker receives the compact
+// prepared sequence stream. Multi-node node-local training, single-node local
+// training, and explicitly configured prepared streams use it, so checkpoint
+// resume can seek directly instead of replaying the full record stream. The
+// legacy rank-zero broadcast data plane still forwards records to every
+// distributed rank, and unset or invalid topologies keep the record stream.
+func usesPreparedSequenceStream(begin WorkerBegin) bool {
+	worldSize, gpusPerNode := preparedStreamTopology(begin)
+	if worldSize < 1 || gpusPerNode < 1 {
+		return false
+	}
+	switch begin.Parallelism.DataPlane {
+	case DataPlaneNodeLocal:
+		return worldSize%gpusPerNode == 0
+	case DataPlaneLocal:
+		return worldSize == 1 && gpusPerNode == 1
+	case DataPlaneRankZero:
+		return false
+	}
+	if begin.Parallelism.DataPlane != "" {
+		return false
+	}
+	if begin.Parallelism.WorldSize == 0 && begin.Parallelism.GPUsPerNode == 0 {
+		// Preserve the full-record stream for legacy or zero-valued requests.
+		return begin.PreparedCacheDirectory != "" && begin.PreparedIdentity != ""
+	}
+	if worldSize == 1 && gpusPerNode == 1 {
+		return true
+	}
+	return begin.PreparedCacheDirectory != "" && begin.PreparedIdentity != ""
+}
+
 func preparedCacheReady(begin WorkerBegin) (bool, error) {
 	if begin.PreparedCacheDirectory == "" || begin.PreparedIdentity == "" {
 		return false, nil
 	}
+	worldSize, gpusPerNode := preparedStreamTopology(begin)
 	directory := filepath.Join(begin.PreparedCacheDirectory, begin.PreparedIdentity, fmt.Sprintf("node-%d", begin.DataNodeRank))
-	_, err := loadPreparedCache(directory, begin.PreparedIdentity, begin.PreparedBOMSHA256, begin.DataNodeRank, begin.Parallelism.WorldSize, begin.Parallelism.GPUsPerNode, begin.Parameters.BatchSize/begin.Parameters.GradientAccumulation, false)
-	if os.IsNotExist(err) {
+	_, err := loadPreparedCache(directory, begin.PreparedIdentity, begin.PreparedBOMSHA256, begin.DataNodeRank, worldSize, gpusPerNode, begin.Parameters.BatchSize/begin.Parameters.GradientAccumulation, false)
+	if os.IsNotExist(err) && !nodeDirExists(directory) {
 		return false, nil
 	}
 	if err != nil {

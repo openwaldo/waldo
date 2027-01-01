@@ -177,11 +177,14 @@ checkpoint to WALDO. Repeating the exact `model train` command after Ctrl-C
 resumes the same run ID and immutable run BOM. WALDO verifies every checkpoint
 member, restores the pinned backend revision, positions the deterministic input
 stream at the saved step, and continues. For the multi-node node-local data
-plane, WALDO builds a compact, Run-BOM-bound prepared stream concurrently with
-the first GPU attempt. Its manifest indexes global ordinal ranges, allowing
-resume to skip chunks before `checkpoint step × global batch size` and verify
-only the suffix that will be consumed. Legacy or unavailable caches retain the
-deterministic prefix-replay fallback. `RUN.json`
+plane and for single-node runs with a prepared cache directory, WALDO builds a
+compact, Run-BOM-bound prepared stream concurrently with the first GPU attempt.
+Its manifest indexes global ordinal ranges, allowing resume to skip chunks
+before `checkpoint step × global batch size` and verify only the suffix that
+will be consumed. Single-node workers consume that prepared stream at the
+checkpoint boundary too, so resume seeks directly instead of replaying the
+input prefix. Legacy or unavailable caches retain the deterministic
+prefix-replay fallback. `RUN.json`
 records each attempt. A changed corpus, epoch count, profile, backend, or
 execution environment requires a new run. A pending compose cannot substitute
 a new run for an interrupted stage. When no compatible resume is available,
@@ -791,8 +794,9 @@ world size in the run BOM. Every adapter receives the same architecture,
 hash-pinned BOM, resolved training profile, deterministic canonical-record stream,
 artifact directory, and progress sink. Adapters never parse Parquet or choose
 record order. An embedded worker communicates through schema-1 NDJSON: a begin
-frame, record frames from a shuffle bounded by both record count and retained
-bytes, an end frame, then typed progress,
+frame, then either record frames from a shuffle bounded by both record count
+and retained bytes or, for node-local and single-node prepared runs, sequence
+frames with micro_batch_end boundaries, an end frame, then typed progress,
 checkpoint, evaluation, completion, or error output frames.
 Human-readable training progress includes a remaining-time ETA after the
 startup sample; JSON progress exposes the underlying `eta_seconds` value.
@@ -802,8 +806,10 @@ the worker also sends a heartbeat: an ordinary progress event with the same
 fields. `WALDO_PROGRESS_HEARTBEAT_SECONDS` sets that interval, and `0` turns
 the heartbeat off. `waldo model advisor` treats more than ten minutes without
 telemetry on a running model as a reason to inspect it, so keep the interval
-under 600 seconds. A resume first replays the steps it already trained without
-reporting, so the first progress line follows the end of that replay.
+under 600 seconds. A resume normally replays the steps it already trained without
+reporting, so the first progress line follows the end of that replay. Single-node
+and node-local runs with a verified prepared stream seek directly to the
+checkpoint boundary instead and skip that replay.
 After a resume, `tokens_per_second` and `eta_seconds` are measured from the end of
 the first trained step, so neither replaying the record stream up to the checkpoint
 nor that step's one-time start-up cost distorts them. A progress row that lands on

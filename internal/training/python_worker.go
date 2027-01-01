@@ -174,6 +174,7 @@ func runWorkerCommand(ctx context.Context, label string, command *exec.Cmd, requ
 		return Observation{}, tokenizerErr
 	}
 	begin := workerBeginFromRequest(request)
+	preparedStream := usesPreparedSequenceStream(begin)
 	begin, stopPreparedCache, cacheErr := startPreparedCacheBuilder(ctx, request, begin)
 	if cacheErr != nil {
 		_ = stdin.Close()
@@ -182,7 +183,7 @@ func runWorkerCommand(ctx context.Context, label string, command *exec.Cmd, requ
 		return Observation{}, cacheErr
 	}
 	defer stopPreparedCache()
-	if request.Parallelism.DataPlane == DataPlaneNodeLocal {
+	if preparedStream {
 		records = prefetchRecords(records)
 	}
 	exited := make(chan error, 1)
@@ -299,7 +300,8 @@ func workerBeginFromRequest(request Request) WorkerBegin {
 func tokenizedWorkerSources(request Request) (RecordSource, RecordSource, error) {
 	records, evaluationRecords := request.Records, request.EvaluationRecords
 	tokenizer := defaultedTokenizer(request.Tokenizer)
-	if request.PreTokenize || tokenizer.Name != "byte" || request.Objective == "assistant-response-modeling" || request.Conversation.Template != "" {
+	preparedStream := usesPreparedSequenceStream(workerBeginFromRequest(request))
+	if request.PreTokenize || preparedStream || tokenizer.Name != "byte" || request.Objective == "assistant-response-modeling" || request.Conversation.Template != "" {
 		_, codec, err := ResolveTokenizerSpec(tokenizer)
 		if err != nil {
 			return nil, nil, err
@@ -314,9 +316,13 @@ func tokenizedWorkerSources(request Request) (RecordSource, RecordSource, error)
 
 func startPreparedCacheBuilder(ctx context.Context, request Request, begin WorkerBegin) (WorkerBegin, func(), error) {
 	noop := func() {}
-	if begin.Parallelism.DataPlane != DataPlaneNodeLocal || begin.PreparedCacheDirectory == "" || begin.PreparedIdentity == "" {
+	if !usesPreparedSequenceStream(begin) || begin.PreparedCacheDirectory == "" || begin.PreparedIdentity == "" {
 		return begin, noop, nil
 	}
+	// Fail closed: a cache that exists but does not verify (for example,
+	// because its manifest or digests differ) is an integrity error, so the
+	// run fails instead of silently degrading to prefix replay. A missing
+	// cache still degrades to deterministic replay through ready == false.
 	ready, err := preparedCacheReady(begin)
 	if err == nil && !ready && begin.preparedPayloadID != "" {
 		ready, err = begin.tryPreparedReuse(ctx)
@@ -412,14 +418,16 @@ func runWorkerStreamJoin(ctx context.Context, label string, command *exec.Cmd, r
 				writeResult <- tokenizeErr
 				return
 			}
-			begin, stopPreparedCache, cacheErr := startPreparedCacheBuilder(ctx, request, workerBeginFromRequest(request))
+			preparedBegin := workerBeginFromRequest(request)
+			preparedStream := usesPreparedSequenceStream(preparedBegin)
+			begin, stopPreparedCache, cacheErr := startPreparedCacheBuilder(ctx, request, preparedBegin)
 			if cacheErr != nil {
 				_ = stdin.Close()
 				writeResult <- cacheErr
 				return
 			}
 			defer stopPreparedCache()
-			if request.Parallelism.DataPlane == DataPlaneNodeLocal {
+			if preparedStream {
 				records = prefetchRecords(records)
 			}
 			writeErr := WriteWorkerInput(ctx, stdin, begin, records, evaluations)

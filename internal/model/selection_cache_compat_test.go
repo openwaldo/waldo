@@ -23,8 +23,8 @@ func TestStoreStageSelectionClearsRetentionForCrossVersionCache(t *testing.T) {
 		Schema:         training.StagePreflightSchema,
 		IdentitySHA256: "b6e3a1f0c2d54e7f8899aabbccddeeff00112233445566778899aabbccddeeff",
 		Parameters: training.ResolvedParameters{
-			Steps:                12,
-			KeepLastCheckpoints:  keep,
+			Steps:               12,
+			KeepLastCheckpoints: keep,
 		},
 	}
 	if err := builder.storeStageSelection(snapshot); err != nil {

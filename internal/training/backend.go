@@ -97,6 +97,19 @@ func ValidateParallelismRequest(value string) error {
 }
 
 func (plan Parallelism) Validate(execution Execution) error {
+	if plan.WorldSize < 0 || plan.GPUsPerNode < 0 || execution.WorldSize < 0 {
+		return fmt.Errorf("resolved parallelism topology cannot use negative sizes")
+	}
+	if plan.DataPlane != "" && plan.DataPlane != DataPlaneLocal && plan.DataPlane != DataPlaneNodeLocal && plan.DataPlane != DataPlaneRankZero {
+		return fmt.Errorf("unsupported training data plane %q", plan.DataPlane)
+	}
+	if plan.DataPlane == DataPlaneLocal && (plan.WorldSize > 1 || execution.WorldSize > 1) {
+		worldSize := plan.WorldSize
+		if execution.WorldSize > worldSize {
+			worldSize = execution.WorldSize
+		}
+		return fmt.Errorf("local training data plane requires a single process, not world size %d", worldSize)
+	}
 	if plan.Strategy == "" {
 		return nil
 	}
@@ -114,9 +127,6 @@ func (plan Parallelism) Validate(execution Execution) error {
 	}
 	if plan.CompleteModelCopies < 1 || plan.GPUsSharingEachModelCopy < 1 || plan.CompleteModelCopies*plan.GPUsSharingEachModelCopy != plan.WorldSize {
 		return fmt.Errorf("resolved parallelism model placement does not account for every GPU")
-	}
-	if plan.DataPlane != "" && plan.DataPlane != DataPlaneLocal && plan.DataPlane != DataPlaneNodeLocal && plan.DataPlane != DataPlaneRankZero {
-		return fmt.Errorf("unsupported training data plane %q", plan.DataPlane)
 	}
 	return nil
 }
