@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -41,6 +42,7 @@ func TestPreparedCacheReadyRejectsPartialCache(t *testing.T) {
 	begin := WorkerBegin{
 		PreparedCacheDirectory: base,
 		PreparedIdentity:       "ident",
+		PreparedBOMSHA256:      strings.Repeat("a", 64),
 		DataNodeRank:           0,
 		Parameters:             ResolvedParameters{BatchSize: 2, GradientAccumulation: 1},
 	}
@@ -75,6 +77,7 @@ func TestOpenPreparedCacheRejectsPartialCache(t *testing.T) {
 	begin := WorkerBegin{
 		PreparedCacheDirectory: base,
 		PreparedIdentity:       "ident",
+		PreparedBOMSHA256:      strings.Repeat("a", 64),
 		DataNodeRank:           0,
 		Parameters:             ResolvedParameters{BatchSize: 2, GradientAccumulation: 1},
 	}
