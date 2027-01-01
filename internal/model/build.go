@@ -75,6 +75,10 @@ type MultiNodeHandoff struct {
 // ResolveBackend selects and validates the same training harness used by a
 // build without creating model or run state.
 func (builder Builder) ResolveBackend(ctx context.Context, architecture Architecture, objectives []string) (training.Selection, error) {
+	return builder.resolveBackend(ctx, architecture, objectives, "")
+}
+
+func (builder Builder) resolveBackend(ctx context.Context, architecture Architecture, objectives []string, parallelism string) (training.Selection, error) {
 	architectureJSON, err := json.Marshal(architecture)
 	if err != nil {
 		return training.Selection{}, err
@@ -90,6 +94,7 @@ func (builder Builder) ResolveBackend(ctx context.Context, architecture Architec
 	selection, err := resolver.Resolve(ctx, training.ResolveRequest{
 		Architecture: architectureJSON, Objectives: objectives,
 		ApproximateParameters: forecast.ApproximateParameters,
+		Parallelism:           parallelism,
 	})
 	if err != nil {
 		return training.Selection{}, fmt.Errorf("resolve training backend: %w", err)

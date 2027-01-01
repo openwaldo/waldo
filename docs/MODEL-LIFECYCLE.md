@@ -707,12 +707,20 @@ GPUS  MFR     ACCELERATOR                    MEMORY/GPU  APPROX. TIME
    8  NVIDIA  H100 SXM                           80 GB       44 hours
 ```
 
-The estimate uses planned tokens, approximate parameters, sharded optimizer
-state, full physical-batch activations and vocabulary logits, device headroom,
-and conservative effective throughput from a versioned hardware catalog. It
-does not assume activation checkpointing or split a declared batch across FSDP
-ranks. WALDO also verifies completed, non-simulated
-runs beneath `model.root` and measures their active attempt time. Evidence is
+The host forecast uses the requested TorchTitan placement. If stages need
+different placements, the portable forecast remains available and WALDO
+explains why it cannot give a single host estimate.
+
+The host estimate divides model state across the GPUs sharing each copy.
+Data parallelism keeps a full copy per GPU. Hybrid sharding divides it across
+GPUs on one node. Full sharding and the portable catalog divide it across
+all GPUs. Activation and logits estimates use the per-rank micro-batch.
+Activation checkpointing reduces the activation estimate when enabled.
+
+Time estimates use planned tokens, approximate parameters, and conservative
+effective throughput from the versioned catalog. WALDO also verifies
+completed, non-simulated runs beneath `model.root` and measures their active
+attempt time. Evidence is
 aggregated only for the exact accelerator model and GPU count observed; that
 row uses measured throughput, while every unmatched row retains its dated
 catalog value and overhead. Human output states when local calibration is
