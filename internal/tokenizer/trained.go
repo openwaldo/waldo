@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 )
@@ -28,6 +29,22 @@ const (
 type Sample struct {
 	ID   string
 	Text string
+}
+
+// SamplePrefix returns the text that fits and whether sampling must stop.
+// A split UTF-8 character ends the sample even if a few bytes remain.
+func SamplePrefix(text string, remaining int64) (string, bool) {
+	if remaining <= 0 {
+		return "", true
+	}
+	if int64(len(text)) <= remaining {
+		return text, int64(len(text)) == remaining
+	}
+	text = text[:remaining]
+	for !utf8.ValidString(text) {
+		text = text[:len(text)-1]
+	}
+	return strings.Clone(text), true
 }
 
 type Merge struct {
@@ -117,25 +134,22 @@ func TrainByteBPE(samples []Sample, vocabularySize int, maxBytes int64, corpusBO
 	}
 	samples = append([]Sample(nil), samples...)
 	sort.Slice(samples, func(i, j int) bool { return samples[i].ID < samples[j].ID })
-	seen := map[string]bool{}
+	// Validate IDs before an exact budget match can stop sampling early.
+	for i, sample := range samples {
+		if sample.ID == "" || (i > 0 && sample.ID == samples[i-1].ID) {
+			return Artifact{}, fmt.Errorf("tokenizer samples require unique non-empty IDs")
+		}
+	}
 	counts := map[string]int64{}
 	inputHash := sha256.New()
 	var used int64
 	for _, sample := range samples {
-		if sample.ID == "" || seen[sample.ID] {
-			return Artifact{}, fmt.Errorf("tokenizer samples require unique non-empty IDs")
+		if sample.Text == "" {
+			continue
 		}
-		seen[sample.ID] = true
-		remaining := maxBytes - used
-		if remaining <= 0 {
+		text, done := SamplePrefix(sample.Text, maxBytes-used)
+		if text == "" {
 			break
-		}
-		text := sample.Text
-		if int64(len(text)) > remaining {
-			text = text[:remaining]
-			for !utf8.ValidString(text) && len(text) > 0 {
-				text = text[:len(text)-1]
-			}
 		}
 		inputHash.Write([]byte(sample.ID))
 		inputHash.Write([]byte{0})
@@ -147,6 +161,9 @@ func TrainByteBPE(samples []Sample, vocabularySize int, maxBytes int64, corpusBO
 				counts[chunk]++
 			}
 		})
+		if done {
+			break
+		}
 	}
 	if used == 0 {
 		return Artifact{}, fmt.Errorf("tokenizer training sample is empty")

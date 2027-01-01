@@ -41,6 +41,30 @@ func TestTrainByteBPEIsDeterministicAndReversible(t *testing.T) {
 	}
 }
 
+func TestTrainByteBPEHashesOnlyAdmittedUTF8Prefix(t *testing.T) {
+	corpus := strings.Repeat("a", 64)
+	if _, err := TrainByteBPE([]Sample{{ID: "a", Text: "中"}, {ID: "a", Text: "文"}}, 261, 3, corpus); err == nil {
+		t.Fatal("duplicate ID accepted at the byte limit")
+	}
+	want, err := TrainByteBPE([]Sample{{ID: "a", Text: "中"}}, 261, 3, corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, samples := range [][]Sample{
+		{{ID: "a", Text: "中"}, {ID: "b", Text: "文"}},
+		{{ID: "a", Text: "中文"}, {ID: "b", Text: "x"}},
+		{{ID: "a", Text: "中"}, {ID: "b", Text: ""}},
+	} {
+		got, err := TrainByteBPE(samples, 261, 4, corpus)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("samples %+v produced %d bytes, digest %s; want %d bytes, digest %s", samples, got.TrainingBytes, got.TrainingInputSHA256, want.TrainingBytes, want.TrainingInputSHA256)
+		}
+	}
+}
+
 func TestTrainByteBPEFillsVocabularyAndCompressesTrainingText(t *testing.T) {
 	var text strings.Builder
 	for index := 0; index < 2000; index++ {

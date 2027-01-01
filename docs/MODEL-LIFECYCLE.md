@@ -735,7 +735,12 @@ waldo model train-tokenizer core/common-pile/wikimedia \
 The command requires every selected corpus to pass the distributable gate,
 pins the complete corpus BOM and deterministic balanced sample identity,
 trains ordered byte-level BPE merges, and reports bytes per token beside
-`r50k_base`. Select an approved candidate from a compose with
+`r50k_base`. Both the command and compose training stop at the last complete
+UTF-8 character within the byte budget. They do not skip ahead to fill spare
+bytes from later records. Only records that contribute text enter the sample
+digest.
+
+Select an approved candidate from a compose with
 `tokenizer.artifact_path`; WALDO validates and embeds the artifact so multi-host
 training and inference use the same bytes. The resulting artifact remains a
 candidate until domain compression and capability tests approve it.

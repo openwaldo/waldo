@@ -15,7 +15,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"unicode/utf8"
 
 	"github.com/openwaldo/waldo/internal/corpus"
 	waldoindex "github.com/openwaldo/waldo/internal/index"
@@ -136,25 +135,8 @@ func trainTokenizerArtifact(execution stdcontext.Context, bom corpus.BOM, cache 
 	if err != nil {
 		return tokenizerTrainingResult{}, err
 	}
-	var samples []waldotokenizer.Sample
-	var bytesSelected int64
-	err = records.Stream(execution, func(record training.Record) error {
-		if bytesSelected >= sampleBytes {
-			return errTokenizerSampleComplete
-		}
-		text := record.Text
-		remaining := sampleBytes - bytesSelected
-		if int64(len([]byte(text))) > remaining {
-			text = string([]byte(text)[:remaining])
-			for !utf8.ValidString(text) && len(text) > 0 {
-				text = text[:len(text)-1]
-			}
-		}
-		samples = append(samples, waldotokenizer.Sample{ID: record.ID, Text: text})
-		bytesSelected += int64(len([]byte(text)))
-		return nil
-	})
-	if err != nil && !errors.Is(err, errTokenizerSampleComplete) {
+	samples, err := collectTokenizerSamples(execution, records, sampleBytes)
+	if err != nil {
 		return tokenizerTrainingResult{}, err
 	}
 	artifact, err := waldotokenizer.TrainByteBPE(samples, vocabularySize, sampleBytes, bomSHA256)
@@ -175,6 +157,25 @@ func trainTokenizerArtifact(execution stdcontext.Context, bom corpus.BOM, cache 
 	return tokenizerTrainingResult{Artifact: artifact, Compression: []waldotokenizer.Comparison{
 		waldotokenizer.Compare(r50k, samples), waldotokenizer.Compare(trainedCodec, samples),
 	}}, nil
+}
+
+func collectTokenizerSamples(execution stdcontext.Context, records training.RecordSource, remaining int64) ([]waldotokenizer.Sample, error) {
+	var samples []waldotokenizer.Sample
+	err := records.Stream(execution, func(record training.Record) error {
+		text, done := waldotokenizer.SamplePrefix(record.Text, remaining)
+		if text != "" {
+			samples = append(samples, waldotokenizer.Sample{ID: record.ID, Text: text})
+			remaining -= int64(len(text))
+		}
+		if done {
+			return errTokenizerSampleComplete
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errTokenizerSampleComplete) {
+		return nil, err
+	}
+	return samples, nil
 }
 
 func resolveComposeTokenizerTraining(context Context, compose model.Compose, cache *lookaside.Cache, progress io.Writer) (model.Compose, error) {
