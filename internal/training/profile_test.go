@@ -1111,6 +1111,41 @@ func TestMinimumEpochsIncrementalCapacityMatchesFiniteStreamSemantics(t *testing
 	}
 }
 
+func TestPreflightPreservesIndexedEvaluationOrder(t *testing.T) {
+	var texts []string
+	for i := 0; i < 40; i++ {
+		texts = append(texts, fmt.Sprintf("record %d", i))
+	}
+	inputs := []Input{writeTrainingShard(t, texts[:20]), writeTrainingShard(t, texts[20:])}
+	inputs[0].Corpus, inputs[1].Corpus = "first", "second"
+	fraction := 0.5
+	for _, selection := range []string{"indexed-sample-v1", "stratified-indexed-sample-v1"} {
+		t.Run(selection, func(t *testing.T) {
+			parameters, err := ResolveParameters(Parameters{
+				Steps: 1, BatchSize: 1, SequenceLength: 8, LearningRate: 0.001, Seed: 7,
+				EvaluationSelection: selection, EvaluationFraction: &fraction,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			fresh, err := NewRecordPartition(inputs, parameters)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot := fresh.Preflight(strings.Repeat("a", 64), parameters, false)
+			restored, err := NewRecordPartitionFromPreflight(context.Background(), inputs, parameters, byteCodec{}, "causal-language-modeling", ConversationTransform{}, snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := collectRecordSource(t, fresh.EvaluationRecords(), nil)
+			got := collectRecordSource(t, restored.EvaluationRecords(), nil)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatal("restoring preflight changed the indexed evaluation stream")
+			}
+		})
+	}
+}
+
 func TestStagePreflightReconstructsTheSamePartition(t *testing.T) {
 	inputs := []Input{writeTrainingShard(t, []string{"alpha record", "beta record", "gamma record", "delta record"})}
 	fraction := 0.5

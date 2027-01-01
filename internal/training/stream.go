@@ -274,6 +274,11 @@ func NewRecordPartitionFromPreflight(ctx context.Context, inputs []Input, parame
 	if err != nil {
 		return RecordPartition{}, err
 	}
+	if IsIndexedEvaluationSelection(snapshot.Evaluation.Selection) {
+		// Reads follow numeric row order. Match the fresh indexed partition's
+		// selection ID order so a cache hit does not change evaluation batches.
+		sort.Slice(records, func(i, j int) bool { return records[i].SelectionID < records[j].SelectionID })
+	}
 	hasher := sha256.New()
 	selectedMap := make(map[string]bool, len(selected))
 	for _, candidate := range selected {
