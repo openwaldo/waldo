@@ -51,7 +51,7 @@ func TestExportTokenizerArtifactPreservesTrainedBPE(t *testing.T) {
 	}
 }
 
-func TestHuggingFaceTrainedBPETokenizerMatchesNativeCodec(t *testing.T) {
+func TestHuggingFaceTokenizerMatchesNativeCodec(t *testing.T) {
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 is unavailable")
@@ -82,7 +82,7 @@ func TestHuggingFaceTrainedBPETokenizerMatchesNativeCodec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := `import importlib.util, json, sys, types
+	script := `import base64, importlib.util, json, pathlib, sys, types
 module = types.ModuleType("transformers")
 class PreTrainedTokenizer:
     def __init__(self, **kwargs): pass
@@ -94,6 +94,17 @@ spec.loader.exec_module(loaded)
 tokenizer = loaded.OpenWALDOTokenizer(vocab_file=sys.argv[2])
 encoded = [tokenizer._encode_text(value) for value in json.loads(sys.argv[3])]
 converted = [[tokenizer._convert_token_to_id(tokenizer._token_name(index)) for index in values] for values in encoded]
+# Use overlapping pieces in artifact order, with byte fallback between matches.
+path = pathlib.Path(sys.argv[1]).with_name("vocab.json")
+path.write_text(json.dumps({"name": "byte", "vocabulary_size": 259}))
+plain = loaded.OpenWALDOTokenizer(vocab_file=path)
+text = "helloéhe!"
+assert plain._encode_text(text) == [b + 3 for b in text.encode("utf-8")]
+pieces = [base64.b64encode(piece).decode("ascii") for piece in (b"he", b"hello")]
+path.write_text(json.dumps({"name": "waldo/bytepiece", "vocabulary_size": 261,
+    "artifact": {"schema": 1, "name": "waldo/bytepiece", "pieces": pieces}}))
+legacy = loaded.OpenWALDOTokenizer(vocab_file=path)
+assert legacy._encode_text(text) == [260, 0xc3 + 3, 0xa9 + 3, 259, ord("!") + 3]
 print(json.dumps({"encoded": encoded, "converted": converted}))
 `
 	output, err := exec.Command(python, "-c", script, modulePath, artifactPath, string(textsJSON)).CombinedOutput()
