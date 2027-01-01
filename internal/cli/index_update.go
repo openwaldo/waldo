@@ -116,7 +116,7 @@ func runIndexIngestUpdate(commandContext Context, args []string, stdout, stderr 
 			return err
 		}
 	}
-	plan, err := ingest.NewPlan(probe, options.Request)
+	plan, err := ingest.NewPlanContext(execution, probe, options.Request)
 	if err != nil {
 		return err
 	}

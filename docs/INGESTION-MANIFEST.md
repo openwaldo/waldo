@@ -183,6 +183,7 @@ probes the bytes to verify that declaration:
 | XML | one file |
 | PDF | one file, embedded text in page order |
 | EPUB | one file, linear package spine in reading order |
+| UTF-8 text (discovered LaTeX) | one root and its literal dependencies |
 
 JSON/JSONL/Parquet mappings use `record-map`, `dialogue-pair`,
 `chat-messages`, or `ranked-conversation-tree`. Whole-file text may use
@@ -280,13 +281,58 @@ required logical input mapping. WALDO fails before conversion on unsupported,
 ambiguous, unclaimed, or unmapped files; it does not silently convert raw
 markup to text or binary bytes to base64 training records.
 
-### Future tree-aware formats
+### LaTeX projects
 
-LaTeX and other dependency-aware document trees are not currently supported.
-A future built-in adapter may apply to a complete source boundary, discover
-logical roots, and resolve dependencies without an external converter. Its
-schema and implementation must be accepted together before a manifest may
-declare that format.
+WALDO automatically discovers `.tex` members at any depth in the verified
+raw tree of an ordinary text source (`{"format":"text"}`). No LaTeX
+selector, root field, mapping or format override is used. Other text
+files keep their normal file boundaries. Each independent root emits one
+document. A dependency shared by two roots is an error.
+
+The adapter reads at most 4,096 nonempty, uncompressed UTF-8 `.tex` files
+and 16 MiB per source. It validates each complete project even when a
+fragment such as `42` would probe as another format on its own.
+
+For example, a book with the following two files emits one document.
+
+```tex
+% book.tex
+\documentclass{book}
+\begin{document}
+\chapter{Rates}
+\input{chapters/curve}
+\end{document}
+```
+
+```tex
+% chapters/curve.tex
+The slope is $2x$.
+```
+
+Each root needs a document environment. Literal braced `\input`, `\include`
+and `\subfile` paths resolve relative to the including file within the same
+source. The `.tex` suffix is optional. A wrapped subfile may use
+`\documentclass[../book.tex]{subfiles}`. Includes in the preamble, duplicate
+ownership, missing or unused files, cycles and trees deeper than 64 files
+are rejected.
+
+Supported classes are article, book and report. The optional class size is
+10pt, 11pt or 12pt. Packages amsmath, amssymb and subfiles may be declared
+one per command. WALDO removes comments and simple styling, separates
+headings and paragraphs with a blank line and preserves supported math with
+its delimiters. Examples include `$x^2$`, `\[a+b=c\]` and equation environments.
+Declaring a package does not extend the command set. Supported math control
+words are `frac`, `sqrt`, `sum`, `prod`, `int`, `lim`, `infty`, `to`, `alpha`,
+`beta`, `gamma`, `delta`, `pi`, `theta`, `lambda`, `times`, `cdot`, `pm`, `leq`,
+`geq`, `neq` and `approx`.
+The parser rejects unknown commands, user macros, figures, tables and external
+resources. It does not check mathematical correctness or typeset the input.
+
+The row metadata includes the format, relative root and number of member
+files. The row source identifies the complete project under
+[ADR 0096](adr/0096-manifest-latex-projects.md).
+
+### Canonical processing
 
 Before hashing, deduplication, measurement, and packing, WALDO applies its
 pinned privacy-redaction policy. Canonical shard and manifest statistics—not

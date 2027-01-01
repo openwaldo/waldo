@@ -39,8 +39,8 @@ upstream material
 
 The raw-file inventory and logical-record count are separate facts. One JSONL
 file may contain many records. A directory of source files may produce one
-record per retained file. A future tree-aware adapter may combine several raw
-files into one logical document.
+record per retained file. A LaTeX project combines a root and
+its dependencies into one logical document.
 
 ## Supported inputs
 
@@ -49,20 +49,24 @@ The current built-in adapters support:
 - UTF-8 text and Markdown;
 - mbox, including gzip and Zstandard compression;
 - JSON and JSONL with a declared record mapping;
-- Parquet with a declared mapping or text column; and
+- Parquet with a declared mapping or text column;
 - XML with the bounded `xml-record` mapping;
-- PDF text layers in page order; and
-- EPUB linear spine content in reading order.
+- PDF text layers in page order;
+- EPUB linear spine content in reading order; and
+- manifest-backed LaTeX projects with literal includes.
 
 PDF and EPUB each produce one logical document per file. They use versioned
 built-in adapters, require no logical profile, and never invoke an external
 converter. PDF OCR is deliberately not implicit. EPUB containers are parsed
 in place with bounded expansion and no network access.
 
-LaTeX and other dependency-aware document trees are specified as future
-tree-aware adapters. They are not implemented. A new adapter must be built
-into WALDO, remain inside the verified manifest boundary, and fail closed on
-unclaimed files, ambiguous roots, unsafe paths, or unsupported dependencies.
+The existing planner gathers `.tex` members from the recursive inventory
+of each verified text source. The manifest does not select a root.
+The [LaTeX adapter](adr/0096-manifest-latex-projects.md) resolves literal
+dependencies against an in-memory map of verified source members. The plan
+assigns each member to one root. Conversion reads each project again,
+verifies its file digests and emits only the root row. All raw members count
+toward progress. No external converter or package lookup is involved.
 
 ## Canonical records
 

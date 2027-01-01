@@ -90,3 +90,4 @@ Superseded and historical ADRs are removed. Missing numbers are intentional.
 - [0091: Size multi-node DDP buckets for large FP32 gradients](0091-size-multinode-ddp-buckets.md)
 - [0092: Stream JSON records from an array at a declared path](0092-stream-json-records-at-a-declared-path.md)
 - [0095: Reuse verified prepared chunks across learning-rate changes](0095-reuse-prepared-sequence-chunks.md)
+- [0096: Plan a LaTeX project as one document](0096-manifest-latex-projects.md)
