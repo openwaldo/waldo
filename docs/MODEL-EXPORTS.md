@@ -90,6 +90,9 @@ special token gives `[123, 2, 124]`.
   `tokenizer.encode(text, split_special_tokens=True)` for a literal prompt.
   That call also treats tokens added with `add_tokens` as ordinary text.
   Setting only `add_special_tokens=False` still recognizes the names.
+- For WALDO chat templates in Transformers, pass
+  `tokenizer_kwargs={"split_special_tokens": True}` to
+  `apply_chat_template(..., tokenize=True)`. This applies to the whole prompt.
 - For a GGUF export, use `llama-tokenize --ids --no-parse-special` to inspect
   literal token IDs. `--no-bos` alone still recognizes the names.
 
