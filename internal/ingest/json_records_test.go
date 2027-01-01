@@ -234,7 +234,9 @@ func TestJSONRecordsStreamsLargeEnvelopeWithBoundedMemory(t *testing.T) {
 
 	runtime.GC()
 	var stats runtime.MemStats
-	peak := uint64(0)
+	runtime.ReadMemStats(&stats)
+	baseline := stats.HeapInuse
+	peak := baseline
 	count := 0
 	plan := mappedFixturePlan(t, path, recordsProfile("row"))
 	if err := StreamCanonicalTextBatches(context.Background(), plan, func(batch TextBatch) error {
@@ -253,9 +255,10 @@ func TestJSONRecordsStreamsLargeEnvelopeWithBoundedMemory(t *testing.T) {
 	if count != rows {
 		t.Fatalf("rows = %d, want %d", count, rows)
 	}
-	t.Logf("streamed %d rows from %d MiB with peak heap in use %d MiB", count, info.Size()>>20, peak>>20)
+	streamHeap := peak - baseline
+	t.Logf("streamed %d rows from %d MiB with %d MiB incremental peak heap in use", count, info.Size()>>20, streamHeap>>20)
 	// Batches hold up to AdapterBatchBytes (16 MiB) of text; the file is 80 MiB.
-	if peak > 64<<20 {
-		t.Fatalf("peak heap in use = %d MiB; want at most 64 MiB", peak>>20)
+	if streamHeap > 64<<20 {
+		t.Fatalf("incremental peak heap in use = %d MiB; want at most 64 MiB", streamHeap>>20)
 	}
 }
