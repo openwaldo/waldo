@@ -22,7 +22,7 @@ import (
 	"github.com/openwaldo/waldo/internal/mlxruntime"
 )
 
-const MLXRevision = "builtin-mlx-worker-schema-1-r18"
+const MLXRevision = "builtin-mlx-worker-schema-1-r19"
 
 //go:embed workers/mlx.py
 var mlxWorker []byte

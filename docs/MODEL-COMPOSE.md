@@ -633,6 +633,7 @@ must use one representation or the other, never both.
 | `compute_precision` | no | `auto`, `float32`, `float16`, or `bfloat16` | Compute autocast precision. `auto` follows `parameter_dtype`. CUDA FP16 uses persisted dynamic loss scaling. |
 | `activation_checkpointing` | no | default `false` | Recomputes transformer layers during backward to reduce activation memory. PyTorch/TorchTitan only. |
 | `compile` | no | default `false` | Compiles the live PyTorch/TorchTitan forward graph. The unwrapped model remains the checkpoint and export source. |
+| `cross_entropy_chunk_tokens` | no | default `0` (disabled); `0..65536` | Computes LM-head projection and cross-entropy in recomputed token slices of at most `N` tokens to bound peak logit memory (`[chunk, vocab]` instead of `[batch * seq, vocab]`). PyTorch/TorchTitan only. Chunking preserves the masked objective, but floating-point rounding can change loss and gradients, especially in mixed precision. |
 | `distribution_policy` | no | `distributable` | Selects only records whose effective license is on WALDO's reviewed distributable allowlist. Other records in the same corpus are skipped. Selected sources must carry a pinned version and license evidence; the resulting review and obligations are pinned in the run BOM. |
 | `sequence_length` | yes | positive integer, at most `context_tokens` | Number of predicted token targets per packed sequence. |
 | `learning_rate` | yes | finite positive number | Peak optimizer learning rate. |
