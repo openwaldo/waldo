@@ -7,6 +7,7 @@ package modelexport
 
 import (
 	"encoding/json"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -32,6 +33,44 @@ func TestJinjaInteractionTemplatesPreserveDeclaredCapability(t *testing.T) {
 				t.Errorf("tool %s template does not preserve %q:\n%s", prompt, required, tools)
 			}
 		}
+	}
+}
+
+func TestUserAssistantTemplateSeparatesOnlyRenderedMessages(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is unavailable")
+	}
+	template, err := jinjaInteractionTemplate(model.Interaction{Template: model.InteractionUserAssistantV1, Tools: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `import sys
+try:
+    from jinja2 import Template
+except ModuleNotFoundError:
+    sys.exit(77)
+
+template = Template(sys.argv[1])
+user = {"role": "user", "content": "hello"}
+system = {"role": "system", "content": "be brief"}
+for kwargs, expected in [
+    (dict(messages=[user]), "User: hello"),
+    (dict(messages=[system, user], tools=[]), "System: be brief\n\nUser: hello"),
+    (dict(messages=[user], tools=[{}]), "System: Available tools:\n[{}]\n\nUser: hello"),
+    (dict(messages=[system, user], tools=[{}]), "System: be brief\n\nAvailable tools:\n[{}]\n\nUser: hello"),
+]:
+    actual = template.render(**kwargs, add_generation_prompt=True)
+    expected += "\n\nAssistant:"
+    if actual != expected:
+        sys.exit(f"rendered {actual!r}, want {expected!r}")
+`
+	output, err := exec.Command(python, "-c", script, template).CombinedOutput()
+	if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 77 {
+		t.Skip("Jinja2 is unavailable")
+	}
+	if err != nil {
+		t.Fatalf("render user-assistant template: %v\n%s", err, output)
 	}
 }
 
