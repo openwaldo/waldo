@@ -197,12 +197,19 @@ consequential lookaside operation.
 The model lifecycle can start from an index selection, a compose file, or a
 supported open-weight origin. Available training backends depend on the host.
 
+From the repository root, forecast the Tiny Shakespeare training run.
+
 ```bash
-waldo model forecast composes/0000-canary.yaml
-waldo model train canary composes/0000-canary.yaml
-waldo model summary canary
-waldo model bom canary
-waldo model chat canary
+waldo model forecast composes/0001-tiny-shakespeare/compose.yaml
+```
+
+After reviewing the forecast, train and inspect the model.
+
+```bash
+waldo model train tiny-shakespeare composes/0001-tiny-shakespeare/compose.yaml
+waldo model summary tiny-shakespeare
+waldo model bom tiny-shakespeare
+waldo model chat tiny-shakespeare
 waldo model export --help
 ```
 
