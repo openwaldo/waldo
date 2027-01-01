@@ -261,12 +261,17 @@ class Generator:
         started = time.perf_counter()
         produced = 0
         reason = "max_tokens"
-        step_started = time.perf_counter()
-        inputs = mx.array([tokens], dtype=mx.int32)
-        logits, cache = self.model.generate(inputs)
-        mx.eval(logits, cache)
-        throttle(step_started)
+        cache = None
         for _ in range(maximum):
+            # PAD and BOS are hidden from output but still condition the next token.
+            step_started = time.perf_counter()
+            if len(tokens) >= self.context_tokens:
+                tokens = tokens[-self.context_tokens:]
+                cache = None
+            inputs = mx.array([tokens if cache is None else tokens[-1:]], dtype=mx.int32)
+            logits, cache = self.model.generate(inputs, cache)
+            mx.eval(logits, cache)
+            throttle(step_started)
             token = sample(logits[0, -1], temperature, top_p, generator)
             tokens.append(token)
             if token == self.eos_id:
@@ -284,16 +289,6 @@ class Generator:
             if any(len(tokens) >= len(sequence) and tokens[-len(sequence):] == sequence for sequence in stop_sequences):
                 reason = "stop"
                 break
-            step_started = time.perf_counter()
-            if len(tokens) >= self.context_tokens:
-                tokens = tokens[-self.context_tokens:]
-                inputs = mx.array([tokens], dtype=mx.int32)
-                logits, cache = self.model.generate(inputs)
-            else:
-                inputs = mx.array([[token]], dtype=mx.int32)
-                logits, cache = self.model.generate(inputs, cache)
-            mx.eval(logits, cache)
-            throttle(step_started)
         emit(
             "complete",
             tokens=produced,
