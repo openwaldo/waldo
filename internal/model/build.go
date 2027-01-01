@@ -164,6 +164,12 @@ func (builder Builder) initialize(name string, architecture Architecture, intera
 // Train appends one explicit run to an existing model. The model architecture
 // and identity remain unchanged; the aggregate model BOM gains a run pin.
 func (builder Builder) Train(ctx context.Context, name string, prepared PreparedStage) (Inspection, error) {
+	return builder.train(ctx, name, prepared, "")
+}
+
+// A pending compose stage already owns a run. Only a fresh stage or an
+// explicit Train call may append a run when no compatible resume exists.
+func (builder Builder) train(ctx context.Context, name string, prepared PreparedStage, resumeID string) (Inspection, error) {
 	inspection, err := Inspect(builder.Root, name)
 	if err != nil {
 		return Inspection{}, err
@@ -383,7 +389,11 @@ func (builder Builder) Train(ctx context.Context, name string, prepared Prepared
 		}
 	}
 
-	if candidate, ok := resumableRun(inspection, stage, resolvedParameters, partition.Evaluation, bomHash, selection.Execution); ok {
+	candidate, ok := resumableRun(inspection, stage, resolvedParameters, partition.Evaluation, bomHash, selection.Execution)
+	if resumeID != "" && (!ok || inspection.Model.Runs[candidate].ID != resumeID) {
+		return Inspection{}, fmt.Errorf("compose stage %s cannot resume run %s with the selected inputs and execution environment. Restore the original inputs, backend and runtime", stage.Name, resumeID)
+	}
+	if ok {
 		result, err := builder.resumeTraining(ctx, name, inspection, candidate, stage, prepared, records, evaluationRecords, partition.EligibleRecords(), architectureJSON, selection, resolvedParameters)
 		if err == nil {
 			builder.reportRecordSelection(stage.Name, partition.SelectionSummary())
@@ -1756,6 +1766,7 @@ func (builder Builder) Compose(ctx context.Context, name string, compose Compose
 			return Inspection{}, err
 		}
 		runIndex := transaction.StartRun + index
+		var resumeID string
 		if runIndex < len(staged.Runs) {
 			if err := validateStagedComposeRun(staged, runIndex, stage); err != nil {
 				return Inspection{}, fmt.Errorf("composing model %s: %w", destination, err)
@@ -1767,6 +1778,7 @@ func (builder Builder) Compose(ctx context.Context, name string, compose Compose
 				finishFailedCompose(workspace)
 				return Inspection{}, fmt.Errorf("compose stage %s ended %s and cannot be resumed", stage.Stage.Name, staged.Runs[runIndex].State)
 			}
+			resumeID = staged.Model.Runs[runIndex].ID
 		}
 		if len(stage.Inputs) == 0 {
 			stage, err = builder.StagePreparer(ctx, stage)
@@ -1779,7 +1791,7 @@ func (builder Builder) Compose(ctx context.Context, name string, compose Compose
 			stageBuilder.MultiNode.StageOrdinal = index + 1
 			stageBuilder.MultiNode.StageCount = len(stages)
 		}
-		_, trainErr := stageBuilder.Train(ctx, name, stage)
+		_, trainErr := stageBuilder.train(ctx, name, stage, resumeID)
 		var releaseErr error
 		if trainErr == nil && builder.StageReleaser != nil {
 			releaseErr = builder.StageReleaser(stage)

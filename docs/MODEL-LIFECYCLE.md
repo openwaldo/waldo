@@ -176,7 +176,9 @@ resume to skip chunks before `checkpoint step × global batch size` and verify
 only the suffix that will be consumed. Legacy or unavailable caches retain the
 deterministic prefix-replay fallback. `RUN.json`
 records each attempt. A changed corpus, epoch count, profile, backend, or
-execution environment is a new run rather than an unsafe resume.
+execution environment requires a new run. A pending compose cannot substitute
+a new run for an interrupted stage. When no compatible resume is available,
+WALDO stops before training and retains the transaction for a compatible retry.
 
 A new node-local run that changes only the base learning rate can reuse
 compatible prepared chunks. WALDO verifies the source manifest and every

@@ -1672,6 +1672,27 @@ func TestComposeResumesDurableTransactionAfterInterruption(t *testing.T) {
 	if err != nil || len(listed) != 1 || listed[0].Name != "smoke" || listed[0].State != string(RunInterrupted) || listed[0].Path != filepath.Join(root, "smoke") {
 		t.Fatalf("active compose listing = %+v, err = %v", listed, err)
 	}
+	// A different runtime cannot resume this stage. It must not train a second
+	// run or discard the transaction the original runtime can still resume.
+	changed := builder
+	changed.NewID = func() (string, error) {
+		ids++
+		return "compose0002", nil
+	}
+	changed.Resolver = training.ResolverFunc(func(context.Context, training.ResolveRequest) (training.Selection, error) {
+		selection := testSelection(backend)
+		selection.Execution.Runtime = "different-runtime"
+		return selection, nil
+	})
+	if _, err := changed.Compose(context.Background(), "smoke", compose, []PreparedStage{stage}); err == nil || !strings.Contains(err.Error(), "cannot resume") {
+		t.Fatalf("changed runtime error = %v, attempts = %d, IDs = %d", err, attempts, ids)
+	}
+	if attempts != 1 || ids != 1 {
+		t.Fatalf("changed runtime started another run: attempts = %d, IDs = %d", attempts, ids)
+	}
+	if pending, err := HasPendingCompose(root, "smoke"); err != nil || !pending {
+		t.Fatalf("pending compose after changed runtime = %v, err = %v", pending, err)
+	}
 	completed, err := builder.Compose(context.Background(), "smoke", compose, []PreparedStage{stage})
 	if err != nil {
 		t.Fatal(err)
