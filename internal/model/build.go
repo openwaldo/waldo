@@ -2076,6 +2076,8 @@ func unlockComposeTransaction(file *os.File) {
 	_ = file.Close()
 }
 
+const abandonedComposeMessage = "previous compose process ended without terminal state"
+
 func recoverAbandonedComposeRun(builder Builder, inspection *Inspection) error {
 	position := len(inspection.Runs) - 1
 	run := inspection.Runs[position]
@@ -2083,7 +2085,7 @@ func recoverAbandonedComposeRun(builder Builder, inspection *Inspection) error {
 	now := builder.clock()()
 	run.State = RunInterrupted
 	run.Finished = formatTime(now)
-	run.Error = "previous compose process ended without terminal state"
+	run.Error = abandonedComposeMessage
 	if len(run.Attempts) > 0 && run.Attempts[len(run.Attempts)-1].State == RunRunning {
 		attempt := &run.Attempts[len(run.Attempts)-1]
 		attempt.State = RunInterrupted

@@ -93,14 +93,23 @@ func forecastEvidence(inspection Inspection) []forecastRunEvidence {
 
 func activeRunSeconds(run RunRecord) float64 {
 	var total float64
+	var previousFinish time.Time
 	for _, attempt := range run.Attempts {
+		// Recovery records when abandonment was discovered, not when work
+		// stopped. There is no bounded duration for this attempt.
+		if attempt.State == RunInterrupted && attempt.Error == abandonedComposeMessage {
+			return 0
+		}
 		started, startErr := time.Parse(time.RFC3339Nano, attempt.Started)
 		finished, finishErr := time.Parse(time.RFC3339Nano, attempt.Finished)
-		if startErr == nil && finishErr == nil && finished.After(started) {
-			total += finished.Sub(started).Seconds()
+		// Consumed tokens cover the whole run, so partial timing is unusable.
+		if startErr != nil || finishErr != nil || !finished.After(started) || started.Before(previousFinish) {
+			return 0
 		}
+		total += finished.Sub(started).Seconds()
+		previousFinish = finished
 	}
-	if total > 0 || len(run.Attempts) > 0 {
+	if len(run.Attempts) > 0 {
 		return total
 	}
 	started, startErr := time.Parse(time.RFC3339Nano, run.Started)
