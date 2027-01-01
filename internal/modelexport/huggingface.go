@@ -442,7 +442,8 @@ class OpenWALDOTokenizer(PreTrainedTokenizer):
 	def _kind(character):
 		if character == "_" or character.isalpha() or character.isnumeric():
 			return 0
-		if character.isspace():
+		# Python includes four ASCII separators that Go's unicode.IsSpace excludes.
+		if character.isspace() and not "\x1c" <= character <= "\x1f":
 			return 1
 		return 2
 

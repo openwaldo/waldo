@@ -69,6 +69,8 @@ func TestHuggingFaceTrainedBPETokenizerMatchesNativeCodec(t *testing.T) {
 		"Once upon a time, a little fox ran home.",
 		"  café—stars\nshine!  ",
 		strings.Repeat("elementary ", 12),
+		// The record separator must not count toward the next 64-byte word chunk.
+		"\x1e" + strings.Repeat("x", 62) + "Once",
 	}
 	want := make([][]int, len(texts))
 	for index, text := range texts {
