@@ -2582,7 +2582,11 @@ func materializeModelStage(context Context, stage model.Stage, bom corpus.BOM, c
 		if err != nil {
 			return model.PreparedStage{}, fmt.Errorf("stage %s shard audit: %w", stage.Name, err)
 		}
-		if audited.Records != bom.Totals.Docs || audited.Tokens != bom.Totals.Tokens || audited.EncodedBytes != bom.Totals.Bytes {
+		objects, err := bom.ObjectTotals()
+		if err != nil {
+			return model.PreparedStage{}, fmt.Errorf("stage %s shard audit: %w", stage.Name, err)
+		}
+		if audited.Records != objects.Docs || audited.Tokens != objects.Tokens || audited.EncodedBytes != objects.Bytes {
 			return model.PreparedStage{}, fmt.Errorf("stage %s audited totals differ from index manifests", stage.Name)
 		}
 		if err := corpus.AttachShardAttestations(&bom, materialized.Objects); err != nil {

@@ -341,6 +341,25 @@ func validSHA256(value string) bool {
 	return err == nil && hex.EncodeToString(decoded) == value
 }
 
+// ObjectTotals counts each content-addressed object once. Totals counts every
+// manifest reference, so the two differ when corpora share a shard.
+func (bom BOM) ObjectTotals() (index.Measures, error) {
+	totals := index.Measures{}
+	seen := make(map[string]ShardPin, len(bom.Shards))
+	for _, shard := range bom.Shards {
+		first, exists := seen[shard.SHA256]
+		if !exists {
+			seen[shard.SHA256] = shard
+			addMeasures(&totals, shard)
+			continue
+		}
+		if first.Docs != shard.Docs || first.Tokens != shard.Tokens || first.Bytes != shard.Bytes {
+			return index.Measures{}, fmt.Errorf("manifests %s and %s declare different totals for object %s", first.Manifest, shard.Manifest, shard.SHA256[:12])
+		}
+	}
+	return totals, nil
+}
+
 func addMeasures(measures *index.Measures, shard ShardPin) {
 	measures.Shards++
 	measures.Docs += shard.Docs

@@ -241,9 +241,13 @@ func runIndexAudit(context Context, args []string, stdout, progress io.Writer) e
 		return err
 	}
 	fmt.Fprintf(progress, "auditing %s indexed shard references (%s)\n", humanInteger(int64(len(bom.Shards))), humanBytes(bom.Totals.Bytes))
+	objects, err := bom.ObjectTotals()
+	if err != nil {
+		return err
+	}
 	var audited shard.Summary
 	if boolOption(context, "deep") {
-		if err := validateAuditCacheCapacity(cache, bom.Totals.Bytes); err != nil {
+		if err := validateAuditCacheCapacity(cache, objects.Bytes); err != nil {
 			return err
 		}
 		materialized, err := corpus.Materialize(context.Execution, bom, cache, func(event corpus.MaterializeProgress) {
@@ -274,8 +278,8 @@ func runIndexAudit(context Context, args []string, stdout, progress io.Writer) e
 	if err != nil {
 		return err
 	}
-	if audited.Records != bom.Totals.Docs || audited.Tokens != bom.Totals.Tokens || audited.EncodedBytes != bom.Totals.Bytes {
-		return fmt.Errorf("audited totals differ from manifests: records %d/%d, tokens %d/%d, bytes %d/%d", audited.Records, bom.Totals.Docs, audited.Tokens, bom.Totals.Tokens, audited.EncodedBytes, bom.Totals.Bytes)
+	if audited.Records != objects.Docs || audited.Tokens != objects.Tokens || audited.EncodedBytes != objects.Bytes {
+		return fmt.Errorf("audited totals differ from manifests: records %d/%d, tokens %d/%d, bytes %d/%d", audited.Records, objects.Docs, audited.Tokens, objects.Tokens, audited.EncodedBytes, objects.Bytes)
 	}
 	purged, err := cache.PurgeUsed()
 	if err != nil {
