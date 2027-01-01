@@ -200,6 +200,30 @@ func TestRecordMapUsesExistingCompressedJSONLReader(t *testing.T) {
 	}
 }
 
+func TestRecordMapRejectsTrailingJSONLData(t *testing.T) {
+	// Three valid lines let the probe recognize JSONL before the bad line.
+	const prefix = `{"text":"one"}
+{"text":"two"}
+{"text":"three"}
+{"text":"four"}`
+	for name, suffix := range map[string]string{
+		"second object": ` {"text":"five"}`,
+		"garbage":       " trailing",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "records.jsonl")
+			writeProbeFile(t, path, prefix+suffix+"\n")
+			plan := mappedFixturePlan(t, path, InputProfile{
+				Format: "jsonl", Type: ProfileRecordMap, Fields: ProfileFields{Text: []string{"text"}},
+			})
+			err := StreamCanonicalTextBatches(t.Context(), plan, func(TextBatch) error { return nil })
+			if err == nil || !strings.Contains(err.Error(), "line 4 must be one JSON object") {
+				t.Fatalf("expected a single-object error on line 4, got %v", err)
+			}
+		})
+	}
+}
+
 func TestMappedCompressedJSONLReportsEncodedInputProgress(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "records.jsonl.gz")
 	writeCompressedJSONL(t, path, "gzip", "{\"text\":\"first document\"}\n{\"text\":\"second document\"}\n")
