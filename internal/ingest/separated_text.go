@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 )
 
 // StreamSeparatedTextBatches maps a raw UTF-8 text stream to one canonical
@@ -47,14 +46,24 @@ func StreamSeparatedTextBatches(ctx context.Context, plan Plan, consume func(Tex
 		separator := []byte(input.Profile.Separator)
 		scanner := bufio.NewScanner(&contextReader{ctx: ctx, reader: file})
 		scanner.Split(splitLiteral(separator))
-		scanner.Buffer(make([]byte, 64<<10), int(plan.Writer.RecordMaximumBytes)+len(separator))
+		// Bound the untrimmed segment separately from its delimiter. As with
+		// JSONL, allow 1 MiB of overhead before checking the extracted text.
+		rawLimit := plan.Writer.RecordMaximumBytes + (1 << 20)
+		// Leave room for a delimiter when a segment fills the initial buffer.
+		initial := min(input.Artifact.Bytes, 64<<10)
+		scanner.Buffer(make([]byte, int(initial)+len(separator)), int(rawLimit)+len(separator))
 		var recordNumber, consumed int64
 		for scanner.Scan() {
 			recordNumber++
-			raw := append([]byte(nil), scanner.Bytes()...)
+			// At EOF the scanner can use delimiter space for an unterminated segment.
+			raw := scanner.Bytes()
+			if int64(len(raw)) > rawLimit {
+				_ = file.Close()
+				return fmt.Errorf("adapt %s: record %d exceeds %d bytes before trimming", input.Artifact.Path, recordNumber, rawLimit)
+			}
 			consumed += int64(len(raw) + len(separator))
-			text := strings.TrimSpace(string(raw))
-			if text == "" {
+			text := bytes.TrimSpace(raw)
+			if len(text) == 0 {
 				if input.Profile.OnEmpty == "skip" {
 					batch.RejectedDocs++
 					if batch.Rejections == nil {
@@ -72,7 +81,7 @@ func StreamSeparatedTextBatches(ctx context.Context, plan Plan, consume func(Tex
 			}
 			metadata, _ := json.Marshal(map[string]any{"source_path": input.SourcePath, "record": recordNumber, "representation": "separator-delimited-text"})
 			meta := string(metadata)
-			row, err := profiledFileRow(plan, input, text+"\n", fmt.Sprintf("sha256:%s#record=%d", input.Artifact.SHA256, recordNumber), "", "", "", &meta)
+			row, err := profiledFileRow(plan, input, string(text)+"\n", fmt.Sprintf("sha256:%s#record=%d", input.Artifact.SHA256, recordNumber), "", "", "", &meta)
 			if err != nil {
 				if errors.Is(err, errLicensePolicy) {
 					batch.RejectedDocs++

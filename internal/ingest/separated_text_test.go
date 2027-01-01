@@ -8,6 +8,7 @@ package ingest
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -32,5 +33,44 @@ func TestSeparatedTextRejectsOversizedRecord(t *testing.T) {
 	plan.Writer.AdapterBatchBytes = 4
 	if err := StreamCanonicalTextBatches(context.Background(), plan, func(TextBatch) error { return nil }); err == nil {
 		t.Fatal("oversized separated record was accepted")
+	}
+}
+
+func TestSeparatedTextPaddedRecordLimit(t *testing.T) {
+	const limit = 64 << 10
+	text := strings.Repeat("x", limit)
+	for _, sep := range []string{"|", "雪🚉", strings.Repeat("é", 512)} {
+		for _, suffix := range []string{"", sep} {
+			for _, tc := range []struct {
+				name, raw string
+				valid     bool
+			}{
+				{"leading space", " " + text, true},
+				{"Unicode boundary", text + "\u2003", true},
+				{"over text limit", text + "x", false},
+				{"at raw limit", text + strings.Repeat(" ", 1<<20), true},
+				{"over raw limit", text + strings.Repeat(" ", (1<<20)+1), false},
+			} {
+				path := filepath.Join(t.TempDir(), "stories.txt")
+				writeFixture(t, path, tc.raw+suffix)
+				plan := mappedFixturePlan(t, path, InputProfile{Type: ProfileSeparatedText, Separator: sep})
+				plan.Writer.RecordMaximumBytes = limit
+				plan.Writer.AdapterBatchBytes = limit
+				var rows []string
+				err := StreamCanonicalTextBatches(context.Background(), plan, func(batch TextBatch) error {
+					for _, row := range batch.Rows {
+						rows = append(rows, row.Text)
+					}
+					return nil
+				})
+				if tc.valid {
+					if err != nil || len(rows) != 1 || rows[0] != text+"\n" {
+						t.Errorf("%s: separator bytes=%d terminated=%t rows=%d err=%v", tc.name, len(sep), suffix != "", len(rows), err)
+					}
+				} else if err == nil || len(rows) != 0 {
+					t.Errorf("%s: separator bytes=%d terminated=%t accepted oversized record", tc.name, len(sep), suffix != "")
+				}
+			}
+		}
 	}
 }

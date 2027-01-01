@@ -226,7 +226,9 @@ literal delimiter as the logical record boundary. For example:
 
 Each non-empty segment becomes one canonical record with a distinct source
 identity. The adapter trims boundary whitespace and appends one newline; it
-does not rewrite the retained source artifact.
+does not rewrite the retained source artifact. The record size limit applies
+to the trimmed text before the newline is added. To bound buffering, the raw
+segment may exceed that limit by up to 1 MiB, excluding the delimiter.
 
 PDF and EPUB are built-in document adapters and do not require a logical
 profile type:
