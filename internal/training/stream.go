@@ -1592,6 +1592,9 @@ func (source *canonicalRecordSource) Stream(ctx context.Context, consume func(Re
 		return fmt.Errorf("record consumer is required")
 	}
 	for epoch := int64(0); source.repeat || epoch < source.epochs; epoch++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		emitted := int64(0)
 		if err := source.streamEpoch(ctx, epoch, func(record Record) error {
 			emitted++
@@ -1633,6 +1636,9 @@ func (source *canonicalRecordSource) streamInputGroup(ctx context.Context, epoch
 		return consume(record)
 	}
 	for _, input := range inputs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		err := shard.WalkRecords(input.Path, func(row int64, view shard.RecordView) error {
 			if !inputAllows(input, view) {
 				return nil
@@ -1756,12 +1762,25 @@ func (source *canonicalRecordSource) streamBalancedEpoch(ctx context.Context, ep
 			}
 		}(position, group, output)
 	}
+	// A producer stops and closes its channel when the context ends, so a
+	// closed channel then means a truncated corpus, not an exhausted one.
+	receive := func(stream <-chan balancedRecord) (balancedRecord, bool, error) {
+		select {
+		case item, ok := <-stream:
+			return item, ok, ctx.Err()
+		case <-ctx.Done():
+			return balancedRecord{}, false, ctx.Err()
+		}
+	}
 	heads := make([]balancedRecord, len(streams))
 	active := make([]bool, len(streams))
 	emitted := make([]int64, len(streams))
 	activeCount := 0
 	for index, stream := range streams {
-		item, ok := <-stream
+		item, ok, err := receive(stream)
+		if err != nil {
+			return err
+		}
 		if !ok {
 			continue
 		}
@@ -1783,11 +1802,17 @@ func (source *canonicalRecordSource) streamBalancedEpoch(ctx context.Context, ep
 			record.tokenCount = source.codec.Count(record.Text)
 			record.tokensCounted = true
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := consume(record); err != nil {
 			return err
 		}
 		emitted[selected] += int64(record.tokenCount) + 1
-		item, ok := <-streams[selected]
+		item, ok, err := receive(streams[selected])
+		if err != nil {
+			return err
+		}
 		if !ok {
 			// A weighted pass ends when its first corpus is exhausted. Draining
 			// the remaining corpora would silently change the declared token
