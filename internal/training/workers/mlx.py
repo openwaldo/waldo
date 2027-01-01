@@ -915,6 +915,8 @@ class Trainer:
         if not self.evaluation_sequences:
             return
         loss_value = self.evaluate_model()
+        if not math.isfinite(loss_value):
+            raise NumericalIntegrityError(f"non-finite held-out loss at step {self.step_number}")
         item = {
             "step": self.step_number,
             "tokens": self.consumed_tokens,

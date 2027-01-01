@@ -8,6 +8,7 @@
 # source via ast and exercises them with only the standard library.
 
 import ast
+import math
 import os
 import shutil
 import tempfile
@@ -197,6 +198,33 @@ class CheckpointRetentionTest(unittest.TestCase):
                 prune(trainer)
                 self.assertEqual(len(os.listdir(os.path.join(root, "checkpoints"))), 5)
                 self.assertEqual(events, [])
+
+    def test_mlx_rejects_nonfinite_loss_before_saving_a_checkpoint(self):
+        method = trainer_method(MLX_WORKER_PATH, "record_evaluation")
+        error = next(node for node in parse_worker(MLX_WORKER_PATH).body
+                     if isinstance(node, ast.ClassDef) and node.name == "NumericalIntegrityError")
+        namespace = {"math": math, "emit": mock.Mock()}
+        module = ast.Module(body=[error, method], type_ignores=[])
+        exec(compile(module, MLX_WORKER_PATH, "exec"), namespace)
+
+        trainer = FakeTrainer(self.temp_root(), keep=1, step_number=1, checkpoints=[])
+        trainer.evaluation_sequences = [object()]
+        trainer.consumed_tokens = trainer.evaluation_token_targets = 1
+        trainer.begin = {"evaluation_set": {"text_bytes": 1}}
+        trainer.save_checkpoint = mock.Mock()
+        for loss in (math.nan, math.inf, -math.inf):
+            with self.subTest(loss=loss):
+                trainer.evaluate_model = mock.Mock(return_value=loss)
+                with self.assertRaises(namespace["NumericalIntegrityError"]):
+                    namespace["record_evaluation"](trainer, None)
+                self.assertEqual(trainer.evaluations, [])
+                trainer.save_checkpoint.assert_not_called()
+                namespace["emit"].assert_not_called()
+
+        trainer.evaluate_model = mock.Mock(return_value=1.0)
+        namespace["record_evaluation"](trainer, None)
+        trainer.save_checkpoint.assert_called_once_with()
+        self.assertEqual(trainer.evaluations[0]["metrics"]["heldout_loss"], 1.0)
 
     def test_best_evaluated_checkpoint_is_retained(self):
         for worker_path in WORKER_PATHS:
