@@ -201,7 +201,20 @@ def commit_directory(temporary, destination):
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
-    os.replace(temporary, destination)
+    backup = None
+    if os.path.exists(destination):
+        backup = destination + f".stale-{os.getpid()}"
+        if os.path.exists(backup):
+            shutil.rmtree(backup)
+        os.replace(destination, backup)
+    try:
+        os.replace(temporary, destination)
+    except BaseException:
+        if backup is not None and not os.path.exists(destination) and os.path.exists(backup):
+            os.replace(backup, destination)
+        raise
+    if backup is not None and os.path.exists(backup):
+        shutil.rmtree(backup)
     descriptor = os.open(os.path.dirname(destination), os.O_RDONLY)
     try:
         os.fsync(descriptor)
