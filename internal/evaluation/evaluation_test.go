@@ -49,6 +49,46 @@ func TestLoadDefinitionRejectsUnknownAndIncompleteFields(t *testing.T) {
 	}
 }
 
+func TestLoadDefinitionRequiresExplicitMetricThresholds(t *testing.T) {
+	const valid = `kind: waldo-evaluation-definition
+schema: 1
+name: core
+task: multiple-choice
+split: test
+corpora: [evaluation/core]
+metrics:
+  - {name: accuracy, direction: max, threshold: 0}
+  - {name: loss_delta, direction: min, threshold: -0.1}
+contamination: {fuzzy_ratio: 0.8, shingle_words: 13}
+`
+	path := filepath.Join(t.TempDir(), "evaluation.yaml")
+	load := func(t *testing.T, input string) (Definition, error) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(input), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return LoadDefinition(path)
+	}
+	definition, err := load(t, valid)
+	if err != nil || len(definition.Metrics) != 2 || definition.Metrics[0].Threshold != 0 || definition.Metrics[1].Threshold != -0.1 {
+		t.Fatalf("metrics = %+v, err=%v", definition.Metrics, err)
+	}
+	for _, tc := range []struct{ name, old, replacement string }{
+		{"missing", ", threshold: 0", ""},
+		{"null", "threshold: 0", "threshold: null"},
+		{"empty second threshold", "threshold: -0.1", "threshold: "},
+		{"missing second threshold", ", threshold: -0.1", ""},
+		{"null metric", "{name: accuracy, direction: max, threshold: 0}", "null"},
+		{"unknown metric field", "threshold: 0", "threshold: 0, extra: 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := load(t, strings.Replace(valid, tc.old, tc.replacement, 1)); err == nil {
+				t.Fatal("invalid evaluation metric accepted")
+			}
+		})
+	}
+}
+
 func TestContaminationAndPromotionAreFailClosed(t *testing.T) {
 	limit := OverlapLimit{ExactRecords: 0, FuzzyRecords: 0, FuzzyRatio: 0.5, ShingleWords: 3}
 	trainingRecords := records{{ID: "train-exact", Text: "The quick brown fox jumps over the dog"}, {ID: "train-fuzzy", Text: "alpha beta gamma delta epsilon zeta"}}

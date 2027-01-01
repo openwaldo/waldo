@@ -737,7 +737,9 @@ and the declared r50k token-inflation gate before model initialization. The
 resolved artifact and its producing recipe are embedded in the immutable model
 architecture before any multi-host training plan is published.
 
-Create a pinned evaluation BOM from a reviewed definition and index selection:
+Create a pinned evaluation BOM from a reviewed definition and index selection.
+Each metric requires an explicit numeric `threshold`. Zero is valid. An omitted
+or null threshold prevents BOM creation.
 
 ```yaml
 kind: waldo-evaluation-definition
