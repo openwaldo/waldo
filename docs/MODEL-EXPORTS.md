@@ -70,12 +70,28 @@ logits. Use the native `waldo` package until an exact portable binding exists.
 
 Hugging Face and MLX export `byte@builtin-byte-schema-1` with vocabulary size
 259, or a trained `waldo/byte-bpe` tokenizer, whose artifact they carry as
-`openwaldo_tokenizer.json` for `tokenization_openwaldo.py` to encode exactly as
-WALDO does, and `waldo model pull` restores it. GGUF and Ollama require the
+`openwaldo_tokenizer.json` for `tokenization_openwaldo.py` to use.
+`waldo model pull` restores the trained tokenizer. GGUF and Ollama require the
 byte tokenizer. Exporting another subword model would produce a package whose
 tokenizer does not match its weights, so use the native `waldo` package for
 models with `r50k_base`, `cl100k_base`, or another tokenizer until a matching
 portable tokenizer package is available.
+
+### Literal special-token names
+
+The native byte and byte-BPE tokenizers treat `<pad>`, `<bos>` and `<eos>`
+in prompts as ordinary text.
+A consumer can recognize these strings as IDs 0, 1 and 2 even when it adds
+no tokens around the prompt. For example, the byte tokenizer encodes
+`x<eos>y` as `[123, 63, 104, 114, 118, 65, 124]`. Recognizing `<eos>` as a
+special token gives `[123, 2, 124]`.
+
+- With Transformers or MLX-LM, use
+  `tokenizer.encode(text, split_special_tokens=True)` for a literal prompt.
+  That call also treats tokens added with `add_tokens` as ordinary text.
+  Setting only `add_special_tokens=False` still recognizes the names.
+- For a GGUF export, use `llama-tokenize --ids --no-parse-special` to inspect
+  literal token IDs. `--no-bos` alone still recognizes the names.
 
 ## Prerequisites and selection
 
@@ -394,8 +410,8 @@ weight file. It:
 - supports tied and untied output embeddings according to the architecture;
 - embeds the schema-1 byte tokenizer as a GPT-2-style byte vocabulary with no
   merges; and
-- disables implicit BOS and EOS insertion so prompt tokenization matches
-  WALDO's byte-token stream.
+- disables implicit BOS and EOS insertion. Consumers handle
+  [literal special-token names](#literal-special-token-names) separately.
 
 Without `--quant`, this is a container conversion rather than quantization and
 the resulting GGUF is normally close to the source weight size. Quantized
