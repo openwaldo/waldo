@@ -121,7 +121,7 @@ func openMLX(ctx context.Context, inspection model.Inspection, artifacts Artifac
 		Model: artifacts.Model, SourceType: artifacts.SourceType, SourceID: artifacts.SourceID, RunID: artifacts.RunID,
 		CheckpointStep: artifacts.CheckpointStep, InterruptedCheckpoint: artifacts.InterruptedCheckpoint, Backend: training.BackendMLX,
 		ContextTokens: contextTokens,
-	}, Session: session}, nil
+	}, Session: session, Codec: session.codec}, nil
 }
 
 func startMLXSession(ctx context.Context, python string, artifacts Artifacts) (*MLXSession, int, error) {

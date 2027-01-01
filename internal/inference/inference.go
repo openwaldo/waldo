@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"github.com/openwaldo/waldo/internal/training"
 )
 
 type Options struct {
@@ -74,4 +76,5 @@ type Description struct {
 type Opened struct {
 	Description Description
 	Session     Session
+	Codec       training.TokenCodec
 }

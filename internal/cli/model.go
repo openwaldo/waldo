@@ -24,6 +24,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode/utf8"
 
 	"github.com/openwaldo/waldo/internal/calibration"
 	"github.com/openwaldo/waldo/internal/config"
@@ -2189,7 +2190,7 @@ func runInteractiveChat(ctx stdcontext.Context, opened inference.Opened, interac
 		if err := markdownOutput.Finish(); err != nil {
 			return err
 		}
-		history = boundChatHistory(interaction.CompleteTurn(prompt, response), opened.Description.ContextTokens)
+		history = boundChatHistory(interaction.CompleteTurn(prompt, response), opened.Description.ContextTokens, opened.Codec)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
@@ -2251,11 +2252,33 @@ func (writer *stoppingTokenWriter) Flush() error {
 	return nil
 }
 
-func boundChatHistory(history string, contextTokens int) string {
+func boundChatHistory(history string, contextTokens int, codec training.TokenCodec) string {
 	if contextTokens < 1 || len(history) <= contextTokens {
 		return history
 	}
-	return strings.ToValidUTF8(history[len(history)-contextTokens:], "�")
+	if codec == nil {
+		return trimPartialRune(history[len(history)-contextTokens:])
+	}
+	ids := codec.Encode(history)
+	if len(ids) <= contextTokens {
+		return history
+	}
+	// A suffix can start inside a UTF-8 character or tokenize differently
+	// without its prefix. Back off by 1, 2, 4, ... tokens if it expands.
+	for drop := 0; drop < contextTokens; drop = 2*drop + 1 {
+		suffix := trimPartialRune(codec.Decode(ids[len(ids)-contextTokens+drop:]))
+		if len(suffix) <= contextTokens || codec.Count(suffix) <= contextTokens {
+			return suffix
+		}
+	}
+	return trimPartialRune(history[len(history)-contextTokens:])
+}
+
+func trimPartialRune(text string) string {
+	for len(text) > 0 && !utf8.RuneStart(text[0]) {
+		text = text[1:]
+	}
+	return text
 }
 
 func configuredModelRoot() (string, error) {

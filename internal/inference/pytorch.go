@@ -65,7 +65,7 @@ func openPyTorch(ctx context.Context, inspection model.Inspection, artifacts Art
 		Model: artifacts.Model, SourceType: artifacts.SourceType, SourceID: artifacts.SourceID, RunID: artifacts.RunID,
 		CheckpointStep: artifacts.CheckpointStep, InterruptedCheckpoint: artifacts.InterruptedCheckpoint,
 		Backend: training.BackendPyTorch, ContextTokens: contextTokens,
-	}, Session: session}, nil
+	}, Session: session, Codec: session.codec}, nil
 }
 
 func startPyTorchSession(ctx context.Context, python, device string, artifacts Artifacts) (*PyTorchSession, int, error) {
