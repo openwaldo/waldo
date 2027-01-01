@@ -814,28 +814,38 @@ class Trainer:
         self.loss_buffer.extend(loss_mask)
         self.corpus_buffer.extend([record.get("corpus", "")] * len(encoded))
         window = self.sequence_length + 1
-        while len(self.token_buffer) >= window and self.step_number < self.target_steps:
-            self.add_sequence(self.token_buffer[:window], self.loss_buffer[1:window], self.corpus_buffer[1:window])
-            del self.token_buffer[: self.sequence_length]
-            del self.loss_buffer[: self.sequence_length]
-            del self.corpus_buffer[: self.sequence_length]
+        # Keep the overlap token for the next window. Shift the buffers only once per record.
+        start = 0
+        while start + window <= len(self.token_buffer) and self.step_number < self.target_steps:
+            end = start + window
+            self.add_sequence(
+                self.token_buffer[start:end], self.loss_buffer[start + 1:end], self.corpus_buffer[start + 1:end]
+            )
+            start += self.sequence_length
+        if start:
+            del self.token_buffer[:start]
+            del self.loss_buffer[:start]
+            del self.corpus_buffer[:start]
 
     def add_evaluation_record(self, record):
         self.evaluation_record_count += 1
         tokens = self.tokenizer.encode_record(record)
-        loss_mask = record.get("loss_mask", [True] * len(tokens))
-        if len(loss_mask) != len(tokens):
+        loss_mask = record.get("loss_mask")
+        if "loss_mask" in record and (loss_mask is None or len(loss_mask) != len(tokens)):
             raise ValueError("evaluation record loss_mask does not match framed token count")
         window = self.sequence_length + 1
-        while len(tokens) > 1:
-            piece = tokens[:window]
-            target_mask = loss_mask[1:len(piece)]
-            padded = piece + [self.tokenizer.pad_id] * (window - len(piece))
-            mask = [float(value) for value in target_mask] + [0.0] * (self.sequence_length - len(target_mask))
-            self.evaluation_sequences.append((padded, mask))
-            self.evaluation_token_targets += sum(target_mask)
-            del tokens[: self.sequence_length]
-            del loss_mask[: self.sequence_length]
+        for start in range(0, len(tokens) - 1, self.sequence_length):
+            piece = tokens[start:start + window]
+            if loss_mask is None:
+                mask = [1.0] * (len(piece) - 1)
+                self.evaluation_token_targets += len(mask)
+            else:
+                target_mask = loss_mask[start + 1:start + window]
+                mask = [1.0 if value else 0.0 for value in target_mask]
+                self.evaluation_token_targets += sum(target_mask)
+            padding = window - len(piece)
+            padded = piece + [self.tokenizer.pad_id] * padding
+            self.evaluation_sequences.append((padded, mask + [0.0] * padding))
 
     def add_sequence(self, tokens, target_mask, target_corpora=None):
         if not any(target_mask) or self.step_number >= self.target_steps:
