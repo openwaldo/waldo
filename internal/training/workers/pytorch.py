@@ -571,8 +571,14 @@ class Trainer:
         # micro-batches — 4 passes over ~150 batches per evaluation boundary.
         # Measured on the 350m/20tpp rung: evaluation+checkpoint boundaries
         # cost 353 s (~28% of wall clock) almost all of it in per-batch launch
-        # overhead. Evaluate at a width that fills the GPU instead.
-        self.evaluation_batch_size = max(8, self.batch_size)
+        # overhead. The width floor applies only under a fold: without
+        # accumulation, batch_size is already the natural per-rank width, and
+        # widening evaluation beyond it multiplies the fp32 logits tensor
+        # (the vocab-sized allocation that governs whether a config fits)
+        # without a launch-bound problem to solve.
+        self.evaluation_batch_size = (
+            max(8, self.batch_size) if self.gradient_accumulation_steps > 1 else self.batch_size
+        )
         self.target_steps = self.parameters["steps"]
         self.step_number = 0
         self.replay_micro_batches = 0
