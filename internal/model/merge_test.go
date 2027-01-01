@@ -286,7 +286,7 @@ func TestMergeFindsTheMergeBaseThroughARelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkMergeHistory(root, parents, nil); err != nil {
+	if _, err := checkMergeHistory(root, parents, nil); err != nil {
 		t.Fatalf("a release and its exporter's fine-tune don't meet: %v", err)
 	}
 }
@@ -309,7 +309,7 @@ func TestMergeFindsTheMergeBaseThroughEarlierRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkMergeHistory(root, parents, nil); err != nil {
+	if _, err := checkMergeHistory(root, parents, nil); err != nil {
 		t.Fatalf("merge of child and p: %v", err)
 	}
 }
@@ -793,5 +793,34 @@ func TestMergeComposeMergesTrainedTokenizerModels(t *testing.T) {
 	_, err = builder.Compose(context.Background(), "mixed", Compose{Kind: "waldo-model-compose", Schema: ComposeSchema, Base: &ComposeBase{Merge: []ComposeMergeParent{{Model: "left"}, {Model: "byte"}}}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "does not have the architecture") {
 		t.Fatalf("mixed tokenizer merge error = %v", err)
+	}
+}
+
+func TestMergeClosureCountsSharedRunsOnce(t *testing.T) {
+	root := t.TempDir()
+	builder := lineageBuilder(root)
+	trainTwice(t, builder, "base")
+	fineTune(t, builder, "base", "left", nil)
+	fineTune(t, builder, "base", "right", nil)
+	merged, err := builder.Compose(t.Context(), "merged", mergeOf("left", "right"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two shared runs plus one on each branch, all on the same corpus.
+	var saved TrainingClosure
+	if err := readJSON(filepath.Join(merged.Path, "origin", ClosureFile), &saved); err != nil {
+		t.Fatal(err)
+	}
+	derived, err := ModelClosure(merged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, closure := range map[string]TrainingClosure{"saved": saved, "lineage": derived} {
+		if !closure.Complete || len(closure.Corpora) != 1 {
+			t.Fatalf("%s closure: complete %t, corpora %d", name, closure.Complete, len(closure.Corpora))
+		}
+		if got := closure.Corpora[0].Uses; got != 4 {
+			t.Errorf("%s closure reports %d uses of the corpus, want 4", name, got)
+		}
 	}
 }

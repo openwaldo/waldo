@@ -96,7 +96,7 @@ func currentWeights(inspection Inspection) (string, MergeParent, error) {
 	return "", MergeParent{}, fmt.Errorf("model %q has no complete real weights", inspection.Model.Name)
 }
 
-func checkMergeHistory(root string, parents []mergeParent, warn func(string)) error {
+func checkMergeHistory(root string, parents []mergeParent, warn func(string)) (*lineageWalk, error) {
 	walk := newLineageWalk(newLineageIndex(root, warn))
 	tips := map[string]string{}
 	for _, parent := range parents {
@@ -107,7 +107,7 @@ func checkMergeHistory(root string, parents []mergeParent, warn func(string)) er
 		walk.model(parent.inspection, runID)
 		tips[parent.entry.WeightsSHA256] = parent.inspection.Model.Name
 	}
-	return walk.mergeBase(tips)
+	return walk, walk.mergeBase(tips)
 }
 
 // mergeBase finds git's merge-bases and refuses gaps, ends, or outside merges above them.
@@ -308,7 +308,8 @@ func (builder Builder) mergeOrigin(base ComposeBase) (Inspection, error) {
 		return Inspection{}, err
 	}
 	warn := func(message string) { builder.report(Progress{Phase: "lineage", Message: message}) }
-	if err := checkMergeHistory(builder.Root, parents, warn); err != nil {
+	history, err := checkMergeHistory(builder.Root, parents, warn)
+	if err != nil {
 		return Inspection{}, err
 	}
 	record, data, err := mergeRecord(parents)
@@ -371,16 +372,13 @@ func (builder Builder) mergeOrigin(base ComposeBase) (Inspection, error) {
 		return Inspection{}, err
 	}
 	artifacts = append(artifacts, provenance...)
-	// The merge inherits every parent's whole training history.
-	var closures []TrainingClosure
-	for _, parent := range parents {
-		closure, err := ModelClosure(parent.inspection)
-		if err != nil {
-			return Inspection{}, err
-		}
-		closures = append(closures, closure)
+	// Count each run once, even if multiple parents descend from it.
+	// Summing per-parent closures counts shared ancestors on every branch.
+	inherited := emptyClosure(len(history.gaps) == 0 && len(history.outside) == 0)
+	for _, run := range history.runs {
+		inherited.Corpora = append(inherited.Corpora, ClosureCorpus{CorpusBOMSHA256: run.CorpusBOMSHA256, Uses: 1, CorpusBOM: run.CorpusBOM})
 	}
-	closure, err := writeClosure(temporary, unionClosures(closures...))
+	closure, err := writeClosure(temporary, unionClosures(inherited))
 	if err != nil {
 		return Inspection{}, err
 	}
