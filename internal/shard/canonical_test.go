@@ -41,6 +41,28 @@ func TestSummaryUsesTinyFooterAggregatesAndAuditChecksRecords(t *testing.T) {
 	}
 }
 
+func TestSummaryNamesTheShardItCannotOpen(t *testing.T) {
+	directory := t.TempDir()
+	valid := filepath.Join(directory, "a-valid.parquet")
+	writeCanonicalFixture(t, valid, []TextRow{validTextRow("hello", tokenCount(t, "hello"))}, true, nil)
+	tooShort := filepath.Join(directory, "b-too-short.parquet")
+	if err := os.WriteFile(tooShort, []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wrongSchema := filepath.Join(directory, "c-wrong-schema.parquet")
+	if err := parquet.WriteFile(wrongSchema, []struct {
+		Body string `parquet:"body"`
+	}{{Body: "hello"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, broken := range []string{tooShort, wrongSchema} {
+		_, err := Summarize([]string{valid, broken})
+		if err == nil || !strings.HasPrefix(err.Error(), broken+": ") {
+			t.Fatalf("Summarize() error = %v, want it to start with %s", err, broken)
+		}
+	}
+}
+
 func TestTargetedRecordReadsSeekWithoutWalkingShard(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "canonical.parquet")
 	rows := []TextRow{
