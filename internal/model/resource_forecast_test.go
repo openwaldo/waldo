@@ -292,3 +292,52 @@ func TestForecastPlanReportsModelTooLargeForCatalog(t *testing.T) {
 		t.Fatalf("report = %+v", report)
 	}
 }
+
+func TestForecastExcludesUnboundedAttemptTime(t *testing.T) {
+	const start = "2026-08-05T12:00:00Z"
+	const resumed = "2026-08-06T12:00:10Z"
+	const finish = "2026-08-06T12:00:20Z"
+	for _, tc := range []struct {
+		name, end, message string
+		usable             bool
+	}{
+		{"bounded", "2026-08-05T12:00:10Z", "interrupted", true},
+		{"abandoned", resumed, "previous compose process ended without terminal state", false},
+		{"malformed", "unknown", "interrupted", false},
+		{"zero duration", start, "interrupted", false},
+		{"clock reversed", "2026-08-05T11:59:59Z", "interrupted", false},
+		{"overlapping", "2026-08-06T12:00:11Z", "interrupted", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := RunRecord{ID: "resumed", State: RunComplete, Started: start, Finished: finish,
+				Observation: &training.Observation{ConsumedTokens: 2_000_000},
+				Attempts: []RunAttempt{
+					{Ordinal: 1, Started: start, Finished: tc.end, State: RunInterrupted, Error: tc.message},
+					{Ordinal: 2, Started: resumed, Finished: finish, State: RunComplete, ResumeStep: 1},
+				},
+			}
+			if err := validateAttempts(run); err != nil {
+				t.Fatal(err)
+			}
+			execution := training.Execution{Accelerators: []training.Accelerator{{Manufacturer: "NVIDIA", Model: "H100 SXM"}}}
+			inspection := Inspection{
+				Model:   ModelRecord{ID: "test", Forecast: ArchitectureForecast{ApproximateParameters: 1_000_000}},
+				Runs:    []RunRecord{run, {ID: "legacy", State: RunComplete, Started: resumed, Finished: finish, Observation: &training.Observation{ConsumedTokens: 4_000_000}}},
+				RunBOMs: []RunBOM{{Execution: execution}, {Execution: execution}},
+			}
+			got, err := aggregateForecastEvidence(forecastEvidence(inspection))
+			if err != nil || len(got) != 1 {
+				t.Fatalf("calibration=%+v, err=%v", got, err)
+			}
+			// The legacy run contributes 24 TFLOP in 10 seconds. The resumed
+			// run adds 12 TFLOP in 20 seconds only if every attempt is bounded.
+			runs, seconds, rate := 1, 10.0, 2.4
+			if tc.usable {
+				runs, seconds, rate = 2, 30, 1.2
+			}
+			if got[0].Runs != runs || got[0].ActiveSeconds != seconds || math.Abs(got[0].EffectiveTFLOPS-rate) > 1e-12 {
+				t.Errorf("got %d runs in %g s at %g TFLOPS, want %d in %g s at %g TFLOPS", got[0].Runs, got[0].ActiveSeconds, got[0].EffectiveTFLOPS, runs, seconds, rate)
+			}
+		})
+	}
+}
