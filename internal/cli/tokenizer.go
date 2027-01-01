@@ -39,6 +39,10 @@ func runModelTrainTokenizer(context Context, args []string, stdout, stderr io.Wr
 	if err != nil {
 		return err
 	}
+	force := boolOption(context, "force")
+	if err := checkTokenizerOutput(output, force); err != nil {
+		return err
+	}
 	targets, err := resolveIndexArgumentsWithWarning(context.Execution, args, stderr)
 	if err != nil {
 		return err
@@ -56,7 +60,7 @@ func runModelTrainTokenizer(context Context, args []string, stdout, stderr io.Wr
 		return err
 	}
 	flags := os.O_CREATE | os.O_EXCL | os.O_WRONLY
-	if boolOption(context, "force") {
+	if force {
 		flags = os.O_CREATE | os.O_TRUNC | os.O_WRONLY
 	}
 	file, err := os.OpenFile(output, flags, 0o644)
@@ -85,6 +89,29 @@ func runModelTrainTokenizer(context Context, args []string, stdout, stderr io.Wr
 	fmt.Fprintf(stdout, "wrote tokenizer %s to %s\n", trained.Artifact.Revision, output)
 	for _, comparison := range result.Compression {
 		fmt.Fprintf(stdout, "  %-32s %.3f bytes/token (%s tokens)\n", comparison.Tokenizer, comparison.BytesPerToken, humanCount(comparison.Tokens))
+	}
+	return nil
+}
+
+func checkTokenizerOutput(output string, force bool) error {
+	directory := filepath.Dir(output)
+	if info, err := os.Stat(directory); err != nil {
+		return fmt.Errorf("--output directory: %w", err)
+	} else if !info.IsDir() {
+		return fmt.Errorf("--output directory %s is not a directory", directory)
+	}
+	info, err := os.Stat(output)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("--output %s is a directory", output)
+	}
+	if !force {
+		return fmt.Errorf("%s already exists; use --force to replace it", output)
 	}
 	return nil
 }
