@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +35,29 @@ func TestWriteCorpusExport(t *testing.T) {
 	}
 	if decoded.Kind != "waldo-corpus-export" || decoded.Format != "native" || decoded.Generated != "2026-08-04T12:00:00Z" || len(decoded.Files) != 1 {
 		t.Fatalf("decoded export = %+v", decoded)
+	}
+}
+
+func TestCorpusExportDestinationAcceptsTheSameBOMAgain(t *testing.T) {
+	destination := t.TempDir()
+	document := exportFixture("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 4)
+	if err := WriteCorpusExport(destination, document); err != nil {
+		t.Fatal(err)
+	}
+	selected := document.BOM
+	selected.Modalities = index.Modalities{}
+	selected.Manifests = append([]corpus.ManifestPin(nil), selected.Manifests...)
+	selected.Manifests[0].Modalities = index.Modalities{}
+	if err := CheckCorpusExportDestination(destination, selected, "native"); err != nil {
+		t.Fatalf("same BOM with empty modality maps: %v", err)
+	}
+	selected.Shards = append([]corpus.ShardPin(nil), selected.Shards...)
+	selected.Shards[0].URL = "https://objects.test/other"
+	if err := CheckCorpusExportDestination(destination, selected, "native"); err == nil || !strings.Contains(err.Error(), "contains a different OpenWALDO BOM") {
+		t.Fatalf("different BOM error = %v", err)
+	}
+	if err := CheckCorpusExportDestination(destination, document.BOM, "jsonl"); err == nil || !strings.Contains(err.Error(), "contains a native export, not jsonl") {
+		t.Fatalf("different format error = %v", err)
 	}
 }
 
