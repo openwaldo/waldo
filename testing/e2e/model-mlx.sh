@@ -212,24 +212,29 @@ printf '%s\n' "$chat" | grep -Eq '"run_id"[[:space:]]*:[[:space:]]*"[^"]+"'
 printf '%s\n' "$chat" | grep -Eq '"tokens"[[:space:]]*:[[:space:]]*[0-2]'
 printf '%s\n' "$chat" | grep -Eq '"finish_reason"[[:space:]]*:[[:space:]]*"(eos|max_tokens)"'
 
+# Compare the step trained after resume, even when step 1 had better loss.
+# With one sequence per micro-batch, two input tokens bound the number of
+# additions to any embedding row and avoid order-dependent BF16 rounding.
+resume_compose="$work/resume.yaml"
+sed 's/sequence_length: 16/sequence_length: 2/' "$compose" > "$resume_compose"
+echo '      artifact_selection: final' >> "$resume_compose"
 interrupted_log="$work/interrupted-training.log"
-WALDO_GPU_THROTTLE=0.01 "$binary" model train mlx-resume "$compose" >"$interrupted_log" 2>&1 &
+WALDO_GPU_THROTTLE=0.01 "$binary" model train mlx-resume "$resume_compose" >"$interrupted_log" 2>&1 &
 interrupted_pid=$!
-checkpoint_state=""
+# The worker writes state.json before WALDO records the checkpoint. Wait for
+# the progress message after that event, allowing for a busy throttled GPU.
 poll=0
-while [ "$poll" -lt 200 ]; do
-  checkpoint_state=$(find "$models/mlx-resume/runs" -path '*/checkpoints/step-00000001/state.json' -print 2>/dev/null | head -1)
-  [ -n "$checkpoint_state" ] && break
-  if ! kill -0 "$interrupted_pid" 2>/dev/null; then
-    break
+until grep -q 'checkpoint step 1 persisted' "$interrupted_log" 2>/dev/null; do
+  if [ "$poll" -ge 1200 ] || ! kill -0 "$interrupted_pid" 2>/dev/null; then
+    kill -INT "$interrupted_pid" 2>/dev/null || true
+    wait "$interrupted_pid" || true
+    cat "$interrupted_log"
+    echo "MLX interruption test did not reach checkpoint 1" >&2
+    exit 1
   fi
   sleep 0.05
   poll=$((poll + 1))
 done
-[ -n "$checkpoint_state" ] || { cat "$interrupted_log"; echo "MLX interruption test did not reach checkpoint 1" >&2; exit 1; }
-# Give the parent enough time to commit the worker's checkpoint event, while
-# throttling guarantees that the next optimizer step cannot finish first.
-sleep 0.1
 kill -INT "$interrupted_pid"
 set +e
 wait "$interrupted_pid"
@@ -260,26 +265,27 @@ assert first["result"]["text"] == second["result"]["text"]
 PY
 "$binary" --json model summary mlx-resume | "$mlx_python" -c 'import json,sys; value=json.load(sys.stdin); assert value["runs"][-1]["state"] == "interrupted"; assert not value["bom"].get("current_run_id")'
 
-resume_output=$("$binary" model train mlx-resume "$compose")
+resume_output=$("$binary" model train mlx-resume "$resume_compose")
 printf '%s\n' "$resume_output"
 grep -ERq '"resume_step"[[:space:]]*:[[:space:]]*1' "$models/mlx-resume/runs" || {
   echo "completed MLX run does not record checkpoint resume from step 1" >&2
   exit 1
 }
-control_output=$("$binary" model train mlx-control "$compose")
+control_output=$("$binary" model train mlx-control "$resume_compose")
 printf '%s\n' "$control_output"
 resumed_weights=$(find "$models/mlx-resume/runs" -type f -name model.safetensors ! -path '*/checkpoints/*' -print | head -1)
 control_weights=$(find "$models/mlx-control/runs" -type f -name model.safetensors ! -path '*/checkpoints/*' -print | head -1)
 "$mlx_python" - "$resumed_weights" "$control_weights" <<'PY'
 import sys
+from pathlib import Path
 
 import mlx.core as mx
 
-resumed = mx.load(sys.argv[1])
-control = mx.load(sys.argv[2])
-assert resumed.keys() == control.keys()
-for name in resumed:
-    assert mx.array_equal(resumed[name], control[name]).item(), name
+for artifact in ("model.safetensors", "checkpoints/step-00000002/optimizer.safetensors"):
+    resumed, control = (mx.load(str(Path(path).parent / artifact)) for path in sys.argv[1:])
+    assert resumed.keys() == control.keys()
+    for name in resumed:
+        assert mx.array_equal(resumed[name], control[name]).item(), (artifact, name)
 PY
 
 "$binary" model export mlx-smoke "$huggingface_export" --format huggingface --allow-incomplete >/dev/null
