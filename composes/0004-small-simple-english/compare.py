@@ -30,6 +30,16 @@ def main() -> None:
     if len(candidate_rows) != len(base_rows):
         raise SystemExit("candidate and baseline suites differ in length")
 
+    # The bootstrap pairs rows by position. Token counts can differ across tokenizers.
+    for index, (left, right) in enumerate(zip(candidate_rows, base_rows), 1):
+        if (
+            left["index"] != index
+            or right["index"] != index
+            or left["form"] != right["form"]
+            or left["target_bytes"] != right["target_bytes"]
+        ):
+            raise SystemExit(f"candidate and baseline suites differ at row {index}")
+
     rng = random.Random(20261016)
     paired = []
     for _ in range(10000):
