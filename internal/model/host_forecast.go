@@ -109,6 +109,18 @@ func assessHost(plan Plan, report ResourceForecast, execution training.Execution
 	}
 	assessment.AvailableMemory = available
 	assessment.RequiredMemory = required
+	if execution.WorldSize > 1 {
+		for _, stage := range plan.Stages {
+			parameters, err := training.ResolvePlanningParameters(stage.Parameters)
+			if err != nil {
+				return HostForecast{}, fmt.Errorf("stage %s: %w", stage.Name, err)
+			}
+			if err := training.ValidateBatchTopology(parameters, execution.WorldSize); err != nil {
+				assessment.Reason = fmt.Sprintf("stage %s: %v", stage.Name, err)
+				return assessment, nil
+			}
+		}
+	}
 	if available == 0 {
 		assessment.Reason = "WALDO could not determine available training memory on this host"
 		return assessment, nil

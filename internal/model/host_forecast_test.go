@@ -175,3 +175,33 @@ func TestForecastComposeStagePlacement(t *testing.T) {
 		})
 	}
 }
+
+func TestAssessComposeHostChecksEveryStageBatch(t *testing.T) {
+	c := validCompose()
+	c.Stages[0].Parameters.BatchSize = 8
+	c.Stages = append(c.Stages, testStage("second"))
+	c.Stages[1].Parameters.BatchSize = 12
+	c.Stages[1].Parameters.GradientAccumulation = 2
+	report, err := ForecastCompose(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution := training.Execution{
+		Backend: training.Identity{Name: training.BackendTorchTitan, Revision: training.TorchTitanRevision},
+		Nodes:   1, WorldSize: 4,
+		Parallelism: training.Parallelism{
+			Requested: training.ParallelismAuto, Strategy: training.ParallelismData,
+			WorldSize: 4, Nodes: 1, GPUsPerNode: 4, CompleteModelCopies: 4, GPUsSharingEachModelCopy: 1,
+		},
+	}
+	for range execution.WorldSize {
+		execution.Accelerators = append(execution.Accelerators, training.Accelerator{MemoryBytes: 80 << 30})
+	}
+	got, err := AssessComposeHost(c, report, execution, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Ready || !strings.Contains(got.Reason, "second") || !strings.Contains(got.Reason, "global micro-batch 6") {
+		t.Fatalf("ready=%v reason=%q, want second stage batch rejection", got.Ready, got.Reason)
+	}
+}
