@@ -31,12 +31,10 @@ prompts=(
   $'What light through yonder window breaks?'
 )
 
-: >"$output"
-for prompt in "${prompts[@]}"; do
-  go run ./cmd/waldo/ --json model chat "$model" \
+jq -cn --args '$ARGS.positional[]' "${prompts[@]}" |
+  go run ./cmd/waldo/ --json model chat "$model" --prompts \
     "${selector[@]}" --raw --temperature "$temperature" --seed "$seed" \
-    --max-tokens 256 "$prompt" >>"$output"
-done
+    --max-tokens 256 >"$output"
 
 jq -s '{
   responses: length,

@@ -32,12 +32,10 @@ prompts=(
   $'One day, a bird was flying high over the sea. The bird noticed a small boat with a boy sitting inside. The boy looked lost, so'
 )
 
-: >"$output"
-for prompt in "${prompts[@]}"; do
-  go run ./cmd/waldo/ --json model chat "$model" \
+jq -cn --args '$ARGS.positional[]' "${prompts[@]}" |
+  go run ./cmd/waldo/ --json model chat "$model" --prompts \
     "${selector[@]}" --raw --temperature "$temperature" --seed "$seed" \
-    --max-tokens "$max_tokens" "$prompt" >>"$output"
-done
+    --max-tokens "$max_tokens" >"$output"
 
 jq -s --argjson max_tokens_requested "$max_tokens" '{
   responses: length,

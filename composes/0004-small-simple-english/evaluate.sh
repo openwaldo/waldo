@@ -21,16 +21,10 @@ fi
 selector=(--run-id "$run_id")
 [[ -z "$checkpoint_step" ]] || selector+=(--checkpoint-step "$checkpoint_step")
 
-prompts=()
-while IFS= read -r prompt; do
-  prompts+=("$prompt")
-done < <(jq -r '.[].prompt' "$(dirname "$0")/suite.json")
-: >"$output"
-for prompt in "${prompts[@]}"; do
-  go run ./cmd/waldo/ --json model chat "$model" \
+jq -c '.[].prompt' "$(dirname "$0")/suite.json" |
+  go run ./cmd/waldo/ --json model chat "$model" --prompts \
     "${selector[@]}" --raw --temperature "$temperature" --seed "$seed" \
-    --max-tokens "$max_tokens" "$prompt" >>"$output"
-done
+    --max-tokens "$max_tokens" >"$output"
 
 jq -s --argjson max_tokens_requested "$max_tokens" '{
   responses: length,
