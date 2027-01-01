@@ -338,6 +338,11 @@ func detect(file *os.File, sample []byte, artifact *Artifact) error {
 		artifact.Evidence = []string{"json-structure"}
 		return nil
 	}
+	if artifact.Bytes > probeBytes && strings.EqualFold(filepath.Ext(artifact.Path), ".jsonl") && looksLikeJSONLPrefix(sample) {
+		artifact.Format = "jsonl"
+		artifact.Evidence = []string{"jsonl-object-prefix", "extension-hint:.jsonl"}
+		return nil
+	}
 	// A single JSON object may be larger than the bounded probe sample. In that
 	// case the truncated prefix cannot pass json.Valid, but the .json extension
 	// plus a JSON container opener is sufficient to choose the JSON adapter;
@@ -528,6 +533,33 @@ func looksHTML(trimmed []byte) bool {
 
 func looksXML(trimmed []byte) bool {
 	return bytes.HasPrefix(trimmed, []byte("<?xml")) || bytes.HasPrefix(trimmed, []byte("<article"))
+}
+
+// A bounded sample can end before detectJSON sees two complete records.
+// Only the last, unterminated line may be a partial JSON object.
+func looksLikeJSONLPrefix(sample []byte) bool {
+	if !validUTF8Sample(sample, false) {
+		return false
+	}
+	found := false
+	for line := range bytes.Lines(sample) {
+		data := bytes.TrimSpace(line)
+		if len(data) == 0 {
+			continue
+		}
+		if data[0] != '{' {
+			return false
+		}
+		if !json.Valid(line) {
+			if line[len(line)-1] == '\n' {
+				return false
+			}
+			var raw json.RawMessage
+			return json.NewDecoder(bytes.NewReader(line)).Decode(&raw) == io.ErrUnexpectedEOF
+		}
+		found = true
+	}
+	return found
 }
 
 func detectJSON(trimmed []byte, complete bool) string {
