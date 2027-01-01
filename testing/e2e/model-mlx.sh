@@ -12,7 +12,10 @@ if [ "$(uname -s)" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
 fi
 
 mlx_python=""
-for candidate in "$(command -v python3 2>/dev/null || true)" /opt/homebrew/bin/python3 /usr/local/bin/python3; do
+# Keep the search order aligned with pythonCandidates in internal/training/mlx.go.
+for candidate in "$(command -v python3 2>/dev/null || true)" \
+                 "$(command -v python 2>/dev/null || true)" \
+                 /opt/homebrew/bin/python3 /usr/local/bin/python3; do
   [ -n "$candidate" ] && [ -x "$candidate" ] || continue
   if "$candidate" -c 'import mlx.core as mx; mx.eval(mx.array([1]))' >/dev/null 2>&1; then
     mlx_python=$candidate
@@ -68,6 +71,11 @@ cat > "$input" <<'EOF'
 {"text":"Held-out evaluation measures deterministic records that optimizer updates never consume."}
 {"text":"A completed stage publishes the best evaluated checkpoint and verifies its serialized artifact."}
 EOF
+# llama-imatrix needs at least two 512-token contexts for calibrated GGUF export.
+awk 'BEGIN {
+  for (i = 1; i <= 16; i++)
+    printf "{\"text\":\"Calibration sample %d measures activation importance for quantized weights.\"}\n", i
+}' >> "$input"
 file_bytes=$(wc -c < "$input" | tr -d ' ')
 if command -v sha256sum >/dev/null 2>&1; then
   file_sha=$(sha256sum "$input" | awk '{print $1}')
