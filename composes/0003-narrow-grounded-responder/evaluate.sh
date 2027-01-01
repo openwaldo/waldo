@@ -41,10 +41,9 @@ prompts=(
   'Rewrite this sentence by replacing Xena with Yuri: "Xena carried the cream bell to the garage."'
 )
 
-: >"$output"
-for prompt in "${prompts[@]}"; do
-  go run ./cmd/waldo/ --json model chat "$model" \
-    "${selector[@]}" --temperature 0 --max-tokens 128 "$prompt" >>"$output"
-done
+jq -cn --args '$ARGS.positional[]' "${prompts[@]}" |
+  go run ./cmd/waldo/ --json model chat "$model" --prompts \
+    "${selector[@]}" --temperature 0 \
+    --max-tokens 128 >"$output"
 
 python3 "$(dirname "$0")/score.py" "$output"

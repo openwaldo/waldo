@@ -18,9 +18,7 @@ fi
 selector=(--run-id "$run_id")
 [[ -z "$checkpoint_step" ]] || selector+=(--checkpoint-step "$checkpoint_step")
 
-: >"$output"
-while IFS= read -r prompt; do
-  go run ./cmd/waldo/ --json model chat "$model" \
-    "${selector[@]}" --temperature 0 --seed 42 --max-tokens 128 \
-    "$prompt" >>"$output"
-done < <(jq -r '.[].prompt' "$suite")
+jq -c '.[].prompt' "$suite" |
+  go run ./cmd/waldo/ --json model chat "$model" --prompts \
+    "${selector[@]}" --temperature 0 --seed 42 \
+    --max-tokens 128 >"$output"
