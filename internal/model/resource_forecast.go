@@ -216,12 +216,17 @@ func matchingCalibration(calibrations []ForecastCalibration, profile accelerator
 }
 
 func requiredMemoryPerGPU(plan Plan, GPUs int) (uint64, error) {
-	if GPUs <= 0 {
+	// The portable catalog assumes fully sharded model state.
+	return requiredMemoryForPlacement(plan, GPUs, GPUs)
+}
+
+func requiredMemoryForPlacement(plan Plan, ranks, sharing int) (uint64, error) {
+	if ranks <= 0 || sharing <= 0 {
 		return 0, fmt.Errorf("GPU count must be positive")
 	}
 	// BF16 parameters and gradients plus FP32 master weights and two Adam
-	// moments require approximately 16 bytes per parameter. Model state is
-	// assumed fully sharded. The built-in distributed worker partitions the
+	// moments require approximately 16 bytes per parameter. Only ranks sharing
+	// one model copy divide that state. The distributed worker partitions the
 	// declared global batch across ranks, so activation and logits workspace is
 	// estimated from the per-rank batch. Round up here to remain conservative
 	// for forecasts even though execution currently requires exact divisibility.
@@ -230,8 +235,8 @@ func requiredMemoryPerGPU(plan Plan, GPUs int) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	states = divideRoundUp(states, uint64(GPUs))
-	maxActivations, err := maximumActivationWorkspace(plan, GPUs)
+	states = divideRoundUp(states, uint64(sharing))
+	maxActivations, err := maximumActivationWorkspace(plan, ranks)
 	if err != nil {
 		return 0, err
 	}

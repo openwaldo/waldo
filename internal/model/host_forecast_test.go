@@ -6,6 +6,8 @@
 package model
 
 import (
+	"context"
+	"strings"
 	"testing"
 
 	"github.com/openwaldo/waldo/internal/training"
@@ -66,5 +68,110 @@ func TestAssessComposeHostDoesNotTreatFakeBackendAsReady(t *testing.T) {
 	}
 	if assessment.Ready || assessment.Reason == "" {
 		t.Fatalf("assessment = %+v", assessment)
+	}
+}
+
+func TestAssessComposeHostUsesResolvedModelSharing(t *testing.T) {
+	preset, err := PresetByName("1b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	compose := validCompose()
+	compose.Architecture = preset.Architecture
+	compose.Stages[0].Parameters.BatchSize = 8
+	compose.Stages[0].Parameters.SequenceLength = 2048
+	report, err := ForecastCompose(compose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ranks = 4
+	// Two sequences per rank for every placement. Only model state sharing changes.
+	workspace := report.Fitness.Memory.ActivationAndLogitsBytes / ranks
+	for _, tc := range []struct {
+		strategy       string
+		nodes, sharing int
+		memory         uint64
+		ready          bool
+	}{
+		{training.ParallelismData, 1, 1, 32 << 30, false},
+		{training.ParallelismHybridSharded, 2, 2, 24 << 30, false},
+		{training.ParallelismFullySharded, 1, 4, 24 << 30, true},
+	} {
+		t.Run(tc.strategy, func(t *testing.T) {
+			execution := training.Execution{
+				Backend: training.Identity{Name: training.BackendTorchTitan, Revision: training.TorchTitanRevision},
+				Nodes:   tc.nodes, WorldSize: ranks,
+				Parallelism: training.Parallelism{
+					Requested: training.ParallelismAuto, Strategy: tc.strategy,
+					WorldSize: ranks, Nodes: tc.nodes, GPUsPerNode: ranks / tc.nodes,
+					CompleteModelCopies: ranks / tc.sharing, GPUsSharingEachModelCopy: tc.sharing,
+				},
+			}
+			for range ranks {
+				execution.Accelerators = append(execution.Accelerators, training.Accelerator{MemoryBytes: tc.memory})
+			}
+			if err := execution.Parallelism.Validate(execution); err != nil {
+				t.Fatal(err)
+			}
+			got, err := AssessComposeHost(compose, report, execution, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := report.ApproximateParameters*16/uint64(tc.sharing) + workspace + 4<<30
+			if got.RequiredMemory != want || got.Ready != tc.ready {
+				t.Fatalf("required=%d ready=%t, want %d and %t", got.RequiredMemory, got.Ready, want, tc.ready)
+			}
+		})
+	}
+}
+
+func TestForecastComposeStagePlacement(t *testing.T) {
+	const full = training.ParallelismFullySharded
+	const data = training.ParallelismData
+	const auto = training.ParallelismAuto
+	for _, tc := range []struct {
+		name        string
+		requests    []string
+		wantRequest string
+		mixed       bool
+	}{
+		{"explicit", []string{full}, full, false},
+		{"uniform", []string{full, full}, full, false},
+		{"compatible", []string{"", data}, auto, false},
+		{"different", []string{full, auto}, auto, true},
+		{"both explicit", []string{data, full}, auto, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := validCompose()
+			c.Stages = nil
+			for i, request := range tc.requests {
+				s := testStage([]string{"first", "second"}[i])
+				s.Parameters.Parallelism = request
+				c.Stages = append(c.Stages, s)
+			}
+			builder := Builder{Resolver: training.ResolverFunc(func(ctx context.Context, req training.ResolveRequest) (training.Selection, error) {
+				if req.Parallelism != tc.wantRequest {
+					t.Errorf("requested %q, want %q", req.Parallelism, tc.wantRequest)
+				}
+				selection, err := training.FakeResolver().Resolve(ctx, req)
+				strategy := req.Parallelism
+				if strategy == "" || strategy == auto {
+					strategy = data
+				}
+				selection.Execution.Parallelism = training.Parallelism{
+					Requested: req.Parallelism, Strategy: strategy,
+					WorldSize: 1, Nodes: 1, GPUsPerNode: 1, CompleteModelCopies: 1, GPUsSharingEachModelCopy: 1,
+				}
+				return selection, err
+			})}
+			_, err := builder.ResolveComposeBackend(context.Background(), c)
+			if tc.mixed {
+				if err == nil || !strings.Contains(err.Error(), "different parallelism strategies") {
+					t.Fatalf("mixed placement error = %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

@@ -30,7 +30,30 @@ func (builder Builder) ResolveComposeBackend(ctx context.Context, compose Compos
 	if err != nil {
 		return training.Selection{}, err
 	}
-	return builder.ResolveBackend(ctx, plan.Architecture, planObjectives(plan))
+	// A host forecast reports a single execution. For mixed requests, check
+	// whether automatic placement also satisfies every explicit stage.
+	var requested string
+	for i, stage := range plan.Stages {
+		if i > 0 && stage.Parameters.Parallelism != requested {
+			requested = training.ParallelismAuto
+			break
+		}
+		requested = stage.Parameters.Parallelism
+	}
+	selection, err := builder.resolveBackend(ctx, plan.Architecture, planObjectives(plan), requested)
+	if err != nil {
+		return training.Selection{}, err
+	}
+	if strategy := selection.Execution.Parallelism.Strategy; strategy != "" {
+		for _, stage := range plan.Stages {
+			switch stage.Parameters.Parallelism {
+			case "", training.ParallelismAuto, strategy:
+			default:
+				return training.Selection{}, fmt.Errorf("cannot report one host estimate for stages with different parallelism strategies")
+			}
+		}
+	}
+	return selection, nil
 }
 
 func (builder Builder) ResolveIndexBackend(ctx context.Context, tokens int64) (training.Selection, error) {
@@ -64,10 +87,10 @@ func assessHost(plan Plan, report ResourceForecast, execution training.Execution
 		return assessment, nil
 	}
 	devices := len(execution.Accelerators)
-	shards := devices
+	ranks := devices
 	available := hostMemory
-	if shards == 0 {
-		shards = 1
+	if ranks == 0 {
+		ranks = 1
 	} else {
 		available = execution.Accelerators[0].MemoryBytes
 		for _, accelerator := range execution.Accelerators[1:] {
@@ -76,7 +99,11 @@ func assessHost(plan Plan, report ResourceForecast, execution training.Execution
 			}
 		}
 	}
-	required, err := requiredMemoryPerGPU(plan, shards)
+	sharing := execution.Parallelism.GPUsSharingEachModelCopy
+	if sharing == 0 {
+		sharing = ranks
+	}
+	required, err := requiredMemoryForPlacement(plan, ranks, sharing)
 	if err != nil {
 		return HostForecast{}, err
 	}
