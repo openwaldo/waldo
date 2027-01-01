@@ -121,6 +121,21 @@ func TestModelForecastDistinguishesComposeInputErrorsFromIndexSelections(t *test
 		t.Fatalf("empty compose code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 	}
 
+	for name, content := range map[string]string{
+		"misspelled-kind.yaml": "kind: waldo-model-compsoe\nschema: 1\n",
+		"broken.yaml":          "kind: [waldo-model-compose\n",
+	} {
+		invalid := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(invalid, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		stdout.Reset()
+		stderr.Reset()
+		if code := Run([]string{"model", "forecast", invalid}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), invalid) || strings.Contains(stderr.String(), "index.yaml") {
+			t.Fatalf("%s code = %d, stdout = %q, stderr = %q", name, code, stdout.String(), stderr.String())
+		}
+	}
+
 	root := fixtureCLIIndex(t)
 	t.Setenv("WALDO_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 	if err := config.Save(config.Config{Index: root, Model: config.Model{Backend: "fake"}}); err != nil {
@@ -130,6 +145,43 @@ func TestModelForecastDistinguishesComposeInputErrorsFromIndexSelections(t *test
 	stderr.Reset()
 	if code := Run([]string{"model", "forecast", "missing/corpus"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "index path missing/corpus") || strings.Contains(stderr.String(), "model compose") {
 		t.Fatalf("missing index code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestModelForecastReadsJSONManifestWithEscapedSurrogatePair(t *testing.T) {
+	root := fixtureCLIIndex(t)
+	manifestPath := filepath.Join(root, "books", "books.json")
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	escaped := strings.Replace(string(data), `"title": "Books"`, `"title": "Books \ud83d\udcda"`, 1)
+	if escaped == string(data) {
+		t.Fatal("fixture title not found")
+	}
+	if err := os.WriteFile(manifestPath, []byte(escaped), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WALDO_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+	t.Chdir(t.TempDir())
+	if err := config.Save(config.Config{
+		Index: root,
+		Model: config.Model{Backend: "fake"},
+		Lookaside: config.Lookaside{
+			Cache: filepath.Join(t.TempDir(), "cache"), Scratch: filepath.Join(t.TempDir(), "scratch"),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"--json", "model", "forecast", manifestPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
+	}
+	var output struct {
+		Tokens int64 `json:"tokens"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &output); err != nil || output.Tokens <= 0 {
+		t.Fatalf("output = %q, err = %v", stdout.String(), err)
 	}
 }
 
