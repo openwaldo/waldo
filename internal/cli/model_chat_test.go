@@ -14,6 +14,7 @@ import (
 
 	"github.com/openwaldo/waldo/internal/inference"
 	"github.com/openwaldo/waldo/internal/model"
+	"github.com/openwaldo/waldo/internal/tokenizer"
 	"github.com/openwaldo/waldo/internal/training"
 )
 
@@ -185,9 +186,71 @@ func TestInteractiveConversationFormatsTurnsAndStopsAtNextUser(t *testing.T) {
 	}
 }
 
+func TestInteractiveChatKeepsHistoryThatFitsBPEContext(t *testing.T) {
+	first := "code 742" + strings.Repeat(" river", 32)
+	artifact, err := tokenizer.TrainByteBPE([]tokenizer.Sample{{ID: "one", Text: first}}, 300, 1024, strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	codec, err := artifact.Codec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := modelChatInput
+	t.Cleanup(func() { modelChatInput = previous })
+	for _, template := range []string{"", model.InteractionUserAssistantV1, model.InteractionChatMLV1} {
+		interaction := model.Interaction{Template: template}
+		history := interaction.CompleteTurn(interaction.Prompt("", first), " ok")
+		want := interaction.Prompt(history, "code?")
+		limit := codec.Count(want) + 4
+		if len(history) <= limit {
+			t.Fatalf("fixture for %q does not distinguish bytes from tokens", template)
+		}
+		modelChatInput = strings.NewReader(first + "\ncode?\n/exit\n")
+		session := &chatSession{data: []byte(" ok")}
+		opened := inference.Opened{Description: inference.Description{ContextTokens: limit}, Session: session, Codec: codec}
+		if err := runInteractiveChat(context.Background(), opened, interaction, inference.Options{MaxTokens: 4, TopP: 1}, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if len(session.prompts) != 2 || session.prompts[1] != want {
+			t.Errorf("template %q lost history within %d tokens: %q", template, limit, session.prompts)
+		}
+	}
+}
+
 func TestBoundChatHistoryUsesByteTokenizerContext(t *testing.T) {
-	if got := boundChatHistory("123456789", 4); got != "6789" {
+	codec, err := training.ResolveTokenizerCodec("byte")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := boundChatHistory("123456789", 4, codec); got != "6789" {
 		t.Fatalf("bounded history = %q", got)
+	}
+	if got := boundChatHistory("a中bc", 4, codec); got != "bc" {
+		t.Fatalf("history split inside a UTF-8 character = %q", got)
+	}
+}
+
+func TestBoundChatHistoryRechecksBPEAfterTruncation(t *testing.T) {
+	// The BPE encoder splits runs into 64-byte chunks. Keeping one "z"
+	// moves the chunk boundary when the suffix is encoded again.
+	run := strings.Repeat("a", 64)
+	artifact, err := tokenizer.TrainByteBPE([]tokenizer.Sample{{ID: "one", Text: run + run}}, 265, 128, strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	codec, err := artifact.Codec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := "." + strings.Repeat("b", 61)
+	history := strings.Repeat("z", 64) + run + tail
+	ids := codec.Encode(history)
+	if codec.Count(codec.Decode(ids[len(ids)-64:])) <= 64 {
+		t.Fatal("fixture must expand when re-encoded")
+	}
+	if got := boundChatHistory(history, 64, codec); got != run+tail {
+		t.Fatalf("bounded history = %q, want %q", got, run+tail)
 	}
 }
 
