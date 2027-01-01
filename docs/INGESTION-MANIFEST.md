@@ -205,7 +205,9 @@ top-level object to one array, such as `row` or `data.items`:
 
 Each array element becomes one record, and field paths resolve against that
 element. WALDO streams the elements without loading the envelope, so the
-mapped-record bound applies to each element rather than to the file. Values
+mapped-record bound applies to each element rather than to the file. The JSON
+decoder still materializes individual scalar tokens, including skipped strings,
+so peak memory is bounded by the largest record element or scalar token. Values
 outside the array are validated but not mapped. WALDO rejects a top-level
 array, a missing, duplicated, or non-object path key, a target that is not a
 non-empty array of objects, and malformed or additional top-level JSON.

@@ -198,8 +198,9 @@ func streamJSONObject(ctx context.Context, plan Plan, input PlanInput, emit func
 
 // streamJSONRecordsAt continues after an object's opening brace, follows the
 // declared key path, and passes each element of the named array to consume.
-// Values off the path are tokenized and discarded without being buffered, so
-// memory is bounded by the largest element rather than the file.
+// Values off the path are tokenized and discarded without retaining complete
+// containers. The decoder still materializes each scalar token, so memory is
+// bounded by the largest record element or scalar token rather than the file.
 func streamJSONRecordsAt(decoder *json.Decoder, path string, segments []string, consume func(any) error) error {
 	found := false
 	seen := map[string]bool{}

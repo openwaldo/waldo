@@ -21,7 +21,8 @@ that array is decoded, mapped, and bounded as one record, exactly like an
 element of a top-level array. Field paths resolve against the element.
 
 WALDO walks tokens to the declared array and skips other values without
-buffering them. Ingestion fails when the top-level value is not an object, a
+retaining complete skipped containers. The JSON decoder still materializes
+individual scalar tokens, including skipped strings. Ingestion fails when the top-level value is not an object, a
 path key is absent or duplicated, an intermediate value is not an object, the
 target is not a non-empty array, an element is not an object, or the file
 contains malformed or additional top-level JSON. Values outside the array are
@@ -34,7 +35,8 @@ unchanged.
 ## Consequences
 
 - Enveloped JSON exports can be retained as published and ingested with
-  memory bounded by the largest element rather than the file.
+  memory bounded by the largest record element or scalar token rather than the
+  whole file.
 - Fetcher validation applies the same path and samples elements, not the
   envelope.
 - WALDO versions without this field reject such manifests as unknown input.
