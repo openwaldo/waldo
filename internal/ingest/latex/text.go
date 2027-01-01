@@ -220,6 +220,8 @@ func (p *textReader) math(start, token string) error {
 			}
 			return nil
 		}
+		// An included fragment may supply a token inside this formula.
+		p.tokenRemaining = len(p.rest)
 		t := p.token()
 		switch t {
 		case "{":
@@ -243,6 +245,7 @@ func (p *textReader) math(start, token string) error {
 				return fmt.Errorf("unsupported LaTeX math control %.48q", t)
 			}
 		}
+		p.tokenRemaining = len(start)
 	}
 	return fmt.Errorf("unclosed LaTeX math")
 }

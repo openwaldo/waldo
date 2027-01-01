@@ -24,15 +24,28 @@ type Project struct {
 
 // Keep one boundary per literal segment, not one entry per byte.
 type origin struct {
-	end  int
-	path string
+	end             int
+	path            string
+	endsControlWord bool
 }
 
 func (project *Project) appendSegment(out *strings.Builder, name, text string) {
-	if text != "" {
-		out.WriteString(text)
-		project.origins = append(project.origins, origin{end: out.Len(), path: name})
+	if text == "" {
+		return
 	}
+	// An include boundary ends a control word. Keep ordinary text contiguous.
+	if n := len(project.origins); n > 0 && project.origins[n-1].endsControlWord && projectLetter(text[0]) {
+		out.WriteByte(' ')
+	}
+	out.WriteString(text)
+	i := len(text)
+	for i > 0 && projectLetter(text[i-1]) {
+		i--
+	}
+	project.origins = append(project.origins, origin{
+		end: out.Len(), path: name,
+		endsControlWord: i > 0 && i < len(text) && text[i-1] == '\\',
+	})
 }
 
 type projectFile struct {

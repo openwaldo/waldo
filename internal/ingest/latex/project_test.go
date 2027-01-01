@@ -115,6 +115,34 @@ func TestPlanDoesNotCreateCommandsAcrossComments(t *testing.T) {
 	}
 }
 
+func TestControlWordsAtIncludeBoundaries(t *testing.T) {
+	for _, test := range []struct{ name, body, part, want string }{
+		{"enter", `First\par\input{part}`, "Second.", "First\n\nSecond."},
+		{"leave", `\input{part}Second.`, `First\par`, "First\n\nSecond."},
+		{"math", `$\alpha\input{part}$`, "x", `$\alpha x$`},
+		{"plain text", `r\input{part}d`, "e", "red"},
+		{"unsupported", `\input{part}bf{A}`, `\text`, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			projects, err := Plan(map[string]string{
+				"book.tex": `\begin{document}` + test.body + `\end{document}`,
+				"part.tex": test.part,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := projects[0].Text()
+			if test.want == "" {
+				if err == nil || !strings.Contains(err.Error(), "part.tex") || got != "" {
+					t.Fatalf("unsupported command joined across files: %q, %v", got, err)
+				}
+			} else if err != nil || got != test.want {
+				t.Fatalf("Text() = %q, %v, want %q", got, err, test.want)
+			}
+		})
+	}
+}
+
 func TestPlanRejectsDuplicateBeforeLaterSyntaxError(t *testing.T) {
 	files := map[string]string{"r.tex": "\\begin{document}\\input{x}\\input{x}\\input{", "x.tex": "X"}
 	if _, err := Plan(files); err == nil || !strings.Contains(err.Error(), "duplicate LaTeX dependency") {
@@ -129,6 +157,19 @@ func TestCycleIdentifiesMember(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "cycle") || !strings.Contains(err.Error(), "a.tex") {
 		t.Fatalf("cycle error = %v", err)
+	}
+}
+
+func TestUnsupportedMathInIncludedFileNamesFragment(t *testing.T) {
+	projects, err := Plan(map[string]string{
+		"book.tex":    `\begin{document}$x + \input{terms/y}$\end{document}`,
+		"terms/y.tex": `\unknown{y}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := projects[0].Text(); err == nil || !strings.Contains(err.Error(), "terms/y.tex") {
+		t.Fatalf("unsupported math control: %v", err)
 	}
 }
 
