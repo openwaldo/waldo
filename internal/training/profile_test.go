@@ -1914,7 +1914,7 @@ func TestPreparedSequenceCacheAllowsEmptySecondaryPartition(t *testing.T) {
 
 	// Two global sequences would require a real sequence on node 1.
 	begin.PreparedCacheDirectory = t.TempDir()
-	writer, err := newPreparedCacheWriter(begin.PreparedCacheDirectory, begin.PreparedIdentity, begin.PreparedBOMSHA256, 1, 2, 1, 2, 0)
+	writer, err := newPreparedCacheWriter(begin, 2, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
