@@ -8,11 +8,11 @@
 package provenance
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"time"
 
@@ -210,7 +210,17 @@ func CheckCorpusExportDestination(destination string, bom corpus.BOM, format str
 	if err != nil {
 		return err
 	}
-	if !reflect.DeepEqual(existing.BOM, bom) {
+	// EXPORT.json stores the BOM as JSON, where an empty map or slice and an
+	// absent one read back the same, so compare the encodings.
+	stored, err := json.Marshal(existing.BOM)
+	if err != nil {
+		return err
+	}
+	selected, err := json.Marshal(bom)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(stored, selected) {
 		return fmt.Errorf("%s contains a different OpenWALDO BOM; choose another output directory", path)
 	}
 	if existing.Format != format {

@@ -99,6 +99,11 @@ func TestIndexExportEndToEnd(t *testing.T) {
 	assertNoCacheFiles(t, cache)
 	stdout.Reset()
 	stderr.Reset()
+	if code := Run([]string{"index", "export", filepath.Join(root, "books"), destination}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "exported 1 files (1 already verified)") {
+		t.Fatalf("repeated export code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
 	if code := Run([]string{"index", "verify", destination}, &stdout, &stderr); code != 0 {
 		t.Fatalf("index verify export code = %d, stdout = %q, stderr = %q", code, stdout.String(), stderr.String())
 	}
