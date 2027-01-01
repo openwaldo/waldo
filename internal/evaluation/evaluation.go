@@ -125,6 +125,25 @@ type Result struct {
 	Value  float64 `json:"value"`
 }
 
+// UnmarshalJSON distinguishes an explicit zero from a missing measurement.
+// A default zero could otherwise satisfy a minimum-loss gate.
+func (r *Result) UnmarshalJSON(data []byte) error {
+	var result struct {
+		Metric string   `json:"metric"`
+		Value  *float64 `json:"value"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&result); err != nil {
+		return err
+	}
+	if result.Value == nil {
+		return fmt.Errorf("evaluation metric %q requires a numeric value", result.Metric)
+	}
+	*r = Result{Metric: result.Metric, Value: *result.Value}
+	return nil
+}
+
 type Promotion struct {
 	Passed   bool     `json:"passed"`
 	Failures []string `json:"failures,omitempty"`

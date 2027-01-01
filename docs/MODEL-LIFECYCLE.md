@@ -762,7 +762,11 @@ waldo model gate conversation2 core-v1.bom.json core-v1.results.json core-v1.gat
 
 The evaluator-owned results file uses kind `openwaldo-evaluation-results`,
 schema 1, the evaluation BOM SHA-256, and a `results` array of metric/value
-pairs. The gate scans every corpus in the model's training closure, inherited
+pairs. Each result needs an explicit numeric value. An omitted or null value
+is invalid, while zero is a valid measurement. A failed promotion writes the
+gate report and returns a nonzero exit status in both text and `--json` modes.
+
+The gate scans every corpus in the model's training closure, inherited
 ones included, for exact and fuzzy overlap, and fails promotion on
 contamination or threshold errors. A model with incompletely recorded history
 cannot be gated, and simulated runs can never pass. That includes any model
