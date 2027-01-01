@@ -36,6 +36,7 @@ const (
 type InputProfile struct {
 	Format        string               `json:"format,omitempty" yaml:"format,omitempty"`
 	Type          string               `json:"type" yaml:"type"`
+	Records       string               `json:"records,omitempty" yaml:"records,omitempty"`
 	OnEmpty       string               `json:"on_empty,omitempty" yaml:"on_empty,omitempty"`
 	NUL           string               `json:"nul,omitempty" yaml:"nul,omitempty"`
 	MainContent   map[string]any       `json:"main_content,omitempty" yaml:"main_content,omitempty"`
@@ -182,9 +183,20 @@ func (profile InputProfile) Validate() error {
 			}
 		}
 	}
+	if profile.Records != "" {
+		if !profile.recordProfile() {
+			return fmt.Errorf("records is supported only for record profiles")
+		}
+		if profile.Format != "" && profile.Format != "json" {
+			return fmt.Errorf("records requires format json")
+		}
+		if err := validateRecordsPath(profile.Records); err != nil {
+			return err
+		}
+	}
 	switch profile.Type {
 	case "":
-		if profile.OnEmpty != "" || profile.NUL != "" || profile.MainContent != nil || !profile.Fields.empty() || profile.Tree != (ConversationTree{}) || !profile.Messages.empty() || profile.Bounds != (TextBounds{}) || profile.Separator != "" || !profile.XML.empty() || len(profile.LicensePolicy.Include) > 0 || len(profile.LicensePolicy.Exclude) > 0 {
+		if profile.Records != "" || profile.OnEmpty != "" || profile.NUL != "" || profile.MainContent != nil || !profile.Fields.empty() || profile.Tree != (ConversationTree{}) || !profile.Messages.empty() || profile.Bounds != (TextBounds{}) || profile.Separator != "" || !profile.XML.empty() || len(profile.LicensePolicy.Include) > 0 || len(profile.LicensePolicy.Exclude) > 0 {
 			return fmt.Errorf("input profile fields require a type")
 		}
 		return nil
@@ -438,6 +450,18 @@ func validateFieldPath(path string) error {
 		name := strings.TrimSuffix(segment, "[]")
 		if name == "" || strings.ContainsAny(name, "[]") {
 			return fmt.Errorf("invalid declarative field path %q", path)
+		}
+	}
+	return nil
+}
+
+// validateRecordsPath accepts a dot-separated key path from the top-level JSON
+// object to the array whose elements are records. Array expansion is not
+// meaningful here because the path must name exactly one array.
+func validateRecordsPath(path string) error {
+	for _, segment := range strings.Split(path, ".") {
+		if segment == "" || strings.ContainsAny(segment, "[]") {
+			return fmt.Errorf("invalid records path %q; use dot-separated object keys", path)
 		}
 	}
 	return nil
