@@ -96,6 +96,7 @@ func TestPreserveSourceContextReplacesDeclaredEvidence(t *testing.T) {
 	existing := []index.Source{{
 		Name: "source", Source: "upstream", Version: "old", URL: "https://example.test/source",
 		CollectedFrom: "2024", CollectedTo: "2025",
+		InputFormats:    []string{"text"},
 		LicenseEvidence: &index.LicenseEvidence{Declaration: "old"},
 		Content:         &index.Content{Selection: "old selection"},
 		Acquisition:     &index.Acquisition{Basis: "old acquisition"},
@@ -103,9 +104,13 @@ func TestPreserveSourceContextReplacesDeclaredEvidence(t *testing.T) {
 	}}
 	fresh := []index.Source{{
 		Name: "source", Source: "upstream", URL: "https://example.test/source",
+		InputFormats: []string{"markdown"},
 	}}
 
 	got := preserveSourceContext(existing, fresh)
+	if len(got[0].InputFormats) != 1 || got[0].InputFormats[0] != "markdown" {
+		t.Fatalf("rebuilt input formats = %v, want [markdown]", got[0].InputFormats)
+	}
 	if got[0].Version != "" || got[0].CollectedFrom != "" || got[0].CollectedTo != "" ||
 		got[0].LicenseEvidence != nil || got[0].Content != nil || got[0].Acquisition != nil {
 		t.Fatalf("stale declared evidence survived rebuild: %+v", got[0])
