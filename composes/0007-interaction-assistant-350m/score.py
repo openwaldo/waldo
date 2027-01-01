@@ -69,7 +69,9 @@ def main() -> None:
         raise SystemExit(f"expected 42 results, got {len(results)}")
 
     rows = []
-    for case, result in zip(suite, results):
+    for index, (case, result) in enumerate(zip(suite, results), 1):
+        if result.get("prompt") != case["prompt"]:
+            raise SystemExit(f"result prompt differs from suite at row {index}")
         generated = result["result"]["text"]
         rows.append({
             "id": case["id"],
