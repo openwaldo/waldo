@@ -204,6 +204,9 @@ func sourceAcquisitionIdentity(plan Plan, sourceID string) (string, error) {
 		writeIdentityString(hasher, input.DetectedFormat)
 		writeIdentityString(hasher, input.TextColumn)
 		writeIdentityString(hasher, input.SourcePath)
+		if input.ProjectRoot != "" {
+			writeIdentityString(hasher, input.ProjectRoot)
+		}
 		profile, err := json.Marshal(input.Profile)
 		if err != nil {
 			return "", err
@@ -217,23 +220,25 @@ func conversionProfile(plan Plan) string {
 	profiles := make([]InputProfile, len(plan.Inputs))
 	configured := false
 	documentAdapter := false
+	projectAdapter := false
 	adapters := make([]string, len(plan.Inputs))
 	for position, input := range plan.Inputs {
 		profiles[position] = input.Profile
 		configured = configured || input.Profile.Type != ""
 		adapters[position] = input.Adapter
 		documentAdapter = documentAdapter || input.Adapter == PDFTextAdapter || input.Adapter == EPUBTextAdapter
+		projectAdapter = projectAdapter || input.Adapter == LaTeXTextAdapter
+	}
+	if projectAdapter || (!configured && documentAdapter) {
+		encoded, _ := json.Marshal(struct {
+			AdapterRecipe string         `json:"adapter_recipe"`
+			Adapters      []string       `json:"adapters"`
+			Profiles      []InputProfile `json:"profiles"`
+		}{plan.Writer.AdapterRecipe, adapters, profiles})
+		digest := sha256.Sum256(encoded)
+		return "canonical-document-text-v1@sha256:" + hex.EncodeToString(digest[:])
 	}
 	if !configured {
-		if documentAdapter {
-			encoded, _ := json.Marshal(struct {
-				AdapterRecipe string         `json:"adapter_recipe"`
-				Adapters      []string       `json:"adapters"`
-				Profiles      []InputProfile `json:"profiles"`
-			}{plan.Writer.AdapterRecipe, adapters, profiles})
-			digest := sha256.Sum256(encoded)
-			return "canonical-document-text-v1@sha256:" + hex.EncodeToString(digest[:])
-		}
 		return "canonical-text-schema-2@" + plan.Writer.AdapterRecipe
 	}
 	encoded, _ := json.Marshal(struct {

@@ -20,6 +20,10 @@ func StreamCanonicalTextBatches(ctx context.Context, plan Plan, consume func(Tex
 	if consume == nil {
 		return fmt.Errorf("text batch consumer is required")
 	}
+	projects, err := plan.latexGroups()
+	if err != nil {
+		return err
+	}
 	var totalBytes int64
 	for _, input := range plan.Inputs {
 		totalBytes += input.Artifact.Bytes
@@ -74,6 +78,10 @@ func StreamCanonicalTextBatches(ctx context.Context, plan Plan, consume func(Tex
 			err = StreamMboxTextBatches(ctx, inputPlan, consumeWithProgress)
 		case PDFTextAdapter:
 			err = StreamPDFTextBatches(ctx, inputPlan, consumeWithProgress)
+		case LaTeXTextAdapter:
+			if input.ProjectRoot == input.SourcePath {
+				err = streamLaTeX(ctx, plan, input, projects[latexKey{input.SourceID, input.ProjectRoot}], consumeWithProgress)
+			}
 		case EPUBTextAdapter:
 			err = StreamEPUBTextBatches(ctx, inputPlan, consumeWithProgress)
 		case "opaque-base64":

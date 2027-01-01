@@ -46,19 +46,19 @@ The selected adapter defines the mapping:
 - A JSON file produces one record per object, per top-level array element, or
   per element of the array at a declared `records` path.
 - A Parquet file produces one record per selected row.
-- A future tree-aware format may combine multiple dependent files into one
-  logical document.
+- Each LaTeX root discovered in a text source and its included files
+  produce one document.
 
 Every raw file must be accounted for by the adapter as a logical input, a
 dependency, or an explicitly supported non-content resource. Unsupported,
 ambiguous, or unclaimed files fail closed.
 
 The current built-in adapters support text, Markdown, mbox, JSON, JSONL,
-Parquet, XML, PDF, and EPUB. PDF and EPUB each produce one logical document per
-file. PDF requires an embedded text layer; WALDO does not perform OCR. EPUB is
-read directly from its container in package-spine order without unpacking it
-or fetching external resources. LaTeX and other dependency-aware document
-trees require a future built-in adapter and are not accepted today.
+Parquet, XML, PDF, EPUB, and a [subset of LaTeX](INGESTION-MANIFEST.md#latex-projects).
+PDF and EPUB each produce one logical document per file. PDF requires an
+embedded text layer. WALDO does not perform OCR. EPUB is read directly from
+its container in package-spine order without unpacking it or fetching
+external resources. WALDO never runs TeX or loads packages.
 
 ## Manifest authority
 

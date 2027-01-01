@@ -6,6 +6,7 @@
 package ingest
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -87,6 +88,7 @@ type WriterPlan struct {
 }
 
 type PlanInput struct {
+	ProjectRoot    string       `json:"project_root,omitempty"`
 	Artifact       Artifact     `json:"artifact"`
 	Adapter        string       `json:"adapter"`
 	DetectedFormat string       `json:"detected_format,omitempty"`
@@ -124,6 +126,11 @@ type PlanSourceRequest struct {
 }
 
 func NewPlan(probe Probe, request PlanRequest) (Plan, error) {
+	return NewPlanContext(context.Background(), probe, request)
+}
+
+// NewPlanContext validates the source tree and pins project membership.
+func NewPlanContext(ctx context.Context, probe Probe, request PlanRequest) (Plan, error) {
 	if probe.Kind != "waldo-ingest-probe" || probe.Schema != 1 || len(probe.Artifacts) == 0 {
 		return Plan{}, fmt.Errorf("invalid or empty ingestion probe")
 	}
@@ -215,11 +222,6 @@ func NewPlan(probe Probe, request PlanRequest) (Plan, error) {
 		}
 	}
 	for _, artifact := range probe.Artifacts {
-		// Manifest-backed source trees may contain empty tracked files. They
-		// carry no trainable content, so omit them before adapter selection.
-		if artifact.Format == "empty" && len(request.Sources) > 0 {
-			continue
-		}
 		profile, textColumn, inputRoot, sourceID := request.Profile, request.TextColumn, request.InputRoot, ""
 		sourceCode := contentIncludesSourceCode(request.Source.Content)
 		if len(request.Sources) > 0 {
@@ -230,7 +232,19 @@ func NewPlan(probe Probe, request PlanRequest) (Plan, error) {
 			profile, textColumn, inputRoot, sourceID = source.Profile, source.TextColumn, source.InputRoot, source.ID
 			sourceCode = contentIncludesSourceCode(source.Source.Content)
 		}
-		if request.ForceFormat == "" && profile.Format != "" {
+		// The verified inventory already covers nested files. A .tex fragment
+		// may look like JSON (e.g. "42") in isolation. Validate the complete
+		// bounded project, never reinterpret an invalid member as plain text.
+		if sourceID != "" && filepath.Ext(artifact.Path) == ".tex" {
+			if (profile.Format != "" && profile.Format != "text") || profile.Type != "" ||
+				request.ForceFormat != "" || textColumn != "" || artifact.Compression != "" {
+				return Plan{}, fmt.Errorf("%s: expected uncompressed LaTeX in an unmapped text source", artifact.Path)
+			}
+			artifact.Evidence = append(artifact.Evidence, "latex-member:"+artifact.Format)
+			artifact.Format = "latex"
+		} else if artifact.Format == "empty" && len(request.Sources) > 0 {
+			continue
+		} else if request.ForceFormat == "" && profile.Format != "" {
 			if !declaredFormatMatches(profile.Format, artifact, sourceCode) {
 				return Plan{}, fmt.Errorf("%s: ingestion manifest declares input format %q but WALDO detected %q; correct the acquisition manifest and refetch, or correct the raw data", artifact.Path, profile.Format, artifact.Format)
 			}
@@ -305,6 +319,8 @@ func NewPlan(probe Probe, request PlanRequest) (Plan, error) {
 				input.Adapter = PDFTextAdapter
 			case "epub":
 				input.Adapter = EPUBTextAdapter
+			case "latex":
+				input.Adapter = LaTeXTextAdapter
 			case "parquet":
 				if textColumn == "" {
 					return Plan{}, fmt.Errorf("%s: Parquet input requires a record input profile or an explicit text column; use a manifest [input] mapping or --input-profile/--text-column", artifact.Path)
@@ -335,6 +351,9 @@ func NewPlan(probe Probe, request PlanRequest) (Plan, error) {
 				return Plan{}, fmt.Errorf("source %q produced no non-empty supported inputs", source.ID)
 			}
 		}
+	}
+	if err := plan.bindLaTeX(ctx); err != nil {
+		return Plan{}, err
 	}
 	logicalKind := ""
 	for _, input := range plan.Inputs {
@@ -526,6 +545,9 @@ func (plan Plan) Validate() error {
 	}
 	previous := ""
 	for _, input := range plan.Inputs {
+		if input.Adapter != LaTeXTextAdapter && input.ProjectRoot != "" {
+			return fmt.Errorf("unexpected project root for %s", input.Artifact.Path)
+		}
 		artifact := input.Artifact
 		if !filepath.IsAbs(artifact.Path) || artifact.Path <= previous || artifact.Bytes < 0 || !validSHA256(artifact.SHA256) {
 			return fmt.Errorf("plan inputs must have sorted absolute paths, sizes, and hashes")
@@ -592,6 +614,13 @@ func (plan Plan) Validate() error {
 			if artifact.Format != "pdf" || input.TextColumn != "" || input.Profile.Type != "" {
 				return fmt.Errorf("input %s has an inconsistent PDF adapter", artifact.Path)
 			}
+		case LaTeXTextAdapter:
+			if artifact.Format != "latex" || filepath.Ext(input.SourcePath) != ".tex" || artifact.Compression != "" ||
+				(input.Profile.Format != "" && input.Profile.Format != "text") ||
+				input.SourceID == "" || input.SourcePath == "" || input.TextColumn != "" ||
+				input.Profile.Type != "" || input.ProjectRoot == "" || input.DetectedFormat != "" {
+				return fmt.Errorf("input %s has inconsistent LaTeX adapter", artifact.Path)
+			}
 		case EPUBTextAdapter:
 			if artifact.Format != "epub" || input.TextColumn != "" || input.Profile.Type != "" {
 				return fmt.Errorf("input %s has an inconsistent EPUB adapter", artifact.Path)
@@ -604,7 +633,8 @@ func (plan Plan) Validate() error {
 	if len(plan.Inputs) == 0 {
 		return fmt.Errorf("ingestion plan has no inputs")
 	}
-	return nil
+	_, err := plan.latexGroups()
+	return err
 }
 
 func validatePlanSource(source PlanSource) error {
