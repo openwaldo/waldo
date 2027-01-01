@@ -25,8 +25,8 @@ from torch.utils.checkpoint import checkpoint
 
 
 PROTOCOL_SCHEMA = 1
-WORKER_REVISION = "builtin-pytorch-worker-schema-1-r18"
-TORCHTITAN_REVISION = "builtin-torchtitan-worker-schema-1-r31"
+WORKER_REVISION = "builtin-pytorch-worker-schema-1-r19"
+TORCHTITAN_REVISION = "builtin-torchtitan-worker-schema-1-r32"
 IS_PRIMARY = True
 
 
@@ -220,6 +220,23 @@ def commit_directory(temporary, destination):
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def sweep_checkpoint_trash(artifact_directory):
+    # openwaldo/waldo#66: remove checkpoint directories left behind by an
+    # interrupted prune or save so a restarted worker can finish the cleanup.
+    directory = os.path.join(artifact_directory, "checkpoints")
+    if not os.path.isdir(directory):
+        return
+    for name in os.listdir(directory):
+        if not (name.startswith(".pruning-") or ".tmp-" in name):
+            continue
+        path = os.path.join(directory, name)
+        if os.path.isdir(path) and not os.path.islink(path):
+            try:
+                shutil.rmtree(path)
+            except OSError:
+                pass
 
 
 SAFE_DTYPES = {
@@ -496,6 +513,8 @@ class Trainer:
         self.distributed = device_name == "torchtitan"
         self.rank = torch.distributed.get_rank() if self.distributed else 0
         self.world_size = torch.distributed.get_world_size() if self.distributed else 1
+        if IS_PRIMARY:
+            sweep_checkpoint_trash(self.artifact_directory)
         self.parallelism = begin.get("parallelism", {})
         self.parallelism_strategy = self.parallelism.get("strategy", "fully-sharded-data-parallel")
         self.ddp_bucket_cap_mb = 128 if int(self.parallelism.get("nodes", 1)) > 1 else 25
@@ -1232,7 +1251,94 @@ class Trainer:
         self.checkpoints.append(item)
         if report:
             self.report_checkpoint(item)
+        self.prune_checkpoints()
         return item
+
+    def prune_checkpoints(self):
+        # training.keep_last_checkpoints bounds checkpoint retention (openwaldo/waldo#66);
+        # absent or 0 keeps every checkpoint, matching runs before the knob existed.
+        keep = self.parameters.get("keep_last_checkpoints", 0)
+        if not isinstance(keep, int) or isinstance(keep, bool) or keep <= 0:
+            return
+        pruned = []
+        if IS_PRIMARY:
+            try:
+                directory = os.path.join(self.artifact_directory, "checkpoints")
+                entries = []
+                if os.path.isdir(directory):
+                    for name in os.listdir(directory):
+                        if not name.startswith("step-") or not name[5:].isdigit():
+                            continue
+                        path = os.path.join(directory, name)
+                        if os.path.isdir(path) and not os.path.islink(path):
+                            entries.append((int(name[5:]), path))
+                entries.sort()
+                if len(entries) > keep:
+                    retained = {step for step, _ in entries[-keep:]}
+                    if len(entries) >= 2:
+                        # Keep the previous newest for one save cycle: a Go death
+                        # between the checkpoint event and this prune must not
+                        # leave the durable resume point on a deleted directory.
+                        retained.add(entries[-2][0])
+                    best_step = None
+                    best_loss = None
+                    existing_steps = {step for step, _ in entries}
+                    for evaluation in self.evaluations:
+                        if evaluation.get("step") not in existing_steps:
+                            continue
+                        loss_value = evaluation.get("metrics", {}).get("heldout_loss")
+                        if loss_value is None:
+                            continue
+                        if best_loss is None or loss_value < best_loss:
+                            best_loss = loss_value
+                            best_step = evaluation.get("step")
+                    if best_step is not None:
+                        # Final selection publishes the lowest held-out checkpoint.
+                        retained.add(best_step)
+                    resume_step = (self.resume or {}).get("step")
+                    if isinstance(resume_step, int) and not isinstance(resume_step, bool):
+                        retained.add(resume_step)
+                    for step, path in entries:
+                        if step in retained:
+                            continue
+                        freed = 0
+                        for root, _, files in os.walk(path):
+                            for name in files:
+                                try:
+                                    freed += os.path.getsize(os.path.join(root, name))
+                                except OSError:
+                                    pass
+                        trash = os.path.join(directory, f".pruning-{step}-{os.getpid()}")
+                        try:
+                            os.rename(path, trash)
+                        except OSError as error:
+                            emit("event", event={"kind": "log", "message": f"checkpoint step {step} could not be pruned: {error}"})
+                            continue
+                        pruned.append(step)
+                        emit(
+                            "event",
+                            event={
+                                "kind": "checkpoint_pruned",
+                                "message": f"checkpoint step {step} pruned, freed {freed} bytes",
+                                "step": step,
+                                "freed_bytes": freed,
+                            },
+                        )
+                        try:
+                            shutil.rmtree(trash)
+                        except OSError as error:
+                            emit("event", event={"kind": "log", "message": f"checkpoint step {step} pruned directory could not be removed: {error}"})
+            except Exception as error:
+                # Every rank must reach the collective below or a rank 0
+                # failure hangs the other ranks in broadcast_object_list.
+                emit("event", event={"kind": "log", "message": f"checkpoint pruning failed: {error}"})
+        if self.distributed:
+            values = [pruned]
+            torch.distributed.broadcast_object_list(values, src=0, device=self.device)
+            pruned = values[0]
+        if pruned:
+            pruned_steps = set(pruned)
+            self.checkpoints = [checkpoint for checkpoint in self.checkpoints if checkpoint["step"] not in pruned_steps]
 
     def restore_checkpoint(self):
         if self.resume["step"] <= 0 or self.resume["step"] > self.target_steps:
@@ -1288,7 +1394,18 @@ class Trainer:
         self.replay_total_micro_batches = self.replay_micro_batches
         report_steps = max(256, ((self.resume["step"] + 19) // 20 + 255) // 256 * 256)
         self.replay_report_micro_batches = report_steps * self.gradient_accumulation_steps
-        self.checkpoints = list(self.resume.get("checkpoints") or [self.resume["checkpoint"]])
+        checkpoints = list(self.resume.get("checkpoints") or [self.resume["checkpoint"]])
+        if IS_PRIMARY:
+            checkpoints = [
+                checkpoint
+                for checkpoint in checkpoints
+                if os.path.isdir(os.path.join(self.artifact_directory, "checkpoints", f"step-{checkpoint['step']:08d}"))
+            ]
+        if self.distributed:
+            values = [checkpoints]
+            torch.distributed.broadcast_object_list(values, src=0, device=self.device)
+            checkpoints = values[0]
+        self.checkpoints = checkpoints
         self.evaluations = list(self.resume.get("evaluations") or [])
 
     def evaluate_model(self, model, mixed_precision, compiled=False):

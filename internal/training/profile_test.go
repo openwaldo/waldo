@@ -73,6 +73,48 @@ func TestResolveParametersPinsVersionedDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestResolveParametersCheckpointRetention(t *testing.T) {
+	base := Parameters{Steps: 1000, BatchSize: 8, SequenceLength: 512, LearningRate: 0.0003, Seed: 42}
+	resolved, err := ResolveParameters(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.KeepLastCheckpoints != 0 {
+		t.Fatalf("default keep_last_checkpoints = %d", resolved.KeepLastCheckpoints)
+	}
+	encoded, err := json.Marshal(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(encoded, []byte("keep_last_checkpoints")) {
+		t.Fatalf("default resolved parameters persist keep_last_checkpoints: %s", encoded)
+	}
+	keep := int64(3)
+	base.KeepLastCheckpoints = &keep
+	resolved, err = ResolveParameters(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.KeepLastCheckpoints != 3 {
+		t.Fatalf("keep_last_checkpoints = %d", resolved.KeepLastCheckpoints)
+	}
+	negative := int64(-1)
+	base.KeepLastCheckpoints = &negative
+	if _, err := ResolveParameters(base); err == nil || err.Error() != "keep_last_checkpoints must be in 0..10000" {
+		t.Fatalf("negative keep_last_checkpoints error = %v", err)
+	}
+	excessive := int64(10001)
+	base.KeepLastCheckpoints = &excessive
+	if _, err := ResolveParameters(base); err == nil || err.Error() != "keep_last_checkpoints must be in 0..10000" {
+		t.Fatalf("excessive keep_last_checkpoints error = %v", err)
+	}
+	limit := int64(10000)
+	base.KeepLastCheckpoints = &limit
+	if resolved, err := ResolveParameters(base); err != nil || resolved.KeepLastCheckpoints != 10000 {
+		t.Fatalf("maximum keep_last_checkpoints = %d, error = %v", resolved.KeepLastCheckpoints, err)
+	}
+}
+
 func TestResolveParametersValidatesParallelismRequest(t *testing.T) {
 	base := Parameters{Steps: 1, BatchSize: 1, SequenceLength: 8, LearningRate: 0.001}
 	for _, value := range []string{"", ParallelismAuto, ParallelismData, ParallelismHybridSharded, ParallelismFullySharded} {

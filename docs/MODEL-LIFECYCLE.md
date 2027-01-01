@@ -223,6 +223,17 @@ runs whose last weights are what matters, such as a fine-tune that will be
 continued or a run whose weights are combined with others afterwards; that
 artifact is reloaded and verified against its held-out loss the same way.
 
+`keep_last_checkpoints: N` bounds checkpoint retention for long runs that
+would otherwise fill the disk. After each successful checkpoint save, WALDO
+keeps the newest N checkpoints, the checkpoint with the lowest evaluated
+`heldout_loss`, the previous newest checkpoint for one more save cycle, and
+the checkpoint named by a resume point. Older checkpoint directories are
+renamed to a non-step trash name before removal, and a `checkpoint_pruned`
+event removes the step from durable progress so completion verifies only the
+retained set. Leftover trash directories are swept when a worker starts. The
+default `0` keeps every checkpoint, matching runs before this parameter
+existed.
+
 `waldo model train <name> <compose-file> --evaluate-only` scores the model's
 current weights on the held-out records the compose's first stage selects,
 through the selected backend's worker, and prints the held-out loss, the

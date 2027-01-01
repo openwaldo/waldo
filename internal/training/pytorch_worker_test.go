@@ -101,6 +101,31 @@ func TestPyTorchWorkerPublishesBestEvaluatedCheckpoint(t *testing.T) {
 	}
 }
 
+func TestPyTorchWorkerPrunesCheckpointRetentionSafely(t *testing.T) {
+	source := string(pyTorchWorker)
+	for _, expected := range []string{
+		`def sweep_checkpoint_trash(artifact_directory):`,
+		`sweep_checkpoint_trash(self.artifact_directory)`,
+		`keep = self.parameters.get("keep_last_checkpoints", 0)`,
+		`retained.add(entries[-2][0])`,
+		`loss_value = evaluation.get("metrics", {}).get("heldout_loss")`,
+		`retained.add(best_step)`,
+		`resume_step = (self.resume or {}).get("step")`,
+		`trash = os.path.join(directory, f".pruning-{step}-{os.getpid()}")`,
+		`os.rename(path, trash)`,
+		`shutil.rmtree(trash)`,
+		`name.startswith(".pruning-") or ".tmp-" in name`,
+		`except Exception as error:`,
+		`checkpoint pruning failed: {error}`,
+		`checkpoints = values[0]`,
+		`if os.path.isdir(os.path.join(self.artifact_directory, "checkpoints", f"step-{checkpoint['step']:08d}"))`,
+	} {
+		if !strings.Contains(source, expected) {
+			t.Fatalf("PyTorch worker omits safe checkpoint retention behavior %q", expected)
+		}
+	}
+}
+
 func TestPyTorchWorkerSeparatesResumeAndPortableWeightPrecision(t *testing.T) {
 	source := string(pyTorchWorker)
 	for _, expected := range []string{

@@ -557,6 +557,13 @@ func (builder Builder) storeStageSelection(snapshot training.StagePreflight) err
 	if path == "" {
 		return nil
 	}
+	// The stage-selection cache is shared across binaries: older builds read
+	// it with strict JSON and reject fields they do not know. Retention is
+	// not part of evaluation selection, so clear it in the stored copy
+	// (openwaldo/waldo#66 compat, found by omribz156 on this PR).
+	stored := snapshot
+	stored.Parameters.KeepLastCheckpoints = 0
+	snapshot = stored
 	return writeJSONAtomic(path, snapshot)
 }
 
@@ -739,19 +746,27 @@ func (builder Builder) resumeTraining(ctx context.Context, name string, inspecti
 	if run.Progress != nil && len(run.Progress.Checkpoints) > 0 && !selection.Backend.Descriptor().Capabilities.CheckpointResume {
 		return Inspection{}, fmt.Errorf("stage %s has a resumable checkpoint, but backend %s@%s cannot restore optimizer state", stage.Name, pin.Backend.Name, pin.Backend.Revision)
 	}
+	runDirectory := filepath.Join(inspection.Path, "runs", runDirectoryName(pin))
+	if run.Progress != nil {
+		// openwaldo/waldo#66: a worker may have pruned checkpoints before its
+		// prune event reached durable progress. Never hand a worker a checkpoint
+		// whose artifacts are gone.
+		run.Progress.Checkpoints = retainedCheckpoints(runDirectory, run.Progress.Checkpoints)
+	}
 	var resume *training.ResumePoint
 	if pin.Resume != nil {
 		resume = cloneResumePoint(pin.Resume)
 		if run.Progress != nil {
 			resume.Checkpoints = append([]training.Checkpoint(nil), run.Progress.Checkpoints...)
 			resume.Evaluations = append([]training.Evaluation(nil), run.Progress.Evaluations...)
+		} else {
+			resume.Checkpoints = retainedCheckpoints(runDirectory, resume.Checkpoints)
 		}
 	} else if run.Progress != nil && len(run.Progress.Checkpoints) > 0 {
 		checkpoint := run.Progress.Checkpoints[len(run.Progress.Checkpoints)-1]
 		resume = &training.ResumePoint{Step: checkpoint.Step, Tokens: checkpoint.Tokens, Checkpoint: checkpoint, Checkpoints: append([]training.Checkpoint(nil), run.Progress.Checkpoints...), Evaluations: append([]training.Evaluation(nil), run.Progress.Evaluations...)}
 	}
 	if resume != nil {
-		runDirectory := filepath.Join(inspection.Path, "runs", runDirectoryName(pin))
 		for _, artifact := range resume.Checkpoint.Artifacts {
 			path := filepath.Join(runDirectory, filepath.FromSlash(artifact.Path))
 			if err := VerifyArtifactFile(path, artifact); err != nil {
@@ -771,6 +786,14 @@ func (builder Builder) resumeTraining(ctx context.Context, name string, inspecti
 		runBOM.Initialization = resolved
 	}
 	record := inspection.Model
+	if resume != nil {
+		for index := range record.Runs {
+			if record.Runs[index].ID == pin.ID && record.Runs[index].Resume != nil {
+				record.Runs[index].Resume.Checkpoints = append([]training.Checkpoint(nil), resume.Checkpoints...)
+				break
+			}
+		}
+	}
 	builder.report(Progress{Phase: "run", Stage: pin.Stage, RunID: pin.ID, State: RunInterrupted, Message: fmt.Sprintf("resuming existing run from step %d", resumeStep(resume))})
 	var correction *training.ResolvedParameters
 	if !equivalentTrainingParameters(runBOM.Parameters, effectiveParameters) {
@@ -839,6 +862,10 @@ func (builder Builder) executeTrainingAttempt(ctx context.Context, name, modelPa
 	}
 	builder.report(Progress{Phase: "run", Stage: pin.Stage, RunID: pin.ID, State: RunRunning, Message: "training backend started"})
 
+	// openwaldo/waldo#66: a persistence failure cancels the worker context so
+	// it stops before pruning a checkpoint that durable progress still records.
+	attemptCtx, cancelAttempt := context.WithCancel(ctx)
+	defer cancelAttempt()
 	var progressMutex sync.Mutex
 	var progressErr error
 	report := func(event training.Event) {
@@ -851,11 +878,14 @@ func (builder Builder) executeTrainingAttempt(ctx context.Context, name, modelPa
 			} else {
 				progressErr = persistTrainingEvent(modelPath, runDirectory, record, pin, &run, event, observed)
 			}
+			if progressErr != nil {
+				cancelAttempt()
+			}
 		}
 		builder.report(Progress{Phase: "training", Stage: stage.Name, RunID: pin.ID, State: RunRunning, Message: event.Message, Training: &event})
 	}
 	artifactPrefix := "artifacts"
-	observation, backendErr := selection.Backend.Run(ctx, training.Request{
+	observation, backendErr := selection.Backend.Run(attemptCtx, training.Request{
 		ModelID:      record.ID,
 		RunBOMSHA256: pin.BOMSHA256,
 		RunID:        pin.ID, Stage: stage.Name, Objective: stage.Objective,
@@ -1089,6 +1119,38 @@ func clearResumePin(record *ModelRecord, runID string) {
 }
 
 func persistTrainingEvent(modelPath, runDirectory string, record *ModelRecord, pin RunPin, run *RunRecord, event training.Event, now time.Time) error {
+	if event.Kind == "checkpoint_pruned" {
+		// openwaldo/waldo#66: retained checkpoint evidence follows the worker's
+		// prune events. Never drop the newest checkpoint, which is the resume point.
+		if event.Step <= 0 || run.Progress == nil || len(run.Progress.Checkpoints) == 0 {
+			return nil
+		}
+		index := -1
+		for position, checkpoint := range run.Progress.Checkpoints {
+			if checkpoint.Step == event.Step {
+				index = position
+				break
+			}
+		}
+		if index < 0 {
+			return nil
+		}
+		if index == len(run.Progress.Checkpoints)-1 {
+			// openwaldo/waldo#66: the newest durable checkpoint is the resume
+			// point. The worker must not prune it; report it loudly if it does.
+			return fmt.Errorf("checkpoint_pruned event names the newest durable checkpoint step %d", event.Step)
+		}
+		run.Progress.Checkpoints = append(run.Progress.Checkpoints[:index], run.Progress.Checkpoints[index+1:]...)
+		for position := range record.Runs {
+			if record.Runs[position].ID == pin.ID && record.Runs[position].Resume != nil {
+				resume := cloneResumePoint(record.Runs[position].Resume)
+				resume.Checkpoints = append([]training.Checkpoint(nil), run.Progress.Checkpoints...)
+				record.Runs[position].Resume = resume
+				break
+			}
+		}
+		return persistRunAndPin(modelPath, runDirectory, record, pin, *run, now)
+	}
 	if event.Kind != "checkpoint" && event.Kind != "evaluation" {
 		return nil
 	}
@@ -1176,11 +1238,46 @@ func updateDurableEvaluation(run *RunRecord, evaluation training.Evaluation) (bo
 	return false, fmt.Errorf("evaluation step %d does not advance durable progress", evaluation.Step)
 }
 
+func retainedCheckpoints(runDirectory string, checkpoints []training.Checkpoint) []training.Checkpoint {
+	if len(checkpoints) == 0 {
+		return checkpoints
+	}
+	retained := make([]training.Checkpoint, 0, len(checkpoints))
+	for _, checkpoint := range checkpoints {
+		available := len(checkpoint.Artifacts) > 0
+		for _, artifact := range checkpoint.Artifacts {
+			if err := CheckArtifactFile(filepath.Join(runDirectory, filepath.FromSlash(artifact.Path)), artifact); err != nil {
+				available = false
+				break
+			}
+		}
+		if available {
+			retained = append(retained, checkpoint)
+		}
+	}
+	return retained
+}
+
 func mergeProgress(progress *training.Progress, observation training.Observation) training.Observation {
 	if progress == nil {
 		return observation
 	}
 	checkpoints := append([]training.Checkpoint(nil), progress.Checkpoints...)
+	if len(observation.Checkpoints) > 0 {
+		// openwaldo/waldo#66: the worker completion observation carries the
+		// retained set. Do not resurrect checkpoints its prune removed.
+		retained := make(map[int64]bool, len(observation.Checkpoints))
+		for _, checkpoint := range observation.Checkpoints {
+			retained[checkpoint.Step] = true
+		}
+		filtered := make([]training.Checkpoint, 0, len(progress.Checkpoints))
+		for _, checkpoint := range progress.Checkpoints {
+			if retained[checkpoint.Step] {
+				filtered = append(filtered, checkpoint)
+			}
+		}
+		checkpoints = filtered
+	}
 	for _, checkpoint := range observation.Checkpoints {
 		if len(checkpoints) == 0 || checkpoint.Step > checkpoints[len(checkpoints)-1].Step {
 			checkpoints = append(checkpoints, checkpoint)

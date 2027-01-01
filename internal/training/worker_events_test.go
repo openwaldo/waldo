@@ -31,6 +31,31 @@ func TestWorkerEventRejectsInvalidEfficiencyTelemetry(t *testing.T) {
 	}
 }
 
+func TestCheckpointPrunedEventSchema(t *testing.T) {
+	invalid := []Event{
+		{Kind: "checkpoint_pruned"},
+		{Kind: "checkpoint_pruned", Step: -1},
+		{Kind: "checkpoint_pruned", Step: 2, FreedBytes: -1},
+		{Kind: "progress", FreedBytes: 4},
+		{Kind: "log", FreedBytes: 4},
+		{Kind: "checkpoint", FreedBytes: 4, Checkpoint: &Checkpoint{Step: 2}},
+		{Kind: "evaluation", FreedBytes: 4, Evaluation: &Evaluation{Step: 2}},
+	}
+	for _, event := range invalid {
+		if err := event.Validate(); err == nil {
+			t.Fatalf("invalid event accepted: %+v", event)
+		}
+	}
+	for _, event := range []Event{
+		{Kind: "checkpoint_pruned", Step: 2},
+		{Kind: "checkpoint_pruned", Step: 2, FreedBytes: 7},
+	} {
+		if err := event.Validate(); err != nil {
+			t.Fatalf("valid checkpoint_pruned event rejected: %+v: %v", event, err)
+		}
+	}
+}
+
 func TestEmbeddedWorkersEmitEfficiencyTelemetry(t *testing.T) {
 	for name, source := range map[string]string{"pytorch": string(pyTorchWorker), "mlx": string(mlxWorker)} {
 		for _, field := range []string{
