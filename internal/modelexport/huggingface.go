@@ -407,7 +407,7 @@ class OpenWALDOTokenizer(PreTrainedTokenizer):
 		self._name = payload["name"]
 		self._vocab_size = int(payload["vocabulary_size"])
 		self._ranks = {}
-		self._legacy_pieces = []
+		self._legacy_by_first = {}
 		self._token_bytes = [b""] * self._vocab_size
 		for value in range(256):
 			self._token_bytes[value + 3] = bytes([value])
@@ -419,9 +419,12 @@ class OpenWALDOTokenizer(PreTrainedTokenizer):
 					self._ranks[(left, right)] = rank
 					self._token_bytes[259 + rank] = self._token_bytes[left] + self._token_bytes[right]
 			elif artifact.get("schema") == 1 and artifact.get("name") == "waldo/bytepiece":
-				self._legacy_pieces = [base64.b64decode(value) for value in artifact.get("pieces", [])]
-				for index, value in enumerate(self._legacy_pieces):
-					self._token_bytes[259 + index] = value
+				for index, encoded in enumerate(artifact.get("pieces", [])):
+					piece = base64.b64decode(encoded)
+					self._token_bytes[259 + index] = piece
+					self._legacy_by_first.setdefault(piece[0], []).append((piece, 259 + index))
+				for pieces in self._legacy_by_first.values():
+					pieces.sort(key=lambda item: len(item[0]), reverse=True)
 			else:
 				raise ValueError("unsupported OpenWALDO trained tokenizer artifact")
 		elif self._name != "byte" or self._vocab_size != 259:
@@ -486,19 +489,22 @@ class OpenWALDOTokenizer(PreTrainedTokenizer):
 		return result
 
 	def _encode_text(self, text):
-		if self._legacy_pieces:
-			pieces = sorted(enumerate(self._legacy_pieces), key=lambda item: -len(item[1]))
+		if self._legacy_by_first:
 			data = text.encode("utf-8")
 			result = []
-			while data:
-				match = next(((index, piece) for index, piece in pieces if data.startswith(piece)), None)
-				if match:
-					result.append(259 + match[0])
-					data = data[len(match[1]):]
+			offset = 0
+			while offset < len(data):
+				for piece, token_id in self._legacy_by_first.get(data[offset], ()):
+					if data.startswith(piece, offset):
+						result.append(token_id)
+						offset += len(piece)
+						break
 				else:
-					result.append(data[0] + 3)
-					data = data[1:]
+					result.append(data[offset] + 3)
+					offset += 1
 			return result
+		if not self._ranks:
+			return [value + 3 for value in text.encode("utf-8")]
 		result = []
 		for chunk in self._chunks(text):
 			symbols = [value + 3 for value in chunk]
