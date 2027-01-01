@@ -135,6 +135,21 @@ func TestBuildBOMRejectsIncorrectSubManifestTotals(t *testing.T) {
 	}
 }
 
+func TestObjectTotalsCountsSharedObjectsOnce(t *testing.T) {
+	first := ShardPin{Manifest: "a/a.yaml", SHA256: strings.Repeat("a", 64), Docs: 3, Tokens: 30, Bytes: 300}
+	shared := first
+	shared.Manifest = "b/b.yaml"
+	other := ShardPin{Manifest: "b/b.yaml", SHA256: strings.Repeat("b", 64), Docs: 1, Tokens: 10, Bytes: 100}
+	totals, err := BOM{Shards: []ShardPin{first, shared, other}}.ObjectTotals()
+	if want := (index.Measures{Shards: 2, Docs: 4, Tokens: 40, Bytes: 400}); err != nil || totals != want {
+		t.Fatalf("ObjectTotals() = %+v, %v; want %+v", totals, err, want)
+	}
+	shared.Tokens++
+	if _, err := (BOM{Shards: []ShardPin{first, shared}}).ObjectTotals(); err == nil || !strings.Contains(err.Error(), "a/a.yaml and b/b.yaml declare different totals") {
+		t.Fatalf("conflicting ObjectTotals() error = %v", err)
+	}
+}
+
 func TestBuildBOMRejectsDifferentCheckouts(t *testing.T) {
 	left := bomFixture(t)
 	right := bomFixture(t)

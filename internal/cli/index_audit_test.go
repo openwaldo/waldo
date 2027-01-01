@@ -7,28 +7,98 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/openwaldo/waldo/internal/config"
+	"github.com/openwaldo/waldo/internal/corpus"
+	waldoindex "github.com/openwaldo/waldo/internal/index"
 	"github.com/openwaldo/waldo/internal/lookaside"
+	"github.com/openwaldo/waldo/internal/model"
 	"github.com/openwaldo/waldo/internal/shard"
 	"github.com/openwaldo/waldo/internal/tokenizer"
+	"github.com/openwaldo/waldo/internal/training"
 )
 
 func TestIndexAuditComparesStreamedShardTotalsWithManifest(t *testing.T) {
-	root := t.TempDir()
+	root, objectPath, objectDigest, encodedBytes, tokens := writeAuditIndex(t)
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"index", "audit", root, "--workers", "2"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "VERIFIED") || !strings.Contains(stdout.String(), "ATTESTED:       1") {
+		t.Fatalf("valid audit code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	writeAuditManifest(t, root, objectPath, objectDigest, encodedBytes, tokens+1)
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"index", "audit", root}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "embedded BOM differs from its corpus pin") {
+		t.Fatalf("mismatched audit code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestIndexAuditAcceptsShardSharedByTwoCorpora(t *testing.T) {
+	root := writeSharedShardIndex(t)
+	for _, args := range [][]string{{"index", "audit", root}, {"index", "audit", root, "--deep"}} {
+		var stdout, stderr bytes.Buffer
+		if code := Run(args, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "VERIFIED") || !strings.Contains(stdout.String(), "SHARDS:         1\n") {
+			t.Errorf("%v: code=%d stdout=%q stderr=%q", args[3:], code, stdout.String(), stderr.String())
+		}
+	}
+}
+
+func TestTrainingAuditAcceptsShardSharedByTwoCorpora(t *testing.T) {
+	target, err := waldoindex.Resolve("", writeSharedShardIndex(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache, err := lookaside.DefaultCache()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bom, err := corpus.BuildBOM(context.Background(), []waldoindex.Target{target}, corpus.LicensePolicy{}, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stage := model.Stage{
+		Name: "pretrain", Type: "pre-training", Objective: "causal-language-modeling", Corpora: []model.CorpusSelection{{Path: "."}},
+		Parameters: training.Parameters{Steps: 1, BatchSize: 1, SequenceLength: 8, LearningRate: 0.001},
+	}
+	prepared, err := materializeModelStage(Context{Execution: context.Background()}, stage, bom, cache, io.Discard, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prepared.Inputs) != 1 || len(prepared.BOM.Shards) != 2 || prepared.BOM.Shards[1].Attestation == nil {
+		t.Fatalf("prepared stage has %d inputs and shards %+v", len(prepared.Inputs), prepared.BOM.Shards)
+	}
+}
+
+func writeSharedShardIndex(t *testing.T) string {
+	t.Helper()
+	root, _, _, _, _ := writeAuditIndex(t)
+	manifest, err := os.ReadFile(filepath.Join(root, "tiny", "tiny.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCLIFile(t, filepath.Join(root, "index.json"), `{"kind":"index","schema": 1,"path":"","entries":[{"name":"tiny","type":"dir"},{"name":"twin","type":"dir"}]}`)
+	writeCLIFile(t, filepath.Join(root, "twin", "index.json"), `{"kind":"index","schema": 1,"path":"twin","entries":[{"name":"twin.json","type":"manifest"}]}`)
+	writeCLIFile(t, filepath.Join(root, "twin", "twin.json"), strings.Replace(string(manifest), `"name":"tiny", "title":"Tiny"`, `"name":"twin", "title":"Twin"`, 1))
+	return root
+}
+
+func writeAuditIndex(t *testing.T) (root, objectPath, objectDigest string, encodedBytes, tokens int64) {
+	t.Helper()
+	root = t.TempDir()
 	text := "index audit fixture"
 	counter, err := tokenizer.Get(tokenizer.Default)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tokens := int64(counter.Count(text))
+	tokens = int64(counter.Count(text))
 	digest := sha256.Sum256([]byte(text))
 	var encoded bytes.Buffer
 	writer := shard.NewTextParquetWriter(&encoded)
@@ -57,8 +127,8 @@ func TestIndexAuditComparesStreamedShardTotalsWithManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	objectHash := sha256.Sum256(encoded.Bytes())
-	objectDigest := hex.EncodeToString(objectHash[:])
-	objectPath := filepath.Join(root, "object.parquet")
+	objectDigest = hex.EncodeToString(objectHash[:])
+	objectPath = filepath.Join(root, "object.parquet")
 	if err := os.WriteFile(objectPath, encoded.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -69,16 +139,7 @@ func TestIndexAuditComparesStreamedShardTotalsWithManifest(t *testing.T) {
 	if err := config.Save(config.Config{Lookaside: config.Lookaside{Scratch: t.TempDir()}}); err != nil {
 		t.Fatal(err)
 	}
-	var stdout, stderr bytes.Buffer
-	if code := Run([]string{"index", "audit", root, "--workers", "2"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "VERIFIED") || !strings.Contains(stdout.String(), "ATTESTED:       1") {
-		t.Fatalf("valid audit code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
-	}
-	writeAuditManifest(t, root, objectPath, objectDigest, int64(encoded.Len()), tokens+1)
-	stdout.Reset()
-	stderr.Reset()
-	if code := Run([]string{"index", "audit", root}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "embedded BOM differs from its corpus pin") {
-		t.Fatalf("mismatched audit code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
-	}
+	return root, objectPath, objectDigest, int64(encoded.Len()), tokens
 }
 
 func TestIndexAuditRejectsRetainedCacheSmallerThanSelection(t *testing.T) {
