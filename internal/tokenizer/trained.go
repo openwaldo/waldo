@@ -130,23 +130,23 @@ func TrainByteBPE(samples []Sample, vocabularySize int, maxBytes int64, corpusBO
 		if remaining <= 0 {
 			break
 		}
-		text := []byte(sample.Text)
+		text := sample.Text
 		if int64(len(text)) > remaining {
 			text = text[:remaining]
-			for !utf8.Valid(text) && len(text) > 0 {
+			for !utf8.ValidString(text) && len(text) > 0 {
 				text = text[:len(text)-1]
 			}
 		}
 		inputHash.Write([]byte(sample.ID))
 		inputHash.Write([]byte{0})
-		inputHash.Write(text)
+		inputHash.Write([]byte(text))
 		inputHash.Write([]byte{0})
 		used += int64(len(text))
-		for _, chunk := range byteBPEChunks(text) {
+		forEachBPEChunk(text, func(chunk string) {
 			if len(chunk) > 1 {
-				counts[string(chunk)]++
+				counts[chunk]++
 			}
-		}
+		})
 	}
 	if used == 0 {
 		return Artifact{}, fmt.Errorf("tokenizer training sample is empty")
@@ -232,7 +232,7 @@ func TrainByteBPE(samples []Sample, vocabularySize int, maxBytes int64, corpusBO
 				state.generation++
 				touched[value] = struct{}{}
 			}
-			sequence.symbols = mergePair(sequence.symbols, selected.pair, newSymbol)
+			sequence.symbols = mergePairInPlace(sequence.symbols, selected.pair, newSymbol)
 			for value, occurrences := range sequencePairCounts(sequence.symbols) {
 				state := states[value]
 				if state == nil {
@@ -270,8 +270,9 @@ func sequencePairCounts(symbols []int) map[pair]int {
 	return counts
 }
 
-func mergePair(symbols []int, selected pair, replacement int) []int {
-	merged := make([]int, 0, len(symbols))
+func mergePairInPlace(symbols []int, selected pair, replacement int) []int {
+	// Each output consumes at least one input, so writes never reach unread symbols.
+	merged := symbols[:0]
 	for index := 0; index < len(symbols); {
 		if index+1 < len(symbols) && symbols[index] == selected.left && symbols[index+1] == selected.right {
 			merged = append(merged, replacement)
@@ -364,14 +365,26 @@ type bpeCodec struct {
 	tokenBytes [][]byte
 }
 
-func (codec *bpeCodec) Name() string          { return codec.name }
-func (codec *bpeCodec) Count(text string) int { return len(codec.Encode(text)) }
+func (codec *bpeCodec) Name() string { return codec.name }
+
+func (codec *bpeCodec) Count(text string) int {
+	_, count := codec.encode(text, false)
+	return count
+}
+
 func (codec *bpeCodec) Encode(text string) []int {
+	tokens, _ := codec.encode(text, true)
+	return tokens
+}
+
+func (codec *bpeCodec) encode(text string, collect bool) ([]int, int) {
 	var result []int
-	for _, chunk := range byteBPEChunks([]byte(text)) {
-		symbols := make([]int, len(chunk))
-		for index, value := range chunk {
-			symbols[index] = int(value) + 3
+	count := 0
+	var scratch [maxBPEChunkBytes]int
+	forEachBPEChunk(text, func(chunk string) {
+		symbols := scratch[:len(chunk)]
+		for index := 0; index < len(chunk); index++ {
+			symbols[index] = int(chunk[index]) + 3
 		}
 		for {
 			bestRank := len(codec.ranks) + 1
@@ -385,12 +398,16 @@ func (codec *bpeCodec) Encode(text string) []int {
 			if bestRank > len(codec.ranks) {
 				break
 			}
-			symbols = mergePair(symbols, best, 259+bestRank)
+			symbols = mergePairInPlace(symbols, best, 259+bestRank)
 		}
-		result = append(result, symbols...)
-	}
-	return result
+		count += len(symbols)
+		if collect {
+			result = append(result, symbols...)
+		}
+	})
+	return result, count
 }
+
 func (codec *bpeCodec) Decode(tokens []int) string {
 	var output []byte
 	for _, token := range tokens {
@@ -401,66 +418,40 @@ func (codec *bpeCodec) Decode(tokens []int) string {
 	return string(output)
 }
 
-func byteBPEChunks(text []byte) [][]byte {
-	runs := lexicalRuns(text)
-	chunks := make([][]byte, 0, len(runs))
-	var whitespace []byte
-	for _, run := range runs {
-		if run.space {
-			whitespace = append(whitespace, run.bytes...)
-			continue
+// Leading whitespace belongs to the following lexical run. Split the
+// combined run at byte boundaries only after identifying the entire run.
+func forEachBPEChunk(text string, visit func(string)) {
+	const (
+		space = iota
+		word
+		other
+	)
+	start, current := 0, space
+	emit := func(end int) {
+		for start < end {
+			next := start + min(maxBPEChunkBytes, end-start)
+			visit(text[start:next])
+			start = next
 		}
-		value := append(append([]byte(nil), whitespace...), run.bytes...)
-		whitespace = nil
-		chunks = appendSplitChunks(chunks, value)
 	}
-	if len(whitespace) > 0 {
-		chunks = appendSplitChunks(chunks, whitespace)
-	}
-	return chunks
-}
-
-type lexicalRun struct {
-	bytes []byte
-	space bool
-}
-
-func lexicalRuns(text []byte) []lexicalRun {
-	var result []lexicalRun
-	start, current := 0, -1
 	for index := 0; index < len(text); {
-		value, size := utf8.DecodeRune(text[index:])
+		value, size := utf8.DecodeRuneInString(text[index:])
 		if value == utf8.RuneError && size == 1 {
 			value = rune(text[index])
 		}
-		kind := 2
+		kind := other
 		if unicode.IsLetter(value) || unicode.IsNumber(value) || value == '_' {
-			kind = 0
+			kind = word
 		} else if unicode.IsSpace(value) {
-			kind = 1
+			kind = space
 		}
-		if current != -1 && kind != current {
-			result = append(result, lexicalRun{bytes: text[start:index], space: current == 1})
-			start = index
+		if current != space && kind != current {
+			emit(index)
 		}
 		current = kind
 		index += size
 	}
-	if start < len(text) {
-		result = append(result, lexicalRun{bytes: text[start:], space: current == 1})
-	}
-	return result
-}
-
-func appendSplitChunks(chunks [][]byte, value []byte) [][]byte {
-	for len(value) > maxBPEChunkBytes {
-		chunks = append(chunks, value[:maxBPEChunkBytes])
-		value = value[maxBPEChunkBytes:]
-	}
-	if len(value) > 0 {
-		chunks = append(chunks, value)
-	}
-	return chunks
+	emit(len(text))
 }
 
 type legacyPiece struct {
