@@ -1,0 +1,5 @@
+# CPU-only runtime for the hosted CI conformance job. A pass with these
+# wheels is not a CUDA qualification.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0+cpu
+numpy==2.5.5

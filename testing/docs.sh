@@ -9,13 +9,22 @@ repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd)
 
 echo "testing: documentation"
 
-if rg -n \
+obsolete_status=0
+grep -rnE --include='*.md' \
     'waldo index update|--rebuild-shards|waldo index ingest .*recipe\.ya?ml|--replace' \
-    "$repo_root/README.md" "$repo_root/AGENTS.md" "$repo_root/docs" \
-    --glob '*.md'; then
+    "$repo_root/README.md" "$repo_root/AGENTS.md" "$repo_root/docs" ||
+    obsolete_status=$?
+case "$obsolete_status" in
+0)
     echo "obsolete command or flag found in maintained documentation" >&2
     exit 1
-fi
+    ;;
+1) ;;
+*)
+    echo "documentation search failed with status $obsolete_status" >&2
+    exit 1
+    ;;
+esac
 
 for target in \
     docs/README.md \

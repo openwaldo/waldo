@@ -23,6 +23,23 @@ For an explicitly CPU-only suite, use `WALDO_TEST_CPU_ONLY=1 ./testing/all.sh`.
 This hides CUDA devices from the conformance test and skips accelerator lifecycle
 scripts, including MLX. Skipped hardware coverage is not a hardware qualification.
 
+## Continuous integration
+
+Every pull request runs two jobs from `.github/workflows/ci.yml`:
+
+- `test`, on Linux and macOS: the formatting check, then
+  `WALDO_TEST_CPU_ONLY=1 ./testing/all.sh`. These runners have no PyTorch, so
+  the suite's own conformance step is skipped there.
+- `conformance`, on Linux: the Python worker tests and
+  `WALDO_CONFORMANCE_REQUIRED=1 ./testing/training-conformance.sh` against the
+  CPU-only PyTorch and NumPy versions pinned in
+  `testing/python/requirements-ci.txt`. A missing or unusable runtime fails
+  this job instead of being skipped.
+
+Neither job runs an accelerator lifecycle script or CUDA conformance. A green
+CI run is not a hardware qualification; run the complete local suite on the
+target accelerator for that.
+
 ## Fixed-global-batch FP32 qualification
 
 `testing/training-fixed-batch.sh` exercises the production PyTorch worker's
