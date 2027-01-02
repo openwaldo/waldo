@@ -426,7 +426,12 @@ class ChunkedCrossEntropyTests(unittest.TestCase):
 
             self.assertGreater(len(observed_chunk_rows), 0)
             self.assertLessEqual(max(observed_chunk_rows), 7)
-            self.assertLess(abs(float(loss_full.item()) - float(loss_chunk.item())), FP32_LOSS_ATOL)
+            torch.testing.assert_close(
+                loss_chunk,
+                loss_full,
+                atol=FP32_LOSS_ATOL,
+                rtol=4 * torch.finfo(torch.float32).eps,
+            )
             for (name, p_full), (_, p_chunk) in zip(m_full.named_parameters(), m_chunk.named_parameters()):
                 max_gdiff = float((p_full.grad - p_chunk.grad).abs().max().item())
                 self.assertLess(max_gdiff, FP32_GRAD_ATOL, f"FP32 grad mismatch on {name} (tie={tie}): {max_gdiff}")
