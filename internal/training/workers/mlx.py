@@ -20,7 +20,7 @@ from mlx.utils import tree_flatten, tree_map, tree_unflatten
 
 
 PROTOCOL_SCHEMA = 1
-WORKER_REVISION = "builtin-mlx-worker-schema-1-r18"
+WORKER_REVISION = "builtin-mlx-worker-schema-1-r19"
 
 
 class ArtifactIntegrityError(ValueError):
@@ -284,6 +284,91 @@ class FeedForward(nn.Module):
         return self.down(nn.silu(self.gate(value)) * self.up(value))
 
 
+RESIDUAL_OUT_SUFFIXES = (
+    "o_proj.weight",
+    "out_proj.weight",
+    "feed_forward.down.weight",
+    "down_proj.weight",
+)
+
+
+def is_residual_output_path(path):
+    return any(path.endswith(suffix) for suffix in RESIDUAL_OUT_SUFFIXES)
+
+
+def resolve_residual_lr_scale(architecture, optimizer_parameters):
+    """Return residual-output LR multiplier matching depth-scaled residual init std 1/sqrt(2L)."""
+    mode = (optimizer_parameters or {}).get("residual_lr_scale", "")
+    if mode == "none":
+        return 1.0
+    num_layers = max(int(architecture.get("layers", 1)), 1)
+    if mode == "depth-matched":
+        return 1.0 / math.sqrt(2.0 * num_layers)
+    if architecture.get("initialization", "normal") == "depth-scaled":
+        return 1.0 / math.sqrt(2.0 * num_layers)
+    return 1.0
+
+
+def is_legacy_mlx_flat_optimizer_state(unflattened):
+    """Return True when restored MLX optimizer state comes from a single flat optim.AdamW."""
+    return isinstance(unflattened, dict) and "base" not in unflattened and "residual" not in unflattened
+
+
+class DepthScaledAdamW:
+    """Apply depth-matched residual_lr_scale to residual-output projections in MLX."""
+
+    def __init__(self, learning_rate, betas, eps, weight_decay, residual_lr_scale):
+        self.residual_lr_scale = float(residual_lr_scale)
+        self.base_optimizer = optim.AdamW(learning_rate=learning_rate, betas=betas, eps=eps, weight_decay=weight_decay)
+        self.residual_optimizer = optim.AdamW(
+            learning_rate=learning_rate * self.residual_lr_scale, betas=betas, eps=eps, weight_decay=weight_decay
+        )
+        self._learning_rate = float(learning_rate)
+
+    @property
+    def learning_rate(self):
+        return self._learning_rate
+
+    @learning_rate.setter
+    def learning_rate(self, value):
+        self._learning_rate = float(value)
+        self.base_optimizer.learning_rate = self._learning_rate
+        self.residual_optimizer.learning_rate = self._learning_rate * self.residual_lr_scale
+
+    @property
+    def state(self):
+        return {"base": self.base_optimizer.state, "residual": self.residual_optimizer.state}
+
+    @state.setter
+    def state(self, value):
+        self.base_optimizer.state = value.get("base", {})
+        self.residual_optimizer.state = value.get("residual", {})
+
+    def update(self, model, gradients):
+        flat_params = tree_flatten(model.parameters())
+        flat_grads = dict(tree_flatten(gradients))
+        base_params, base_grads = [], []
+        res_params, res_grads = [], []
+        for path, param in flat_params:
+            grad = flat_grads.get(path)
+            if grad is None:
+                continue
+            if is_residual_output_path(path):
+                res_params.append((path, param))
+                res_grads.append((path, grad))
+            else:
+                base_params.append((path, param))
+                base_grads.append((path, grad))
+        merged = {}
+        if base_params:
+            updated_base = self.base_optimizer.apply_gradients(tree_unflatten(base_grads), tree_unflatten(base_params))
+            merged.update(dict(tree_flatten(updated_base)))
+        if res_params:
+            updated_res = self.residual_optimizer.apply_gradients(tree_unflatten(res_grads), tree_unflatten(res_params))
+            merged.update(dict(tree_flatten(updated_res)))
+        model.update(tree_unflatten(list(merged.items())))
+
+
 class DecoderBlock(nn.Module):
     def __init__(self, hidden, intermediate, heads, kv_heads, dropout, qk_normalization):
         super().__init__()
@@ -441,12 +526,22 @@ class Trainer:
         optimizer_parameters = self.parameters["optimizer"]
         if optimizer_parameters["name"] != "adamw":
             raise ValueError("MLX backend currently supports only the adamw optimizer")
-        self.optimizer = optim.AdamW(
-            learning_rate=self.parameters["learning_rate"],
-            betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
-            eps=optimizer_parameters["epsilon"],
-            weight_decay=optimizer_parameters["weight_decay"],
-        )
+        self.residual_lr_scale_factor = resolve_residual_lr_scale(self.architecture, optimizer_parameters)
+        if self.residual_lr_scale_factor != 1.0:
+            self.optimizer = DepthScaledAdamW(
+                learning_rate=self.parameters["learning_rate"],
+                betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
+                eps=optimizer_parameters["epsilon"],
+                weight_decay=optimizer_parameters["weight_decay"],
+                residual_lr_scale=self.residual_lr_scale_factor,
+            )
+        else:
+            self.optimizer = optim.AdamW(
+                learning_rate=self.parameters["learning_rate"],
+                betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
+                eps=optimizer_parameters["epsilon"],
+                weight_decay=optimizer_parameters["weight_decay"],
+            )
         self.resume = begin.get("resume")
         if self.resume is not None:
             self.restore_checkpoint(self.resume)
@@ -866,7 +961,23 @@ class Trainer:
             raise ValueError("MLX checkpoint state does not match the requested run and resume point")
         self.model.load_weights(paths["model.safetensors"])
         optimizer_state = mx.load(paths["optimizer.safetensors"])
-        self.optimizer.state = tree_unflatten(list(optimizer_state.items()))
+        unflattened_optimizer = tree_unflatten(list(optimizer_state.items()))
+        optimizer_parameters = self.parameters["optimizer"]
+        if (
+            isinstance(self.optimizer, DepthScaledAdamW)
+            and optimizer_parameters.get("residual_lr_scale", "") == ""
+            and is_legacy_mlx_flat_optimizer_state(unflattened_optimizer)
+        ):
+            # Legacy depth-scaled checkpoints used a single flat optim.AdamW.
+            # Preserve the flat optimizer layout and flat LR across resumed steps and subsequent checkpoints.
+            self.residual_lr_scale_factor = 1.0
+            self.optimizer = optim.AdamW(
+                learning_rate=self.parameters["learning_rate"],
+                betas=(optimizer_parameters["beta1"], optimizer_parameters["beta2"]),
+                eps=optimizer_parameters["epsilon"],
+                weight_decay=optimizer_parameters["weight_decay"],
+            )
+        self.optimizer.state = unflattened_optimizer
         mx.eval(self.model.parameters(), self.optimizer.state)
         mx.random.seed(state["random"]["seed"])
         self.step_number = resume["step"]
