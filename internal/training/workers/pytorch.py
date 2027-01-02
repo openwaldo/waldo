@@ -25,8 +25,8 @@ from torch.utils.checkpoint import checkpoint
 
 
 PROTOCOL_SCHEMA = 1
-WORKER_REVISION = "builtin-pytorch-worker-schema-1-r19"
-TORCHTITAN_REVISION = "builtin-torchtitan-worker-schema-1-r32"
+WORKER_REVISION = "builtin-pytorch-worker-schema-1-r20"
+TORCHTITAN_REVISION = "builtin-torchtitan-worker-schema-1-r33"
 IS_PRIMARY = True
 
 
@@ -421,17 +421,67 @@ class DecoderLM(nn.Module):
                 nn.init.normal_(layer.attention.o_proj.weight, mean=0.0, std=residual_std)
                 nn.init.normal_(layer.feed_forward.down.weight, mean=0.0, std=residual_std)
 
-    def forward(self, tokens):
+    def forward_hidden(self, tokens):
         value = self.embedding(tokens)
         for layer in self.layers:
             if self.activation_checkpointing and self.training:
                 value = checkpoint(layer, value, use_reentrant=False)
             else:
                 value = layer(value)
-        value = self.norm(value)
+        return self.norm(value)
+
+    def output_weight(self):
+        return self.embedding.weight if self.tie_embeddings else self.output.weight
+
+    def output_head(self, value):
         if self.tie_embeddings:
             return functional.linear(value, self.embedding.weight)
         return self.output(value)
+
+    def chunked_cross_entropy_sum(self, hidden, targets, mask, chunk_tokens):
+        chunk_tokens = int(chunk_tokens)
+        if chunk_tokens <= 0:
+            raise ValueError(f"cross_entropy_chunk_tokens must be positive, got {chunk_tokens}")
+        flat_hidden = hidden.reshape(-1, hidden.shape[-1])
+        flat_targets = targets.reshape(-1)
+        flat_mask = (
+            torch.ones_like(flat_targets, dtype=torch.float32)
+            if mask is None
+            else mask.reshape(-1).to(dtype=torch.float32)
+        )
+        weight = self.output_weight()
+        total = torch.zeros((), dtype=torch.float32, device=hidden.device)
+        grad_enabled = torch.is_grad_enabled()
+
+        def _chunk_loss(h_chunk, t_chunk, m_chunk, head_weight):
+            logits = functional.linear(h_chunk, head_weight)
+            losses = functional.cross_entropy(logits.float(), t_chunk, reduction="none")
+            return (losses * m_chunk).sum()
+
+        for start in range(0, flat_hidden.shape[0], chunk_tokens):
+            end = start + chunk_tokens
+            h_chunk = flat_hidden[start:end]
+            t_chunk = flat_targets[start:end]
+            m_chunk = flat_mask[start:end]
+            if grad_enabled:
+                total = total + checkpoint(
+                    _chunk_loss,
+                    h_chunk,
+                    t_chunk,
+                    m_chunk,
+                    weight,
+                    use_reentrant=False,
+                    preserve_rng_state=False,
+                )
+            else:
+                total = total + _chunk_loss(h_chunk, t_chunk, m_chunk, weight)
+        return total
+
+    def forward(self, tokens, targets=None, mask=None, cross_entropy_chunk_tokens=0):
+        value = self.forward_hidden(tokens)
+        if targets is not None and int(cross_entropy_chunk_tokens) > 0:
+            return self.chunked_cross_entropy_sum(value, targets, mask, cross_entropy_chunk_tokens)
+        return self.output_head(value)
 
 
 class FramingTokenizer:
@@ -684,6 +734,7 @@ class Trainer:
                     fully_shard(layer, mesh=fsdp_mesh)
                 fully_shard(self.model, mesh=fsdp_mesh)
         self.compiled_model = torch.compile(self.model, dynamic=False) if self.parameters.get("compile", False) else self.model
+        self.cross_entropy_chunk_tokens = int(self.parameters.get("cross_entropy_chunk_tokens", 0))
         optimizer_parameters = self.parameters["optimizer"]
         if optimizer_parameters["name"] == "muon-adamw":
             if self.distributed and self.parallelism_strategy != "data-parallel":
@@ -778,6 +829,17 @@ class Trainer:
         with torch.autocast(device_type=self.device.type, dtype=self.compute_dtype, enabled=enabled):
             target = self.compiled_model if compiled and model is self.model else model
             return target(tokens)
+
+    def forward_chunked_loss_sum(self, model, tokens, targets, mask, mixed_precision=True, compiled=True):
+        enabled = mixed_precision and self.compute_dtype != torch.float32
+        with torch.autocast(device_type=self.device.type, dtype=self.compute_dtype, enabled=enabled):
+            target = self.compiled_model if compiled and model is self.model else model
+            return target(
+                tokens,
+                targets=targets,
+                mask=mask,
+                cross_entropy_chunk_tokens=self.cross_entropy_chunk_tokens,
+            )
 
     def logical(self, name):
         return "/".join(part for part in (self.artifact_prefix, name) if part)
@@ -985,9 +1047,12 @@ class Trainer:
         # DDP must see both the forward and backward inside no_sync(). The final
         # accumulation backward synchronizes the complete accumulated gradient.
         with synchronization:
-            logits = self.forward_logits(self.model, inputs)
-            losses = functional.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), targets.reshape(-1), reduction="none")
-            loss_sum = (losses.reshape_as(mask) * mask).sum()
+            if self.cross_entropy_chunk_tokens > 0:
+                loss_sum = self.forward_chunked_loss_sum(self.model, inputs, targets, mask)
+            else:
+                logits = self.forward_logits(self.model, inputs)
+                losses = functional.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), targets.reshape(-1), reduction="none")
+                loss_sum = (losses.reshape_as(mask) * mask).sum()
             local_valid_tokens = mask.sum()
             if self.distributed:
                 # DDP averages gradients across ranks. Scaling each local,
@@ -1439,9 +1504,20 @@ class Trainer:
                 batch = self.evaluation_sequences[offset : offset + self.batch_size]
                 tokens = torch.tensor([item[0] for item in batch], dtype=torch.long, device=self.device)
                 mask = torch.tensor([item[1] for item in batch], dtype=torch.float32, device=self.device)
-                logits = self.forward_logits(model, tokens[:, :-1], mixed_precision=mixed_precision, compiled=compiled)
-                losses = functional.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), tokens[:, 1:].reshape(-1), reduction="none")
-                total_loss += float((losses.reshape_as(mask) * mask).sum().detach().cpu().item())
+                if self.cross_entropy_chunk_tokens > 0:
+                    batch_loss_sum = self.forward_chunked_loss_sum(
+                        model,
+                        tokens[:, :-1],
+                        tokens[:, 1:],
+                        mask,
+                        mixed_precision=mixed_precision,
+                        compiled=compiled,
+                    )
+                    total_loss += float(batch_loss_sum.detach().cpu().item())
+                else:
+                    logits = self.forward_logits(model, tokens[:, :-1], mixed_precision=mixed_precision, compiled=compiled)
+                    losses = functional.cross_entropy(logits.float().reshape(-1, logits.shape[-1]), tokens[:, 1:].reshape(-1), reduction="none")
+                    total_loss += float((losses.reshape_as(mask) * mask).sum().detach().cpu().item())
                 total_tokens += float(mask.sum().detach().cpu().item())
         return total_loss / total_tokens
 

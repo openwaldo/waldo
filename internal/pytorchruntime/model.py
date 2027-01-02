@@ -129,17 +129,67 @@ class DecoderLM(nn.Module):
                 nn.init.normal_(layer.attention.o_proj.weight, mean=0.0, std=residual_std)
                 nn.init.normal_(layer.feed_forward.down.weight, mean=0.0, std=residual_std)
 
-    def forward(self, tokens):
+    def forward_hidden(self, tokens):
         value = self.embedding(tokens)
         for layer in self.layers:
             if self.activation_checkpointing and self.training:
                 value = checkpoint(layer, value, use_reentrant=False)
             else:
                 value = layer(value)
-        value = self.norm(value)
+        return self.norm(value)
+
+    def output_weight(self):
+        return self.embedding.weight if self.tie_embeddings else self.output.weight
+
+    def output_head(self, value):
         if self.tie_embeddings:
             return functional.linear(value, self.embedding.weight)
         return self.output(value)
+
+    def chunked_cross_entropy_sum(self, hidden, targets, mask, chunk_tokens):
+        chunk_tokens = int(chunk_tokens)
+        if chunk_tokens <= 0:
+            raise ValueError(f"cross_entropy_chunk_tokens must be positive, got {chunk_tokens}")
+        flat_hidden = hidden.reshape(-1, hidden.shape[-1])
+        flat_targets = targets.reshape(-1)
+        flat_mask = (
+            torch.ones_like(flat_targets, dtype=torch.float32)
+            if mask is None
+            else mask.reshape(-1).to(dtype=torch.float32)
+        )
+        weight = self.output_weight()
+        total = torch.zeros((), dtype=torch.float32, device=hidden.device)
+        grad_enabled = torch.is_grad_enabled()
+
+        def _chunk_loss(h_chunk, t_chunk, m_chunk, head_weight):
+            logits = functional.linear(h_chunk, head_weight)
+            losses = functional.cross_entropy(logits.float(), t_chunk, reduction="none")
+            return (losses * m_chunk).sum()
+
+        for start in range(0, flat_hidden.shape[0], chunk_tokens):
+            end = start + chunk_tokens
+            h_chunk = flat_hidden[start:end]
+            t_chunk = flat_targets[start:end]
+            m_chunk = flat_mask[start:end]
+            if grad_enabled:
+                total = total + checkpoint(
+                    _chunk_loss,
+                    h_chunk,
+                    t_chunk,
+                    m_chunk,
+                    weight,
+                    use_reentrant=False,
+                    preserve_rng_state=False,
+                )
+            else:
+                total = total + _chunk_loss(h_chunk, t_chunk, m_chunk, weight)
+        return total
+
+    def forward(self, tokens, targets=None, mask=None, cross_entropy_chunk_tokens=0):
+        value = self.forward_hidden(tokens)
+        if targets is not None and int(cross_entropy_chunk_tokens) > 0:
+            return self.chunked_cross_entropy_sum(value, targets, mask, cross_entropy_chunk_tokens)
+        return self.output_head(value)
 
 
 # Worker scripts may retain older local definitions while schema-1 artifacts
