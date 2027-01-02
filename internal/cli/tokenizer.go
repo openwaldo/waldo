@@ -101,6 +101,9 @@ func checkTokenizerOutput(output string, force bool) error {
 		return fmt.Errorf("--output directory %s is not a directory", directory)
 	}
 	info, err := os.Stat(output)
+	if os.IsNotExist(err) && !force {
+		info, err = os.Lstat(output)
+	}
 	if os.IsNotExist(err) {
 		return nil
 	}

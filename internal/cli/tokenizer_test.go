@@ -23,11 +23,16 @@ func TestTrainTokenizerChecksOutputBeforeResolvingCorpus(t *testing.T) {
 	if err := os.WriteFile(existing, []byte("keep"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	dangling := filepath.Join(directory, "dangling.json")
+	if err := os.Symlink(filepath.Join(directory, "absent.json"), dangling); err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		args []string
 		want string
 	}{
 		{[]string{"--output", existing}, existing + " already exists; use --force to replace it"},
+		{[]string{"--output", dangling}, dangling + " already exists; use --force to replace it"},
 		{[]string{"--output", directory, "--force"}, "--output " + directory + " is a directory"},
 		{[]string{"--output", filepath.Join(directory, "missing", "tokenizer.json")}, "--output directory: stat " + filepath.Join(directory, "missing") + ": no such file or directory"},
 		{[]string{"--output", filepath.Join(existing, "tokenizer.json")}, "--output directory " + existing + " is not a directory"},
